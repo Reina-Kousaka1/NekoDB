@@ -5,6 +5,11 @@
 
 # NekoDB
 
+[![Go CI](https://github.com/Reina-Kousaka1/NekoDB/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Reina-Kousaka1/NekoDB/actions/workflows/ci.yml?query=branch%3Amain)
+![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)
+![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue)
+![Platforms](https://img.shields.io/badge/Builds-Windows%20%7C%20Linux%20AMD64%20%7C%20ARM64-blue)
+
 **The heart of Neko-Tori.**
 
 An early Go database project for encrypted, persistent NoSQL storage and
