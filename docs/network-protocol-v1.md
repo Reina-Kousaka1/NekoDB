@@ -60,5 +60,6 @@ package, TLS certificate provisioning tool, persistent policy store, audit
 stream, backup/restore network operation, or protocol fuzz campaign. The daemon
 defaults to loopback; non-loopback binding requires
 explicit configuration opt-in and still requires valid mTLS certificates.
-The daemon has not been started as a configured service, and the protocol has
-not been connected to Neko-Tori yet.
+The daemon has not been started as a configured service. Neko-Tori has a
+vendored protocol client and an automated loopback mTLS integration test; no
+live Discord runtime or production database is part of that test.
