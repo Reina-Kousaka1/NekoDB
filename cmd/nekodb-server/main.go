@@ -102,6 +102,20 @@ func loadConfig() (server.Config, string, []byte, error) {
 		}
 		cfg.RequestsPerMinute = parsed
 	}
+	if value := os.Getenv("NEKODB_DAILY_REWARD"); value != "" {
+		parsed, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || parsed <= 0 {
+			return cfg, "", nil, errors.New("invalid daily reward configuration")
+		}
+		cfg.DailyReward = parsed
+	}
+	if value := os.Getenv("NEKODB_DAILY_COOLDOWN"); value != "" {
+		parsed, err := time.ParseDuration(value)
+		if err != nil || parsed < time.Millisecond || parsed > 365*24*time.Hour {
+			return cfg, "", nil, errors.New("invalid daily cooldown configuration")
+		}
+		cfg.DailyCooldown = parsed
+	}
 	if raw := os.Getenv("NEKODB_REVOKED_CLIENT_SERIALS"); raw != "" {
 		for _, serial := range strings.Split(raw, ",") {
 			serial = strings.TrimSpace(serial)

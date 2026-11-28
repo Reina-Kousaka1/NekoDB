@@ -28,6 +28,17 @@ It is an early development protocol, not a stable compatibility promise.
 | `get` | namespace, key | Reads one application-scoped value. |
 | `put` | namespace, key, value, idempotency key | Durable encrypted WAL transaction. |
 | `delete` | namespace, key, idempotency key | Durable encrypted WAL transaction. |
+| `economy-balance` | authorized application namespace, `guild_id`, `user_id` | Reads one guild-scoped balance; absent accounts return zero. |
+| `economy-daily` | authorized application namespace, `guild_id`, `user_id`, idempotency key | Atomically updates balance, daily history and durable claim result. |
+
+The application namespace is checked against the principal policy; Discord
+guild and user identifiers are separate fields and remain strings. A repeated daily claim
+with the same idempotency key returns its original committed result; a
+different key during cooldown is rejected. The reward and cooldown are
+configured by `NEKODB_DAILY_REWARD` and `NEKODB_DAILY_COOLDOWN` (defaults: 100
+and 24 hours). Only application/admin principals explicitly granted these
+operations can claim; read-only/controller roles may be granted the balance
+read but cannot claim rewards.
 
 Storage keys are scoped by both certificate identity and namespace. Two
 applications granted the same namespace still have separate key spaces.
@@ -55,9 +66,10 @@ configuration and controlled process replacement. Revocation updates likewise
 require rebuilding the server. Do not use this prototype as a claim of
 zero-downtime rotation.
 
-The server library and a daemon entry point exist, but there is no container
-package, TLS certificate provisioning tool, persistent policy store, audit
-stream, backup/restore network operation, or protocol fuzz campaign. The daemon
+The server library, daemon entry point, and multi-architecture container build
+definition exist, but there is no TLS certificate provisioning tool, persistent
+policy store, audit stream, backup/restore network operation, or protocol fuzz
+campaign. The daemon
 defaults to loopback; non-loopback binding requires
 explicit configuration opt-in and still requires valid mTLS certificates.
 The daemon has not been started as a configured service. Neko-Tori has a

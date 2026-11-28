@@ -2,7 +2,7 @@
   "nekotori-local": {
     "role": "application",
     "namespaces": ["nekotori"],
-    "operations": ["health", "readiness", "get", "put", "delete"]
+    "operations": ["health", "readiness", "get", "put", "delete", "economy-balance", "economy-daily"]
   },
   "nekodb-health-local": {
     "role": "read-only",

@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Reina-Kousaka1/NekoDB/economy"
 	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
@@ -34,6 +35,7 @@ const (
 var appIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 var namespacePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 var keyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}$`)
+var economyIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
 
 type Principal struct {
 	Role       string   `json:"role"`
@@ -53,15 +55,19 @@ type Config struct {
 	WriteTimeout         time.Duration
 	RevokedClientSerials []string
 	Principals           map[string]Principal
+	DailyReward          int64
+	DailyCooldown        time.Duration
 }
 
 func DefaultConfig() Config {
 	return Config{Address: "127.0.0.1:8721", MaxConnections: 64, RequestsPerMinute: 120,
+		DailyReward: 100, DailyCooldown: 24 * time.Hour,
 		ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, Principals: make(map[string]Principal)}
 }
 
 type Server struct {
 	store      *storage.Store
+	economy    *economy.Engine
 	tlsConfig  *tls.Config
 	config     Config
 	principals map[string]Principal
@@ -81,10 +87,17 @@ type bucket struct {
 }
 
 func New(cfg Config, store *storage.Store) (*Server, error) {
+	if cfg.DailyReward == 0 && cfg.DailyCooldown == 0 {
+		cfg.DailyReward, cfg.DailyCooldown = 100, 24*time.Hour
+	}
 	if store == nil || cfg.Address == "" || cfg.MaxConnections < 1 || cfg.MaxConnections > 4096 ||
 		cfg.RequestsPerMinute < 1 || cfg.RequestsPerMinute > 10000 || cfg.ReadTimeout <= 0 ||
 		cfg.WriteTimeout <= 0 || cfg.ReadTimeout > 2*time.Minute || cfg.WriteTimeout > 2*time.Minute {
 		return nil, errors.New("invalid NekoDB server configuration")
+	}
+	economyEngine, err := economy.New(store, economy.DailyConfig{Reward: cfg.DailyReward, Cooldown: cfg.DailyCooldown})
+	if err != nil {
+		return nil, errors.New("invalid NekoDB economy configuration")
 	}
 	if err := validateAddress(cfg.Address, cfg.AllowNonLoopback); err != nil {
 		return nil, err
@@ -156,7 +169,7 @@ func New(cfg Config, store *storage.Store) (*Server, error) {
 			return nil
 		},
 	}
-	return &Server{store: store, tlsConfig: tlsConfig, config: cfg, principals: principals,
+	return &Server{store: store, economy: economyEngine, tlsConfig: tlsConfig, config: cfg, principals: principals,
 		semaphore: make(chan struct{}, cfg.MaxConnections), buckets: make(map[string]bucket),
 		active: make(map[net.Conn]struct{})}, nil
 }
@@ -299,14 +312,14 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 	}
 	switch req.Operation {
 	case "health":
-		if req.Namespace != "" || req.Key != "" || len(req.Value) != 0 || req.IdempotencyKey != "" {
+		if req.Namespace != "" || req.Key != "" || req.GuildID != "" || req.UserID != "" || len(req.Value) != 0 || req.IdempotencyKey != "" {
 			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 			return response
 		}
 		response.OK = true
 		return response
 	case "readiness", "stats":
-		if req.Key != "" || len(req.Value) != 0 || req.IdempotencyKey != "" {
+		if req.Key != "" || req.GuildID != "" || req.UserID != "" || len(req.Value) != 0 || req.IdempotencyKey != "" {
 			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 			return response
 		}
@@ -330,6 +343,45 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			return response
 		}
 		response.OK, response.Found, response.Value = true, found, value
+		return response
+	case "economy-balance":
+		if !validEconomyRequest(req) || len(req.Value) != 0 || req.IdempotencyKey != "" {
+			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
+			return response
+		}
+		balance, err := s.economy.Balance(req.GuildID, req.UserID)
+		if err != nil {
+			response.Code, response.Message = "UNAVAILABLE", "economy balance is unavailable"
+			return response
+		}
+		response.OK, response.Balance = true, &balance
+		return response
+	case "economy-daily":
+		if !validEconomyRequest(req) || len(req.Value) != 0 || req.IdempotencyKey == "" {
+			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
+			return response
+		}
+		result, err := s.economy.ClaimDaily(req.GuildID, req.UserID, req.IdempotencyKey)
+		if err != nil {
+			switch {
+			case errors.Is(err, economy.ErrCooldown):
+				response.Code, response.Message = "COOLDOWN", "daily reward is on cooldown"
+			case errors.Is(err, economy.ErrOverflow):
+				response.Code, response.Message = "LIMIT_REACHED", "economy balance limit reached"
+			case errors.Is(err, economy.ErrIdempotency), errors.Is(err, storage.ErrIdempotencyConflict):
+				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
+			case errors.Is(err, storage.ErrOutcomeUnknown):
+				response.Code, response.Message = "COMMIT_UNKNOWN", "commit outcome is unknown; retry only with the same idempotency key"
+			case errors.Is(err, economy.ErrInvalidRequest):
+				response.Code, response.Message = "INVALID_REQUEST", "economy request is invalid"
+			default:
+				response.Code, response.Message = "UNAVAILABLE", "economy operation is unavailable"
+			}
+			return response
+		}
+		response.OK, response.Daily = true, &v1.DailyResult{GuildID: result.GuildID, UserID: result.UserID,
+			Reward: result.Reward, Balance: result.Balance, Streak: result.Streak, ClaimedAt: result.ClaimedAt}
+		response.Duplicate = result.Duplicate
 		return response
 	case "put", "delete":
 		if !validDataRequest(req) || req.IdempotencyKey == "" || (req.Operation == "delete" && len(req.Value) != 0) {
@@ -388,7 +440,7 @@ func (s *Server) authorized(principal Principal, operation, namespace string) bo
 		return false
 	}
 	if principal.Role == RoleReadOnly || principal.Role == RoleController {
-		return operation == "health" || operation == "readiness" || operation == "stats" || operation == "get"
+		return operation == "health" || operation == "readiness" || operation == "stats" || operation == "get" || operation == "economy-balance"
 	}
 	if principal.Role == RoleApplication || principal.Role == RoleAdmin {
 		return true // operations and namespaces still must be explicitly granted above
@@ -460,7 +512,7 @@ func validRole(role string) bool {
 
 func knownOperation(operation string) bool {
 	switch operation {
-	case "health", "readiness", "stats", "get", "put", "delete":
+	case "health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-daily":
 		return true
 	default:
 		return false
@@ -468,7 +520,12 @@ func knownOperation(operation string) bool {
 }
 
 func validDataRequest(req v1.Request) bool {
-	return namespacePattern.MatchString(req.Namespace) && keyPattern.MatchString(req.Key)
+	return namespacePattern.MatchString(req.Namespace) && keyPattern.MatchString(req.Key) && req.GuildID == "" && req.UserID == ""
+}
+
+func validEconomyRequest(req v1.Request) bool {
+	return namespacePattern.MatchString(req.Namespace) && req.Key == "" &&
+		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID)
 }
 
 func storageKey(appID, namespace, key string) string {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 )
 
 const (
@@ -27,6 +28,8 @@ type Request struct {
 	Operation      string `json:"operation"`
 	Namespace      string `json:"namespace,omitempty"`
 	Key            string `json:"key,omitempty"`
+	GuildID        string `json:"guild_id,omitempty"`
+	UserID         string `json:"user_id,omitempty"`
 	Value          []byte `json:"value,omitempty"`
 	IdempotencyKey string `json:"idempotency_key,omitempty"`
 }
@@ -42,6 +45,19 @@ type Response struct {
 	Duplicate bool          `json:"duplicate,omitempty"`
 	Receipt   *Receipt      `json:"receipt,omitempty"`
 	Stats     *StorageStats `json:"stats,omitempty"`
+	Daily     *DailyResult  `json:"daily,omitempty"`
+	Balance   *int64        `json:"balance,omitempty"`
+}
+
+// DailyResult is the committed response to an economy daily-claim request.
+// Discord snowflake identifiers remain strings to avoid numeric precision loss.
+type DailyResult struct {
+	GuildID   string    `json:"guild_id"`
+	UserID    string    `json:"user_id"`
+	Reward    int64     `json:"reward"`
+	Balance   int64     `json:"balance"`
+	Streak    uint64    `json:"streak"`
+	ClaimedAt time.Time `json:"claimed_at"`
 }
 
 type StorageStats struct {
@@ -60,7 +76,8 @@ type Receipt struct {
 func ValidateRequest(req Request) error {
 	if req.Version != Version || req.RequestID == "" || len(req.RequestID) > maxIDBytes ||
 		req.Operation == "" || len(req.Operation) > 32 || len(req.Namespace) > maxNameBytes ||
-		len(req.Key) > maxKeyBytes || len(req.Value) > maxValueBytes || len(req.IdempotencyKey) > maxIDBytes {
+		len(req.Key) > maxKeyBytes || len(req.GuildID) > maxNameBytes || len(req.UserID) > maxNameBytes ||
+		len(req.Value) > maxValueBytes || len(req.IdempotencyKey) > maxIDBytes {
 		return ErrInvalidFrame
 	}
 	return nil

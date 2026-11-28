@@ -23,7 +23,10 @@ server library, an official Go client, and a daemon entry point with explicit
 namespace/operation grants and no automatic mutation retries. Storage supports
 versioned authenticated standalone backup artifacts and restore into a new
 path, including transaction receipts and the encrypted WAL history. Cryptography
-uses AES-256-GCM and HKDF-SHA-256 from Go's standard packages.
+uses AES-256-GCM and HKDF-SHA-256 from Go's standard packages. The protocol
+also exposes the persistent daily reward engine and balance read through
+explicit `economy-daily` and `economy-balance` permissions. Account, history,
+and idempotency receipt are committed together in one WAL transaction.
 
 Not implemented yet: MVCC, range indexes, cross-collection transactions,
 compact snapshots/checkpoints, compaction, live certificate/key rotation,

@@ -128,7 +128,7 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	cfg.Address = "127.0.0.1:0"
 	cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile = certs.serverCert, certs.serverKey, certs.caFile
 	cfg.Principals["nekotori"] = Principal{Role: RoleApplication, Namespaces: []string{"test"},
-		Operations: []string{"health", "readiness", "stats", "get", "put"}}
+		Operations: []string{"health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance"}}
 	cfg.Principals["otherapp"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"get"}}
 	cfg.Principals["observer"] = Principal{Role: RoleReadOnly, Namespaces: []string{"test"}, Operations: []string{"get", "put"}}
 	server, err := New(cfg, store)
@@ -183,6 +183,22 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	get, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "r4", Operation: "get", Namespace: "test", Key: "profile/u1"})
 	if err != nil || !get.OK || !get.Found || string(get.Value) != "synthetic" {
 		t.Fatalf("get=%+v err=%v", get, err)
+	}
+	daily, duplicate, err := db.ClaimDaily(ctx, "test", "guild-1", "user-1", "daily-interaction-1")
+	if err != nil || duplicate || daily.Reward != 100 || daily.Balance != 100 || daily.Streak != 1 {
+		t.Fatalf("daily=%+v duplicate=%v err=%v", daily, duplicate, err)
+	}
+	replayed, duplicate, err := db.ClaimDaily(ctx, "test", "guild-1", "user-1", "daily-interaction-1")
+	if err != nil || !duplicate || replayed.Balance != daily.Balance || !replayed.ClaimedAt.Equal(daily.ClaimedAt) {
+		t.Fatalf("replayed daily=%+v duplicate=%v err=%v", replayed, duplicate, err)
+	}
+	balance, err := db.Balance(ctx, "test", "guild-1", "user-1", "balance-1")
+	if err != nil || balance != 100 {
+		t.Fatalf("balance=%d err=%v", balance, err)
+	}
+	otherGuildDaily, _, err := db.ClaimDaily(ctx, "test", "guild-2", "user-1", "daily-interaction-1")
+	if err != nil || otherGuildDaily.Balance != 100 {
+		t.Fatalf("guild-isolated daily=%+v err=%v", otherGuildDaily, err)
 	}
 	denied, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "r5", Operation: "get", Namespace: "private", Key: "profile/u1"})
 	if err != nil || denied.OK || denied.Code != "FORBIDDEN" {

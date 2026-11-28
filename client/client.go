@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"time"
@@ -87,4 +88,31 @@ func (c *Client) Do(ctx context.Context, request v1.Request) (v1.Response, error
 		return v1.Response{}, v1.ErrInvalidFrame
 	}
 	return response, nil
+}
+
+// ClaimDaily forwards one guild-scoped economy claim. Repeating the exact same
+// request ID returns its durable prior receipt; callers must keep it stable.
+func (c *Client) ClaimDaily(ctx context.Context, namespace, guildID, userID, requestID string) (v1.DailyResult, bool, error) {
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID,
+		Operation: "economy-daily", Namespace: namespace, GuildID: guildID, UserID: userID, IdempotencyKey: requestID})
+	if err != nil {
+		return v1.DailyResult{}, false, err
+	}
+	if !response.OK || response.Daily == nil {
+		return v1.DailyResult{}, response.Duplicate, fmt.Errorf("NekoDB economy claim was rejected: %s", response.Code)
+	}
+	return *response.Daily, response.Duplicate, nil
+}
+
+// Balance reads the guild-scoped balance. A missing account has balance zero.
+func (c *Client) Balance(ctx context.Context, namespace, guildID, userID, requestID string) (int64, error) {
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID,
+		Operation: "economy-balance", Namespace: namespace, GuildID: guildID, UserID: userID})
+	if err != nil {
+		return 0, err
+	}
+	if !response.OK || response.Balance == nil {
+		return 0, fmt.Errorf("NekoDB economy balance was rejected: %s", response.Code)
+	}
+	return *response.Balance, nil
 }
