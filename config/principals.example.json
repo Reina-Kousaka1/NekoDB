@@ -2,7 +2,13 @@
   "nekotori-dev": {
     "role": "application",
     "namespaces": ["nekotori-dev"],
-    "operations": ["health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-daily", "economy-transfer"]
+    "operations": ["health", "readiness", "stats", "get", "put", "delete", "command-execute"]
+  },
+  "nekodb-admin-dev": {
+    "role": "admin",
+    "namespaces": ["nekotori-dev"],
+    "operations": ["command-register"],
+    "command_targets": ["nekotori-dev"]
   },
   "jc-monitor-dev": {
     "role": "controller",

@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,10 +130,12 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	cfg.Address = "127.0.0.1:0"
 	cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile = certs.serverCert, certs.serverKey, certs.caFile
 	cfg.Principals["nekotori"] = Principal{Role: RoleApplication, Namespaces: []string{"test", "other"},
-		Operations: []string{"health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance", "economy-transfer"}}
-	cfg.Principals["otherapp"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"get", "economy-balance"}}
+		Operations: []string{"health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance", "economy-transfer", "command-execute", "command-register"}}
+	cfg.Principals["otherapp"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"get", "economy-balance", "command-execute"}}
+	cfg.Principals["nekoadmin"] = Principal{Role: RoleAdmin, Namespaces: []string{"test"},
+		Operations: []string{"command-register"}, CommandTargets: []string{"nekotori"}}
 	cfg.Principals["observer"] = Principal{Role: RoleReadOnly, Namespaces: []string{"test"},
-		Operations: []string{"get", "put", "economy-balance", "economy-daily"}}
+		Operations: []string{"get", "put", "economy-balance", "economy-daily", "command-execute", "command-register"}}
 	server, err := New(cfg, store)
 	if err != nil {
 		t.Fatal(err)
@@ -161,6 +164,69 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
+	dailyDefinition := v1.CommandDefinition{Name: "daily", Version: 1, Kind: "economy.daily.v1", Enabled: true,
+		DailyReward: 150, CooldownMS: int64(24 * time.Hour / time.Millisecond)}
+	if _, err := db.RegisterCommand(ctx, "nekotori", "test", dailyDefinition); err == nil || !strings.Contains(err.Error(), "FORBIDDEN") {
+		t.Fatalf("application principal registered command definition: %v", err)
+	}
+	adminCert, adminKey := makeClientCertificate(t, certs, "nekoadmin")
+	admin, err := client.New(client.Config{Address: listener.Addr().String(), ServerName: "nekodb.test", CAFile: certs.caFile,
+		ClientCert: adminCert, ClientKey: adminKey, Timeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", dailyDefinition); err != nil {
+		t.Fatalf("admin command registration: %v", err)
+	}
+	if _, err := admin.RegisterCommand(ctx, "otherapp", "test", dailyDefinition); err == nil || !strings.Contains(err.Error(), "FORBIDDEN") {
+		t.Fatalf("admin registered an unlisted command target: %v", err)
+	}
+	balanceDefinition := v1.CommandDefinition{Name: "balance", Version: 1, Kind: "economy.balance.v1", Enabled: true}
+	transferDefinition := v1.CommandDefinition{Name: "pay", Version: 1, Kind: "economy.transfer.v1", Enabled: true}
+	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", balanceDefinition); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", transferDefinition); err != nil {
+		t.Fatal(err)
+	}
+	commandDaily, err := db.ExecuteCommand(ctx, "test", "daily", "guild-command", "user-command", "", 0,
+		"command-daily-1", "command-daily-1")
+	if err != nil || commandDaily.DefinitionVersion != 1 || commandDaily.Daily == nil ||
+		commandDaily.Daily.Reward != 150 || commandDaily.Daily.DefinitionVersion != 1 || commandDaily.Duplicate {
+		t.Fatalf("command daily=%+v err=%v", commandDaily, err)
+	}
+	updatedDaily := dailyDefinition
+	updatedDaily.Version, updatedDaily.DailyReward = 2, 200
+	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", updatedDaily); err != nil {
+		t.Fatal(err)
+	}
+	replayedDaily, err := db.ExecuteCommand(ctx, "test", "daily", "guild-command", "user-command", "", 0,
+		"command-daily-replay", "command-daily-1")
+	if err != nil || !replayedDaily.Duplicate || replayedDaily.DefinitionVersion != 1 || replayedDaily.Daily == nil || replayedDaily.Daily.Reward != 150 {
+		t.Fatalf("command replay after rule update=%+v err=%v", replayedDaily, err)
+	}
+	newRuleDaily, err := db.ExecuteCommand(ctx, "test", "daily", "guild-command", "new-user", "", 0,
+		"command-daily-2", "command-daily-2")
+	if err != nil || newRuleDaily.DefinitionVersion != 2 || newRuleDaily.Daily == nil || newRuleDaily.Daily.Reward != 200 {
+		t.Fatalf("updated command daily=%+v err=%v", newRuleDaily, err)
+	}
+	commandTransfer, err := db.ExecuteCommand(ctx, "test", "pay", "guild-command", "user-command", "recipient-command", 40,
+		"command-transfer-1", "command-transfer-1")
+	if err != nil || commandTransfer.Transfer == nil || commandTransfer.Transfer.SenderBalance != 110 ||
+		commandTransfer.Transfer.RecipientBalance != 40 || commandTransfer.DefinitionVersion != 1 {
+		t.Fatalf("command transfer=%+v err=%v", commandTransfer, err)
+	}
+	replayedCommandTransfer, err := db.ExecuteCommand(ctx, "test", "pay", "guild-command", "user-command", "recipient-command", 40,
+		"command-transfer-replay", "command-transfer-1")
+	if err != nil || !replayedCommandTransfer.Duplicate || replayedCommandTransfer.Transfer == nil ||
+		replayedCommandTransfer.Transfer.SenderBalance != 110 {
+		t.Fatalf("replayed command transfer=%+v err=%v", replayedCommandTransfer, err)
+	}
+	commandBalance, err := db.ExecuteCommand(ctx, "test", "balance", "guild-command", "recipient-command", "", 0,
+		"command-balance-1", "")
+	if err != nil || commandBalance.Balance == nil || *commandBalance.Balance != 40 {
+		t.Fatalf("command balance=%+v err=%v", commandBalance, err)
+	}
 	health, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "r1", Operation: "health"})
 	if err != nil || !health.OK {
 		t.Fatalf("health=%+v err=%v", health, err)
@@ -250,6 +316,11 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil || !otherApplicationBalance.OK || otherApplicationBalance.Balance == nil || *otherApplicationBalance.Balance != 0 {
 		t.Fatalf("other application economy isolation response=%+v err=%v", otherApplicationBalance, err)
 	}
+	otherCommand, err := otherClient.ExecuteCommand(ctx, "test", "daily", "guild-command", "user-command", "", 0,
+		"other-app-command", "other-app-command")
+	if err == nil || otherCommand.Daily != nil || !strings.Contains(err.Error(), "NOT_FOUND") {
+		t.Fatalf("other application inherited command definition: result=%+v err=%v", otherCommand, err)
+	}
 
 	observerCert, observerKey := makeClientCertificate(t, certs, "observer")
 	observer, err := client.New(client.Config{Address: listener.Addr().String(), ServerName: "nekodb.test", CAFile: certs.caFile,
@@ -260,6 +331,15 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	writeDenied, err := observer.Do(ctx, v1.Request{Version: v1.Version, RequestID: "observer-1", Operation: "put", Namespace: "test", Key: "profile/u2", Value: []byte("x"), IdempotencyKey: "id"})
 	if err != nil || writeDenied.OK || writeDenied.Code != "FORBIDDEN" {
 		t.Fatalf("read-only role write response=%+v err=%v", writeDenied, err)
+	}
+	_, err = observer.RegisterCommand(ctx, "nekotori", "test", dailyDefinition)
+	if err == nil || !strings.Contains(err.Error(), "FORBIDDEN") {
+		t.Fatalf("read-only role registered command: %v", err)
+	}
+	_, err = observer.ExecuteCommand(ctx, "test", "daily", "guild-command", "user-command", "", 0,
+		"observer-command", "observer-command")
+	if err == nil || !strings.Contains(err.Error(), "FORBIDDEN") {
+		t.Fatalf("read-only role executed command: %v", err)
 	}
 	observerBalance, err := observer.Do(ctx, v1.Request{Version: v1.Version, RequestID: "observer-balance",
 		Operation: "economy-balance", Namespace: "test", GuildID: "guild-1", UserID: "user-1"})

@@ -1,0 +1,259 @@
+// Package command executes versioned, data-driven NekoDB business commands.
+package command
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"regexp"
+	"sync"
+	"time"
+
+	"github.com/Reina-Kousaka1/NekoDB/economy"
+	"github.com/Reina-Kousaka1/NekoDB/storage"
+)
+
+const (
+	KindDaily          = "economy.daily.v1"
+	KindBalance        = "economy.balance.v1"
+	KindTransfer       = "economy.transfer.v1"
+	maxDefinitionBytes = 8 << 10
+)
+
+var (
+	ErrInvalid         = errors.New("invalid command definition or invocation")
+	ErrNotFound        = errors.New("command definition not found")
+	ErrDisabled        = errors.New("command is disabled")
+	ErrVersionConflict = errors.New("command definition version conflicts with stored definition")
+)
+
+var identifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+var entityID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
+var commandName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+
+// Definition describes a supported business operation without executable code.
+// Version must increase whenever a stored definition changes.
+type Definition struct {
+	Name        string `json:"name"`
+	Version     uint64 `json:"version"`
+	Kind        string `json:"kind"`
+	Enabled     bool   `json:"enabled"`
+	DailyReward int64  `json:"daily_reward,omitempty"`
+	CooldownMS  int64  `json:"cooldown_ms,omitempty"`
+}
+
+// Invocation contains identifiers already authenticated and authorized by the
+// protocol server. Mutation idempotency uses IdempotencyKey, not RequestID.
+type Invocation struct {
+	ApplicationID  string
+	Namespace      string
+	Name           string
+	GuildID        string
+	UserID         string
+	RecipientID    string
+	Amount         int64
+	IdempotencyKey string
+}
+
+// Result is a typed result for one executed command definition.
+type Result struct {
+	Name              string                  `json:"name"`
+	DefinitionVersion uint64                  `json:"definition_version"`
+	Kind              string                  `json:"kind"`
+	Duplicate         bool                    `json:"duplicate,omitempty"`
+	Daily             *economy.DailyResult    `json:"daily,omitempty"`
+	Balance           *int64                  `json:"balance,omitempty"`
+	Transfer          *economy.TransferResult `json:"transfer,omitempty"`
+}
+
+// Engine stores command definitions and delegates execution only to its
+// compiled, typed allowlist of business operations.
+type Engine struct {
+	store *storage.Store
+	mu    sync.RWMutex
+}
+
+func New(store *storage.Store) (*Engine, error) {
+	if store == nil {
+		return nil, ErrInvalid
+	}
+	return &Engine{store: store}, nil
+}
+
+// ValidateDefinition checks the supported data-only command schema.
+func ValidateDefinition(definition Definition) error {
+	if !commandName.MatchString(definition.Name) || definition.Version == 0 {
+		return ErrInvalid
+	}
+	switch definition.Kind {
+	case KindDaily:
+		if definition.DailyReward <= 0 || definition.CooldownMS < 1 ||
+			definition.CooldownMS > int64((365*24*time.Hour)/time.Millisecond) {
+			return ErrInvalid
+		}
+	case KindBalance, KindTransfer:
+		if definition.DailyReward != 0 || definition.CooldownMS != 0 {
+			return ErrInvalid
+		}
+	default:
+		return ErrInvalid
+	}
+	return nil
+}
+
+// PutDefinition persists a versioned definition in the authenticated
+// application's namespace. Repeating the same version and content is safe;
+// changing content requires a larger version.
+func (e *Engine) PutDefinition(applicationID, namespace string, definition Definition) (bool, error) {
+	if e == nil || e.store == nil || !identifier.MatchString(applicationID) ||
+		!identifier.MatchString(namespace) || ValidateDefinition(definition) != nil {
+		return false, ErrInvalid
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	encoded, err := json.Marshal(definition)
+	if err != nil || len(encoded) > maxDefinitionBytes {
+		return false, ErrInvalid
+	}
+	key := definitionKey(applicationID, namespace, definition.Name)
+	fingerprint := sha256.Sum256(encoded)
+	versionToken := fmt.Sprintf("%d", definition.Version)
+	txID := "command-definition:" + hash(applicationID+"\x00"+namespace+"\x00"+definition.Name+"\x00"+versionToken)
+	var duplicate bool
+	receipt, err := e.store.Transact(txID, hex.EncodeToString(fingerprint[:]), func(tx storage.ReadTx) ([]storage.Mutation, error) {
+		priorBytes, exists := tx.Get(key)
+		if exists {
+			prior, decodeErr := decodeDefinition(priorBytes)
+			if decodeErr != nil {
+				return nil, storage.ErrCorrupt
+			}
+			if definition.Version < prior.Version {
+				return nil, ErrVersionConflict
+			}
+			if definition.Version == prior.Version {
+				if bytes.Equal(priorBytes, encoded) {
+					duplicate = true
+					return []storage.Mutation{{Key: key, Value: encoded}}, nil
+				}
+				return nil, ErrVersionConflict
+			}
+		}
+		return []storage.Mutation{{Key: key, Value: encoded}}, nil
+	})
+	if errors.Is(err, storage.ErrIdempotencyConflict) {
+		return false, ErrVersionConflict
+	}
+	if err != nil {
+		return false, err
+	}
+	return duplicate || receipt.Duplicate, nil
+}
+
+// Definition reads and validates the current stored definition.
+func (e *Engine) Definition(applicationID, namespace, name string) (Definition, bool, error) {
+	if e == nil || e.store == nil || !identifier.MatchString(applicationID) ||
+		!identifier.MatchString(namespace) || !commandName.MatchString(name) {
+		return Definition{}, false, ErrInvalid
+	}
+	encoded, found, err := e.store.Get(definitionKey(applicationID, namespace, name))
+	if err != nil || !found {
+		return Definition{}, found, err
+	}
+	definition, err := decodeDefinition(encoded)
+	if err != nil || definition.Name != name {
+		return Definition{}, false, storage.ErrCorrupt
+	}
+	return definition, true, nil
+}
+
+// Execute runs one supported command and returns the definition version used.
+func (e *Engine) Execute(invocation Invocation) (Result, error) {
+	if e == nil || e.store == nil || !identifier.MatchString(invocation.ApplicationID) ||
+		!identifier.MatchString(invocation.Namespace) || !commandName.MatchString(invocation.Name) ||
+		!entityID.MatchString(invocation.GuildID) || !entityID.MatchString(invocation.UserID) {
+		return Result{}, ErrInvalid
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	definition, found, err := e.Definition(invocation.ApplicationID, invocation.Namespace, invocation.Name)
+	if err != nil {
+		return Result{}, err
+	}
+	if !found {
+		return Result{}, ErrNotFound
+	}
+	if !definition.Enabled {
+		return Result{}, ErrDisabled
+	}
+	result := Result{Name: definition.Name, DefinitionVersion: definition.Version, Kind: definition.Kind}
+	dailyConfig := economy.DailyConfig{Reward: 1, Cooldown: time.Millisecond, DefinitionVersion: definition.Version}
+	if definition.Kind == KindDaily {
+		dailyConfig = economy.DailyConfig{Reward: definition.DailyReward, Cooldown: time.Duration(definition.CooldownMS) * time.Millisecond,
+			DefinitionVersion: definition.Version}
+	}
+	economyEngine, err := economy.NewScoped(e.store, dailyConfig, invocation.ApplicationID+"\x00"+invocation.Namespace)
+	if err != nil {
+		return Result{}, err
+	}
+	switch definition.Kind {
+	case KindDaily:
+		if invocation.RecipientID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
+			return Result{}, ErrInvalid
+		}
+		daily, err := economyEngine.ClaimDaily(invocation.GuildID, invocation.UserID, invocation.IdempotencyKey)
+		if err != nil {
+			return Result{}, err
+		}
+		result.DefinitionVersion = daily.DefinitionVersion
+		result.Duplicate, result.Daily = daily.Duplicate, &daily
+	case KindBalance:
+		if invocation.RecipientID != "" || invocation.Amount != 0 || invocation.IdempotencyKey != "" {
+			return Result{}, ErrInvalid
+		}
+		balance, err := economyEngine.Balance(invocation.GuildID, invocation.UserID)
+		if err != nil {
+			return Result{}, err
+		}
+		result.Balance = &balance
+	case KindTransfer:
+		if !entityID.MatchString(invocation.RecipientID) || invocation.Amount <= 0 || invocation.IdempotencyKey == "" {
+			return Result{}, ErrInvalid
+		}
+		transfer, err := economyEngine.TransferWithVersion(invocation.GuildID, invocation.UserID, invocation.RecipientID,
+			invocation.Amount, invocation.IdempotencyKey, definition.Version)
+		if err != nil {
+			return Result{}, err
+		}
+		result.DefinitionVersion = transfer.DefinitionVersion
+		result.Duplicate, result.Transfer = transfer.Duplicate, &transfer
+	default:
+		return Result{}, storage.ErrCorrupt
+	}
+	return result, nil
+}
+
+func definitionKey(applicationID, namespace, name string) string {
+	return "command:v1:definition:" + applicationID + ":" + namespace + ":" + name
+}
+
+func decodeDefinition(encoded []byte) (Definition, error) {
+	if len(encoded) == 0 || len(encoded) > maxDefinitionBytes {
+		return Definition{}, storage.ErrCorrupt
+	}
+	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	decoder.DisallowUnknownFields()
+	var definition Definition
+	if decoder.Decode(&definition) != nil || decoder.Decode(new(any)) != io.EOF || ValidateDefinition(definition) != nil {
+		return Definition{}, storage.ErrCorrupt
+	}
+	return definition, nil
+}
+
+func hash(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}

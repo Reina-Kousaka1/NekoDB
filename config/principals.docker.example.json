@@ -2,7 +2,13 @@
   "nekotori-local": {
     "role": "application",
     "namespaces": ["nekotori"],
-    "operations": ["health", "readiness", "get", "put", "delete", "economy-balance", "economy-daily", "economy-transfer"]
+    "operations": ["health", "readiness", "get", "put", "delete", "command-execute"]
+  },
+  "nekodb-admin-local": {
+    "role": "admin",
+    "namespaces": ["nekotori"],
+    "operations": ["command-register"],
+    "command_targets": ["nekotori-local"]
   },
   "nekodb-health-local": {
     "role": "read-only",

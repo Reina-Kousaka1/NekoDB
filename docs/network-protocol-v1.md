@@ -31,6 +31,8 @@ It is an early development protocol, not a stable compatibility promise.
 | `economy-balance` | authorized application namespace, `guild_id`, `user_id` | Reads one guild-scoped balance; absent accounts return zero. |
 | `economy-daily` | authorized application namespace, `guild_id`, `user_id`, idempotency key | Atomically updates balance, daily history and durable claim result. |
 | `economy-transfer` | authorized application namespace, `guild_id`, `user_id`, `recipient_id`, positive `amount`, idempotency key | Atomically debits one wallet, credits another, and records transfer history and result. |
+| `command-register` | admin-granted namespace, target application ID, command name, versioned definition JSON | Atomically installs or updates one allowlisted data-only command definition. Definition version and content form its idempotency identity. |
+| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; mutating kinds also require an idempotency key | Executes a configured `economy.daily.v1`, `economy.balance.v1`, or `economy.transfer.v1` rule and returns its definition version and structured result. |
 
 The application namespace is checked against the principal policy; Discord
 guild and user identifiers are separate fields and remain strings. Economy
@@ -45,6 +47,20 @@ the balance read but cannot mutate wallets. Transfers require distinct users,
 reject insufficient funds and overflow, and cannot cross guild boundaries.
 Replaying a transfer with the same idempotency key returns the original result;
 reusing that key for a different transfer is rejected.
+
+Command definitions are stored separately for each application identity and
+namespace. Only `admin` principals with the explicit `command-register`
+operation, an authorized namespace, and a matching `command_targets` allowlist
+entry can write a target application's definitions. Application clients can
+execute definitions only with an explicit `command-execute` grant. Definitions
+contain no scripts or expression language; only the compiled command kinds
+above can run. Definition versions must increase for changes. Registration
+retries for the same application, namespace, name, version, and content are
+idempotent; changing content at an existing version is rejected. Mutating
+execution receipts preserve the definition version that committed, including
+when a later version is installed. Operators must provision definitions with
+an authorized admin client before enabling the corresponding user-facing
+command; the application certificate cannot register them.
 
 Storage keys are scoped by both certificate identity and namespace. Two
 applications granted the same namespace still have separate key spaces.

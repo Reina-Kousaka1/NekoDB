@@ -1,0 +1,155 @@
+package command
+
+import (
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/Reina-Kousaka1/NekoDB/economy"
+	"github.com/Reina-Kousaka1/NekoDB/storage"
+)
+
+func openCommandStore(t *testing.T, path string) *storage.Store {
+	t.Helper()
+	store, err := storage.Open(path, []byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
+	valid := []Definition{
+		{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 100, CooldownMS: int64(24 * time.Hour / time.Millisecond)},
+		{Name: "balance", Version: 1, Kind: KindBalance, Enabled: true},
+		{Name: "pay", Version: 1, Kind: KindTransfer, Enabled: true},
+	}
+	for _, definition := range valid {
+		if err := ValidateDefinition(definition); err != nil {
+			t.Errorf("valid definition %+v rejected: %v", definition, err)
+		}
+	}
+	invalid := []Definition{
+		{Name: "../daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 1, CooldownMS: 1},
+		{Name: "daily", Version: 0, Kind: KindDaily, Enabled: true, DailyReward: 1, CooldownMS: 1},
+		{Name: "daily", Version: 1, Kind: "shell", Enabled: true},
+		{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 0, CooldownMS: 1},
+		{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 1, CooldownMS: 0},
+		{Name: "balance", Version: 1, Kind: KindBalance, Enabled: true, DailyReward: 1},
+	}
+	for _, definition := range invalid {
+		if err := ValidateDefinition(definition); !errors.Is(err, ErrInvalid) {
+			t.Errorf("invalid definition %+v error=%v", definition, err)
+		}
+	}
+}
+
+func TestVersionedDailyCommandPersistsAndReplaysAcrossRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "commands.wal")
+	store := openCommandStore(t, path)
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := Definition{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 100, CooldownMS: int64(24 * time.Hour / time.Millisecond)}
+	if duplicate, err := engine.PutDefinition("nekotori", "economy", first); err != nil || duplicate {
+		t.Fatalf("first definition duplicate=%v err=%v", duplicate, err)
+	}
+	if duplicate, err := engine.PutDefinition("nekotori", "economy", first); err != nil || !duplicate {
+		t.Fatalf("definition replay duplicate=%v err=%v", duplicate, err)
+	}
+	changedSameVersion := first
+	changedSameVersion.DailyReward = 200
+	if _, err := engine.PutDefinition("nekotori", "economy", changedSameVersion); !errors.Is(err, ErrVersionConflict) {
+		t.Fatalf("same-version mutation error=%v", err)
+	}
+	second := first
+	second.Version = 2
+	second.DailyReward = 175
+	if duplicate, err := engine.PutDefinition("nekotori", "economy", second); err != nil || duplicate {
+		t.Fatalf("new definition version duplicate=%v err=%v", duplicate, err)
+	}
+	invocation := Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "daily",
+		GuildID: "123456789012345678", UserID: "223456789012345678", IdempotencyKey: "discord-interaction-1"}
+	result, err := engine.Execute(invocation)
+	if err != nil || result.DefinitionVersion != 2 || result.Daily == nil || result.Daily.DefinitionVersion != 2 ||
+		result.Daily.Reward != 175 || result.Daily.Balance != 175 || result.Duplicate {
+		t.Fatalf("command result=%+v err=%v", result, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store = openCommandStore(t, path)
+	defer store.Close()
+	engine, err = New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := engine.Execute(invocation)
+	if err != nil || replayed.DefinitionVersion != 2 || replayed.Daily == nil || replayed.Daily.DefinitionVersion != 2 ||
+		!replayed.Duplicate || replayed.Daily.Balance != 175 {
+		t.Fatalf("replayed command=%+v err=%v", replayed, err)
+	}
+	if balance, err := economy.NewScoped(store, economy.DailyConfig{Reward: 1, Cooldown: time.Millisecond}, "nekotori\x00economy"); err != nil {
+		t.Fatal(err)
+	} else if got, err := balance.Balance(invocation.GuildID, invocation.UserID); err != nil || got != 175 {
+		t.Fatalf("persisted balance=%d err=%v", got, err)
+	}
+}
+
+func TestCommandDefinitionsAndBalancesAreApplicationNamespaceScoped(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "scoped.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	daily := Definition{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 100, CooldownMS: int64(time.Hour / time.Millisecond)}
+	if _, err := engine.PutDefinition("nekotori", "primary", daily); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.PutDefinition("nekotori", "secondary", daily); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := engine.Definition("other-app", "primary", "daily"); err != nil || found {
+		t.Fatalf("definition crossed application boundary: found=%v err=%v", found, err)
+	}
+	base := Invocation{ApplicationID: "nekotori", Namespace: "primary", Name: "daily", GuildID: "guild", UserID: "user", IdempotencyKey: "same-request"}
+	first, err := engine.Execute(base)
+	if err != nil || first.Daily == nil || first.Daily.Balance != 100 || first.Duplicate {
+		t.Fatalf("primary result=%+v err=%v", first, err)
+	}
+	other := base
+	other.Namespace = "secondary"
+	second, err := engine.Execute(other)
+	if err != nil || second.Daily == nil || second.Daily.Balance != 100 || second.Duplicate {
+		t.Fatalf("secondary result=%+v err=%v", second, err)
+	}
+	other.ApplicationID = "other-app"
+	if _, err := engine.Execute(other); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other application inherited command definition: %v", err)
+	}
+}
+
+func TestDisabledAndMissingCommandsFailClosed(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "disabled.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invocation := Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "daily", GuildID: "guild", UserID: "user", IdempotencyKey: "request"}
+	if _, err := engine.Execute(invocation); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing command error=%v", err)
+	}
+	definition := Definition{Name: "daily", Version: 1, Kind: KindDaily, Enabled: false, DailyReward: 100, CooldownMS: int64(time.Hour / time.Millisecond)}
+	if _, err := engine.PutDefinition("nekotori", "economy", definition); err != nil {
+		t.Fatal(err)
+	}
+	invocation.Namespace = "economy"
+	if _, err := engine.Execute(invocation); !errors.Is(err, ErrDisabled) {
+		t.Fatalf("disabled command error=%v", err)
+	}
+}

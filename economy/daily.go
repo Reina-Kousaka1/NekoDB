@@ -27,30 +27,33 @@ const maxCooldown = 365 * 24 * time.Hour
 var safeID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
 
 type DailyConfig struct {
-	Reward   int64
-	Cooldown time.Duration
+	Reward            int64
+	Cooldown          time.Duration
+	DefinitionVersion uint64
 }
 
 type DailyResult struct {
-	GuildID   string    `json:"guild_id"`
-	UserID    string    `json:"user_id"`
-	Reward    int64     `json:"reward"`
-	Balance   int64     `json:"balance"`
-	Streak    uint64    `json:"streak"`
-	ClaimedAt time.Time `json:"claimed_at"`
-	Duplicate bool      `json:"-"`
+	GuildID           string    `json:"guild_id"`
+	UserID            string    `json:"user_id"`
+	Reward            int64     `json:"reward"`
+	Balance           int64     `json:"balance"`
+	Streak            uint64    `json:"streak"`
+	ClaimedAt         time.Time `json:"claimed_at"`
+	DefinitionVersion uint64    `json:"definition_version,omitempty"`
+	Duplicate         bool      `json:"-"`
 }
 
 // TransferResult records both sides of one guild-scoped wallet transfer.
 type TransferResult struct {
-	GuildID          string    `json:"guild_id"`
-	SenderID         string    `json:"sender_id"`
-	RecipientID      string    `json:"recipient_id"`
-	Amount           int64     `json:"amount"`
-	SenderBalance    int64     `json:"sender_balance"`
-	RecipientBalance int64     `json:"recipient_balance"`
-	TransferredAt    time.Time `json:"transferred_at"`
-	Duplicate        bool      `json:"-"`
+	GuildID           string    `json:"guild_id"`
+	SenderID          string    `json:"sender_id"`
+	RecipientID       string    `json:"recipient_id"`
+	Amount            int64     `json:"amount"`
+	SenderBalance     int64     `json:"sender_balance"`
+	RecipientBalance  int64     `json:"recipient_balance"`
+	TransferredAt     time.Time `json:"transferred_at"`
+	DefinitionVersion uint64    `json:"definition_version,omitempty"`
+	Duplicate         bool      `json:"-"`
 }
 
 type account struct {
@@ -151,6 +154,7 @@ func (e *Engine) ClaimDaily(guildID, userID, requestID string) (DailyResult, err
 		current.Balance += e.config.Reward
 		current.LastDailyMS = nowMS
 		result = DailyResult{GuildID: guildID, UserID: userID, Reward: e.config.Reward, Balance: current.Balance, Streak: current.DailyStreak, ClaimedAt: now}
+		result.DefinitionVersion = e.config.DefinitionVersion
 
 		accountBytes, err := json.Marshal(current)
 		if err != nil {
@@ -222,6 +226,12 @@ func (e *Engine) Balance(guildID, userID string) (int64, error) {
 // guild. Both balances, the durable idempotency result, and history entry are
 // committed in one storage transaction. The sender and recipient must differ.
 func (e *Engine) Transfer(guildID, senderID, recipientID string, amount int64, requestID string) (TransferResult, error) {
+	return e.TransferWithVersion(guildID, senderID, recipientID, amount, requestID, 0)
+}
+
+// TransferWithVersion persists the command-definition version in the durable
+// result so an idempotent replay reports which rule originally committed.
+func (e *Engine) TransferWithVersion(guildID, senderID, recipientID string, amount int64, requestID string, definitionVersion uint64) (TransferResult, error) {
 	if e == nil || e.store == nil || !safeID.MatchString(guildID) || !safeID.MatchString(senderID) ||
 		!safeID.MatchString(recipientID) || !safeID.MatchString(requestID) || senderID == recipientID || amount <= 0 {
 		return TransferResult{}, ErrInvalidRequest
@@ -260,7 +270,8 @@ func (e *Engine) Transfer(guildID, senderID, recipientID string, amount int64, r
 		sender.Balance -= amount
 		recipient.Balance += amount
 		result = TransferResult{GuildID: guildID, SenderID: senderID, RecipientID: recipientID,
-			Amount: amount, SenderBalance: sender.Balance, RecipientBalance: recipient.Balance, TransferredAt: now}
+			Amount: amount, SenderBalance: sender.Balance, RecipientBalance: recipient.Balance, TransferredAt: now,
+			DefinitionVersion: definitionVersion}
 		senderData, err := json.Marshal(sender)
 		if err != nil {
 			return nil, storage.ErrCorrupt

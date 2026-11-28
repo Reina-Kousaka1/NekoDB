@@ -23,55 +23,79 @@ const (
 var ErrInvalidFrame = errors.New("invalid NekoDB protocol frame")
 
 type Request struct {
-	Version        int    `json:"version"`
-	RequestID      string `json:"request_id"`
-	Operation      string `json:"operation"`
-	Namespace      string `json:"namespace,omitempty"`
-	Key            string `json:"key,omitempty"`
-	GuildID        string `json:"guild_id,omitempty"`
-	UserID         string `json:"user_id,omitempty"`
-	RecipientID    string `json:"recipient_id,omitempty"`
-	Amount         int64  `json:"amount,omitempty"`
-	Value          []byte `json:"value,omitempty"`
-	IdempotencyKey string `json:"idempotency_key,omitempty"`
+	Version             int    `json:"version"`
+	RequestID           string `json:"request_id"`
+	Operation           string `json:"operation"`
+	Command             string `json:"command,omitempty"`
+	TargetApplicationID string `json:"target_application_id,omitempty"`
+	Namespace           string `json:"namespace,omitempty"`
+	Key                 string `json:"key,omitempty"`
+	GuildID             string `json:"guild_id,omitempty"`
+	UserID              string `json:"user_id,omitempty"`
+	RecipientID         string `json:"recipient_id,omitempty"`
+	Amount              int64  `json:"amount,omitempty"`
+	Value               []byte `json:"value,omitempty"`
+	IdempotencyKey      string `json:"idempotency_key,omitempty"`
 }
 
 type Response struct {
-	Version   int             `json:"version"`
-	RequestID string          `json:"request_id"`
-	OK        bool            `json:"ok"`
-	Code      string          `json:"code,omitempty"`
-	Message   string          `json:"message,omitempty"`
-	Found     bool            `json:"found,omitempty"`
-	Value     []byte          `json:"value,omitempty"`
-	Duplicate bool            `json:"duplicate,omitempty"`
-	Receipt   *Receipt        `json:"receipt,omitempty"`
-	Stats     *StorageStats   `json:"stats,omitempty"`
-	Daily     *DailyResult    `json:"daily,omitempty"`
-	Balance   *int64          `json:"balance,omitempty"`
-	Transfer  *TransferResult `json:"transfer,omitempty"`
+	Version       int             `json:"version"`
+	RequestID     string          `json:"request_id"`
+	OK            bool            `json:"ok"`
+	Code          string          `json:"code,omitempty"`
+	Message       string          `json:"message,omitempty"`
+	Found         bool            `json:"found,omitempty"`
+	Value         []byte          `json:"value,omitempty"`
+	Duplicate     bool            `json:"duplicate,omitempty"`
+	Receipt       *Receipt        `json:"receipt,omitempty"`
+	Stats         *StorageStats   `json:"stats,omitempty"`
+	Daily         *DailyResult    `json:"daily,omitempty"`
+	Balance       *int64          `json:"balance,omitempty"`
+	Transfer      *TransferResult `json:"transfer,omitempty"`
+	CommandResult *CommandResult  `json:"command_result,omitempty"`
+}
+
+type CommandDefinition struct {
+	Name        string `json:"name"`
+	Version     uint64 `json:"version"`
+	Kind        string `json:"kind"`
+	Enabled     bool   `json:"enabled"`
+	DailyReward int64  `json:"daily_reward,omitempty"`
+	CooldownMS  int64  `json:"cooldown_ms,omitempty"`
+}
+
+type CommandResult struct {
+	Name              string          `json:"name"`
+	DefinitionVersion uint64          `json:"definition_version"`
+	Kind              string          `json:"kind"`
+	Duplicate         bool            `json:"duplicate,omitempty"`
+	Daily             *DailyResult    `json:"daily,omitempty"`
+	Balance           *int64          `json:"balance,omitempty"`
+	Transfer          *TransferResult `json:"transfer,omitempty"`
 }
 
 // DailyResult is the committed response to an economy daily-claim request.
 // Discord snowflake identifiers remain strings to avoid numeric precision loss.
 type DailyResult struct {
-	GuildID   string    `json:"guild_id"`
-	UserID    string    `json:"user_id"`
-	Reward    int64     `json:"reward"`
-	Balance   int64     `json:"balance"`
-	Streak    uint64    `json:"streak"`
-	ClaimedAt time.Time `json:"claimed_at"`
+	GuildID           string    `json:"guild_id"`
+	UserID            string    `json:"user_id"`
+	Reward            int64     `json:"reward"`
+	Balance           int64     `json:"balance"`
+	Streak            uint64    `json:"streak"`
+	ClaimedAt         time.Time `json:"claimed_at"`
+	DefinitionVersion uint64    `json:"definition_version,omitempty"`
 }
 
 // TransferResult is the durable result of a guild-scoped wallet transfer.
 type TransferResult struct {
-	GuildID          string    `json:"guild_id"`
-	SenderID         string    `json:"sender_id"`
-	RecipientID      string    `json:"recipient_id"`
-	Amount           int64     `json:"amount"`
-	SenderBalance    int64     `json:"sender_balance"`
-	RecipientBalance int64     `json:"recipient_balance"`
-	TransferredAt    time.Time `json:"transferred_at"`
+	GuildID           string    `json:"guild_id"`
+	SenderID          string    `json:"sender_id"`
+	RecipientID       string    `json:"recipient_id"`
+	Amount            int64     `json:"amount"`
+	SenderBalance     int64     `json:"sender_balance"`
+	RecipientBalance  int64     `json:"recipient_balance"`
+	TransferredAt     time.Time `json:"transferred_at"`
+	DefinitionVersion uint64    `json:"definition_version,omitempty"`
 }
 
 type StorageStats struct {
@@ -89,7 +113,7 @@ type Receipt struct {
 
 func ValidateRequest(req Request) error {
 	if req.Version != Version || req.RequestID == "" || len(req.RequestID) > maxIDBytes ||
-		req.Operation == "" || len(req.Operation) > 32 || len(req.Namespace) > maxNameBytes ||
+		req.Operation == "" || len(req.Operation) > 32 || len(req.Command) > 32 || len(req.TargetApplicationID) > maxNameBytes || len(req.Namespace) > maxNameBytes ||
 		len(req.Key) > maxKeyBytes || len(req.GuildID) > maxNameBytes || len(req.UserID) > maxNameBytes ||
 		len(req.RecipientID) > maxNameBytes ||
 		len(req.Value) > maxValueBytes || len(req.IdempotencyKey) > maxIDBytes {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -129,4 +130,41 @@ func (c *Client) Balance(ctx context.Context, namespace, guildID, userID, reques
 		return 0, fmt.Errorf("NekoDB economy balance was rejected: %s", response.Code)
 	}
 	return *response.Balance, nil
+}
+
+// RegisterCommand installs a data-only command definition. The definition's
+// version is its idempotency identity; changing content requires a new version.
+func (c *Client) RegisterCommand(ctx context.Context, targetApplicationID, namespace string, definition v1.CommandDefinition) (bool, error) {
+	encoded, err := json.Marshal(definition)
+	if err != nil {
+		return false, v1.ErrInvalidFrame
+	}
+	requestID := fmt.Sprintf("command-%s-v%d", definition.Name, definition.Version)
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID,
+		Operation: "command-register", Command: definition.Name, TargetApplicationID: targetApplicationID,
+		Namespace: namespace, Value: encoded})
+	if err != nil {
+		return false, err
+	}
+	if !response.OK {
+		return response.Duplicate, fmt.Errorf("NekoDB command definition was rejected: %s", response.Code)
+	}
+	return response.Duplicate, nil
+}
+
+// ExecuteCommand invokes one registered data-only business command. The
+// idempotency key is required for mutating command kinds and is never retried
+// automatically by this client.
+func (c *Client) ExecuteCommand(ctx context.Context, namespace, name, guildID, userID, recipientID string,
+	amount int64, requestID, idempotencyKey string) (v1.CommandResult, error) {
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID,
+		Operation: "command-execute", Command: name, Namespace: namespace, GuildID: guildID,
+		UserID: userID, RecipientID: recipientID, Amount: amount, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.CommandResult{}, err
+	}
+	if !response.OK || response.CommandResult == nil {
+		return v1.CommandResult{}, fmt.Errorf("NekoDB command execution was rejected: %s", response.Code)
+	}
+	return *response.CommandResult, nil
 }

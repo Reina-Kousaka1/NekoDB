@@ -56,6 +56,13 @@ and compatibility references only.
   and authorized namespace. The server refuses to open a store containing the
   earlier unscoped economy key layout; an explicit data-mapping migration is
   required before serving such a store.
+- The native command engine stores versioned, application-and-namespace-scoped
+  data-only definitions. Its initial compiled allowlist contains daily reward,
+  balance, and wallet transfer rules; arbitrary scripts and expression
+  evaluation are not supported. A separately authorized admin principal can
+  register definitions only for explicitly allowlisted application IDs.
+  Executions return the definition version used, and economy idempotency
+  receipts preserve that version across retries and restarts.
 - `cmd/nekodb-server` provides a daemon entry point with strict, size-limited
   principal-policy loading, absolute-path configuration, raw 32-byte key-file
   input, loopback binding by default, JSON structured logs, and bounded
@@ -90,8 +97,10 @@ production claims.
 There is a multi-architecture Dockerfile, local Neko-Tori Compose stack, and
 CI image build, but no published package or local Docker runtime verification.
 There is no certificate provisioning or live rotation, MVCC, range indexes, cross-collection transactions, compact
-snapshots/checkpoints, backup generations or retention, compaction, general
-command registry, or complete economy. Backup v1 copies the full WAL up to the
+snapshots/checkpoints, backup generations or retention, compaction, a general
+purpose command registry, or complete economy. Command definitions currently
+support only the three built-in economy kinds; moderation and arbitrary
+user-defined logic are not implemented. Backup v1 copies the full WAL up to the
 256 MiB store cap. The server/client packages have local synthetic-certificate
 integration coverage only. No production-readiness or performance claim is
 made.

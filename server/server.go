@@ -2,6 +2,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -10,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/url"
@@ -20,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Reina-Kousaka1/NekoDB/command"
 	"github.com/Reina-Kousaka1/NekoDB/economy"
 	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
@@ -36,13 +39,15 @@ var ErrLegacyEconomyRequiresMigration = errors.New("unscoped economy records req
 
 var appIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 var namespacePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+var commandNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 var keyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}$`)
 var economyIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
 
 type Principal struct {
-	Role       string   `json:"role"`
-	Namespaces []string `json:"namespaces"`
-	Operations []string `json:"operations"`
+	Role           string   `json:"role"`
+	Namespaces     []string `json:"namespaces"`
+	Operations     []string `json:"operations"`
+	CommandTargets []string `json:"command_targets,omitempty"`
 }
 
 type Config struct {
@@ -69,6 +74,7 @@ func DefaultConfig() Config {
 
 type Server struct {
 	store      *storage.Store
+	commands   *command.Engine
 	tlsConfig  *tls.Config
 	config     Config
 	principals map[string]Principal
@@ -106,6 +112,10 @@ func New(cfg Config, store *storage.Store) (*Server, error) {
 	if _, err := economy.New(store, economy.DailyConfig{Reward: cfg.DailyReward, Cooldown: cfg.DailyCooldown}); err != nil {
 		return nil, errors.New("invalid NekoDB economy configuration")
 	}
+	commandEngine, err := command.New(store)
+	if err != nil {
+		return nil, errors.New("unable to initialize NekoDB command engine")
+	}
 	if err := validateAddress(cfg.Address, cfg.AllowNonLoopback); err != nil {
 		return nil, err
 	}
@@ -123,11 +133,13 @@ func New(cfg Config, store *storage.Store) (*Server, error) {
 	}
 	principals := make(map[string]Principal, len(cfg.Principals))
 	for id, p := range cfg.Principals {
-		if !appIDPattern.MatchString(id) || !validRole(p.Role) || len(p.Operations) == 0 {
+		if !appIDPattern.MatchString(id) || !validRole(p.Role) || len(p.Operations) == 0 ||
+			(len(p.CommandTargets) > 0 && p.Role != RoleAdmin) {
 			return nil, errors.New("invalid NekoDB principal policy")
 		}
 		p.Namespaces = append([]string(nil), p.Namespaces...)
 		p.Operations = append([]string(nil), p.Operations...)
+		p.CommandTargets = append([]string(nil), p.CommandTargets...)
 		seen := make(map[string]bool)
 		for _, namespace := range p.Namespaces {
 			if !namespacePattern.MatchString(namespace) || seen[namespace] {
@@ -144,10 +156,20 @@ func New(cfg Config, store *storage.Store) (*Server, error) {
 			if operation == "get" || operation == "put" || operation == "delete" {
 				requiresNamespace = true
 			}
+			if operation == "command-register" || operation == "command-execute" {
+				requiresNamespace = true
+			}
 			seen[operation] = true
 		}
 		if requiresNamespace && len(p.Namespaces) == 0 {
 			return nil, errors.New("data operations require an explicit NekoDB namespace")
+		}
+		seenTargets := make(map[string]bool, len(p.CommandTargets))
+		for _, target := range p.CommandTargets {
+			if !appIDPattern.MatchString(target) || seenTargets[target] {
+				return nil, errors.New("invalid NekoDB command target policy")
+			}
+			seenTargets[target] = true
 		}
 		principals[id] = p
 	}
@@ -176,7 +198,7 @@ func New(cfg Config, store *storage.Store) (*Server, error) {
 			return nil
 		},
 	}
-	return &Server{store: store, tlsConfig: tlsConfig, config: cfg, principals: principals,
+	return &Server{store: store, commands: commandEngine, tlsConfig: tlsConfig, config: cfg, principals: principals,
 		semaphore: make(chan struct{}, cfg.MaxConnections), buckets: make(map[string]bucket),
 		active: make(map[net.Conn]struct{})}, nil
 }
@@ -335,14 +357,14 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 	}
 	switch req.Operation {
 	case "health":
-		if req.Namespace != "" || req.Key != "" || req.GuildID != "" || req.UserID != "" || req.RecipientID != "" || req.Amount != 0 || len(req.Value) != 0 || req.IdempotencyKey != "" {
+		if req.Command != "" || req.TargetApplicationID != "" || req.Namespace != "" || req.Key != "" || req.GuildID != "" || req.UserID != "" || req.RecipientID != "" || req.Amount != 0 || len(req.Value) != 0 || req.IdempotencyKey != "" {
 			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 			return response
 		}
 		response.OK = true
 		return response
 	case "readiness", "stats":
-		if req.Key != "" || req.GuildID != "" || req.UserID != "" || req.RecipientID != "" || req.Amount != 0 || len(req.Value) != 0 || req.IdempotencyKey != "" {
+		if req.Command != "" || req.TargetApplicationID != "" || req.Key != "" || req.GuildID != "" || req.UserID != "" || req.RecipientID != "" || req.Amount != 0 || len(req.Value) != 0 || req.IdempotencyKey != "" {
 			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 			return response
 		}
@@ -366,6 +388,85 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			return response
 		}
 		response.OK, response.Found, response.Value = true, found, value
+		return response
+	case "command-register":
+		if !contains(principal.CommandTargets, req.TargetApplicationID) {
+			response.Code, response.Message = "FORBIDDEN", "command target is not authorized"
+			return response
+		}
+		if !validCommandRegistration(req) {
+			response.Code, response.Message = "INVALID_REQUEST", "command definition request is invalid"
+			return response
+		}
+		var definition v1.CommandDefinition
+		decoder := json.NewDecoder(bytes.NewReader(req.Value))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&definition) != nil || decoder.Decode(new(any)) != io.EOF || definition.Name != req.Command {
+			response.Code, response.Message = "INVALID_REQUEST", "command definition request is invalid"
+			return response
+		}
+		duplicate, err := s.commands.PutDefinition(req.TargetApplicationID, req.Namespace, command.Definition{
+			Name: definition.Name, Version: definition.Version, Kind: definition.Kind, Enabled: definition.Enabled,
+			DailyReward: definition.DailyReward, CooldownMS: definition.CooldownMS,
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, command.ErrVersionConflict), errors.Is(err, storage.ErrIdempotencyConflict):
+				response.Code, response.Message = "VERSION_CONFLICT", "command definition version conflicts with stored definition"
+			case errors.Is(err, command.ErrInvalid):
+				response.Code, response.Message = "INVALID_REQUEST", "command definition request is invalid"
+			default:
+				response.Code, response.Message = "UNAVAILABLE", "command definition could not be stored"
+			}
+			return response
+		}
+		response.OK, response.Duplicate = true, duplicate
+		return response
+	case "command-execute":
+		if !validCommandExecution(req) {
+			response.Code, response.Message = "INVALID_REQUEST", "command invocation is invalid"
+			return response
+		}
+		result, err := s.commands.Execute(command.Invocation{ApplicationID: appID, Namespace: req.Namespace,
+			Name: req.Command, GuildID: req.GuildID, UserID: req.UserID, RecipientID: req.RecipientID,
+			Amount: req.Amount, IdempotencyKey: req.IdempotencyKey})
+		if err != nil {
+			switch {
+			case errors.Is(err, command.ErrNotFound):
+				response.Code, response.Message = "NOT_FOUND", "command is not configured"
+			case errors.Is(err, command.ErrDisabled):
+				response.Code, response.Message = "DISABLED", "command is disabled"
+			case errors.Is(err, economy.ErrCooldown):
+				response.Code, response.Message = "COOLDOWN", "daily reward is on cooldown"
+			case errors.Is(err, economy.ErrInsufficient):
+				response.Code, response.Message = "INSUFFICIENT_FUNDS", "sender balance is insufficient"
+			case errors.Is(err, economy.ErrOverflow), errors.Is(err, storage.ErrLimit):
+				response.Code, response.Message = "LIMIT_REACHED", "economy or storage limit reached"
+			case errors.Is(err, economy.ErrIdempotency), errors.Is(err, storage.ErrIdempotencyConflict):
+				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
+			case errors.Is(err, storage.ErrOutcomeUnknown):
+				response.Code, response.Message = "COMMIT_UNKNOWN", "commit outcome is unknown; retry only with the same idempotency key"
+			case errors.Is(err, command.ErrInvalid), errors.Is(err, economy.ErrInvalidRequest):
+				response.Code, response.Message = "INVALID_REQUEST", "command invocation is invalid"
+			default:
+				response.Code, response.Message = "UNAVAILABLE", "command execution is unavailable"
+			}
+			return response
+		}
+		response.OK = true
+		response.CommandResult = &v1.CommandResult{Name: result.Name, DefinitionVersion: result.DefinitionVersion,
+			Kind: result.Kind, Duplicate: result.Duplicate, Balance: result.Balance}
+		if result.Daily != nil {
+			response.CommandResult.Daily = &v1.DailyResult{GuildID: result.Daily.GuildID, UserID: result.Daily.UserID,
+				Reward: result.Daily.Reward, Balance: result.Daily.Balance, Streak: result.Daily.Streak,
+				ClaimedAt: result.Daily.ClaimedAt, DefinitionVersion: result.Daily.DefinitionVersion}
+		}
+		if result.Transfer != nil {
+			response.CommandResult.Transfer = &v1.TransferResult{GuildID: result.Transfer.GuildID,
+				SenderID: result.Transfer.SenderID, RecipientID: result.Transfer.RecipientID, Amount: result.Transfer.Amount,
+				SenderBalance: result.Transfer.SenderBalance, RecipientBalance: result.Transfer.RecipientBalance,
+				TransferredAt: result.Transfer.TransferredAt, DefinitionVersion: result.Transfer.DefinitionVersion}
+		}
 		return response
 	case "economy-balance":
 		if !validEconomyRequest(req) || len(req.Value) != 0 || req.IdempotencyKey != "" {
@@ -510,6 +611,12 @@ func (s *Server) authorized(principal Principal, operation, namespace string) bo
 	} else if !namespacePattern.MatchString(namespace) || !contains(principal.Namespaces, namespace) {
 		return false
 	}
+	if operation == "command-register" && principal.Role != RoleAdmin {
+		return false
+	}
+	if operation == "command-execute" && principal.Role != RoleAdmin && principal.Role != RoleApplication {
+		return false
+	}
 	if principal.Role == RoleReadOnly || principal.Role == RoleController {
 		return operation == "health" || operation == "readiness" || operation == "stats" || operation == "get" || operation == "economy-balance"
 	}
@@ -583,7 +690,7 @@ func validRole(role string) bool {
 
 func knownOperation(operation string) bool {
 	switch operation {
-	case "health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-daily", "economy-transfer":
+	case "health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-daily", "economy-transfer", "command-register", "command-execute":
 		return true
 	default:
 		return false
@@ -591,21 +698,32 @@ func knownOperation(operation string) bool {
 }
 
 func validDataRequest(req v1.Request) bool {
-	return namespacePattern.MatchString(req.Namespace) && keyPattern.MatchString(req.Key) && req.GuildID == "" &&
+	return req.Command == "" && req.TargetApplicationID == "" && namespacePattern.MatchString(req.Namespace) && keyPattern.MatchString(req.Key) && req.GuildID == "" &&
 		req.UserID == "" && req.RecipientID == "" && req.Amount == 0
 }
 
 func validEconomyRequest(req v1.Request) bool {
-	return namespacePattern.MatchString(req.Namespace) && req.Key == "" &&
+	return req.Command == "" && req.TargetApplicationID == "" && namespacePattern.MatchString(req.Namespace) && req.Key == "" &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
 		req.RecipientID == "" && req.Amount == 0
 }
 
 func validEconomyTransferRequest(req v1.Request) bool {
-	return namespacePattern.MatchString(req.Namespace) && req.Key == "" &&
+	return req.Command == "" && req.TargetApplicationID == "" && namespacePattern.MatchString(req.Namespace) && req.Key == "" &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
 		economyIDPattern.MatchString(req.RecipientID) && req.UserID != req.RecipientID &&
 		req.Amount > 0 && req.IdempotencyKey != ""
+}
+
+func validCommandRegistration(req v1.Request) bool {
+	return appIDPattern.MatchString(req.TargetApplicationID) && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) &&
+		req.Key == "" && req.GuildID == "" && req.UserID == "" && req.RecipientID == "" && req.Amount == 0 &&
+		req.IdempotencyKey == "" && len(req.Value) > 0 && len(req.Value) <= 8<<10
+}
+
+func validCommandExecution(req v1.Request) bool {
+	return req.TargetApplicationID == "" && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) && req.Key == "" && len(req.Value) == 0 &&
+		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID)
 }
 
 func storageKey(appID, namespace, key string) string {
