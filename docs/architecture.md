@@ -42,10 +42,15 @@ and compatibility references only.
 - The official Go client validates the server CA/name and presents an
   individual client certificate. It performs one request per connection and
   never retries a mutation automatically.
+- Protocol v1 offers the daily reward and balance operations through explicit
+  principal grants. The guild ID is separate from the app policy namespace;
+  one mutation atomically writes the balance, history item, and claim receipt.
 - `cmd/nekodb-server` provides a daemon entry point with strict, size-limited
   principal-policy loading, absolute-path configuration, raw 32-byte key-file
   input, loopback binding by default, JSON structured logs, and bounded
-  shutdown. Its process startup has not yet been exercised as a full command.
+  shutdown. A synthetic-certificate integration test starts the actual daemon
+  path, performs mTLS health/economy calls, stops it, and reopens its temporary
+  store.
 
 ## Durability and limits
 
@@ -71,8 +76,9 @@ production claims.
 
 ## Not implemented
 
-There is no container/package release, certificate provisioning or live
-rotation, MVCC, range indexes, cross-collection transactions, compact
+There is a multi-architecture Dockerfile, local Neko-Tori Compose stack, and
+CI image build, but no published package or local Docker runtime verification.
+There is no certificate provisioning or live rotation, MVCC, range indexes, cross-collection transactions, compact
 snapshots/checkpoints, backup generations or retention, compaction, general
 command registry, or complete economy. Backup v1 copies the full WAL up to the
 256 MiB store cap. The server/client packages have local synthetic-certificate

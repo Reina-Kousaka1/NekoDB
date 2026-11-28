@@ -33,9 +33,9 @@ compact snapshots/checkpoints, compaction, live certificate/key rotation,
 general command registry, and production deployment.
 Backups currently copy the full WAL (up to the existing 256 MiB store cap), so
 they are independently restorable but not compact. The current format fails
-closed when recovery encounters corruption. The daemon entry point compiles, but
-startup has not been exercised as a complete configured process. This is not a
-production-ready database.
+closed when recovery encounters corruption. Its configured lifecycle has been
+exercised locally with synthetic certificates, a temporary store, and no
+external service. This is not a production-ready database.
 
 ## Container build
 

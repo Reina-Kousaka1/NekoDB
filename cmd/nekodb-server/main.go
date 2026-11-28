@@ -30,6 +30,15 @@ func main() {
 }
 
 func run(logger *slog.Logger) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runContext(logger, ctx)
+}
+
+func runContext(logger *slog.Logger, ctx context.Context) error {
+	if logger == nil || ctx == nil {
+		return errors.New("NekoDB logger and process context are required")
+	}
 	cfg, dataPath, masterKey, err := loadConfig()
 	if err != nil {
 		return err
@@ -53,8 +62,6 @@ func run(logger *slog.Logger) error {
 	go func() { serveResult <- service.Serve(listener) }()
 	logger.Info("NekoDB protocol v1 listening", "address", listener.Addr().String(), "tls", "1.3")
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	select {
 	case err := <-serveResult:
 		return err
