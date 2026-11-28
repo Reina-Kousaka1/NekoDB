@@ -9,7 +9,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 
+	"github.com/Reina-Kousaka1/NekoDB/command"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
 
@@ -22,7 +24,7 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if out == nil || len(args) == 0 {
-		return errors.New("usage: nekodb-admin <backup|verify|restore> [options]")
+		return errors.New("usage: nekodb-admin <backup|verify|restore|command> [options]")
 	}
 	key, err := readMasterKey(os.Getenv("NEKODB_MASTER_KEY_FILE"))
 	if err != nil {
@@ -85,8 +87,46 @@ func run(args []string, out io.Writer) error {
 		}
 		_, err = fmt.Fprintf(out, "Restore verified: id=%s sequence=%d bytes=%d\n", info.BackupID, info.Sequence, info.PayloadBytes)
 		return err
+	case "command":
+		flags := flag.NewFlagSet("command", flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
+		storePath := flags.String("store", "", "existing NekoDB WAL path (store must be stopped)")
+		applicationID := flags.String("application", "", "target application identity")
+		namespace := flags.String("namespace", "", "target application namespace")
+		name := flags.String("name", "", "command name")
+		version := flags.Uint64("version", 0, "positive command definition version")
+		kind := flags.String("kind", "", "built-in command kind")
+		enabled := flags.Bool("enabled", true, "whether the command may execute")
+		dailyReward := flags.Int64("daily-reward", 0, "daily reward amount")
+		cooldownMS := flags.Int64("cooldown-ms", 0, "daily cooldown in milliseconds")
+		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *storePath == "" || *applicationID == "" ||
+			*namespace == "" || *name == "" || *version == 0 || *kind == "" {
+			return errors.New("usage: nekodb-admin command --store <existing-wal> --application <id> --namespace <name> --name <command> --version <n> --kind <economy.daily.v1|economy.balance.v1|economy.transfer.v1> [--enabled=true] [--daily-reward <n> --cooldown-ms <n>]")
+		}
+		storeInfo, err := os.Lstat(*storePath)
+		if err != nil || !storeInfo.Mode().IsRegular() || storeInfo.Mode()&os.ModeSymlink != 0 {
+			return errors.New("command definition target must be an existing regular store file")
+		}
+		store, err := storage.Open(*storePath, key)
+		if err != nil {
+			return errors.New("unable to open stopped NekoDB store for command registration")
+		}
+		engine, err := command.New(store)
+		if err != nil {
+			_ = store.Close()
+			return errors.New("unable to initialize command registry")
+		}
+		definition := command.Definition{Name: *name, Version: *version, Kind: *kind, Enabled: *enabled,
+			DailyReward: *dailyReward, CooldownMS: *cooldownMS}
+		duplicate, registerErr := engine.PutDefinition(*applicationID, *namespace, definition)
+		closeErr := store.Close()
+		if registerErr != nil || closeErr != nil {
+			return errors.New("command definition registration failed")
+		}
+		_, err = fmt.Fprintf(out, "Command definition stored: name=%s version=%s duplicate=%t\n", definition.Name, strconv.FormatUint(definition.Version, 10), duplicate)
+		return err
 	default:
-		return errors.New("usage: nekodb-admin <backup|verify|restore> [options]")
+		return errors.New("usage: nekodb-admin <backup|verify|restore|command> [options]")
 	}
 }
 

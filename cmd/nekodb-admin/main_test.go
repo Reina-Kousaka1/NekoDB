@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Reina-Kousaka1/NekoDB/command"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
 
@@ -107,5 +108,56 @@ func TestBackupCommandDoesNotCreateMissingSource(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Dir(source)); !os.IsNotExist(err) {
 		t.Fatalf("backup command created a missing source parent: %v", err)
+	}
+}
+
+func TestOfflineCommandDefinitionRegistrationIsVersionedAndDurable(t *testing.T) {
+	root := t.TempDir()
+	key := []byte("0123456789abcdef0123456789abcdef")
+	keyPath := filepath.Join(root, "test.key")
+	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
+	storePath := filepath.Join(root, "store.wal")
+	store, err := storage.Open(storePath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"command", "--store", storePath, "--application", "nekotori-local", "--namespace", "nekotori",
+		"--name", "daily", "--version", "1", "--kind", command.KindDaily, "--daily-reward", "100", "--cooldown-ms", "86400000"}
+	var output bytes.Buffer
+	if err := run(args, &output); err != nil || !strings.Contains(output.String(), "duplicate=false") {
+		t.Fatalf("first registration output=%q err=%v", output.String(), err)
+	}
+	output.Reset()
+	if err := run(args, &output); err != nil || !strings.Contains(output.String(), "duplicate=true") {
+		t.Fatalf("idempotent registration output=%q err=%v", output.String(), err)
+	}
+	store, err = storage.Open(storePath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	engine, err := command.New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, found, err := engine.Definition("nekotori-local", "nekotori", "daily")
+	if err != nil || !found || definition.Version != 1 || definition.DailyReward != 100 || definition.CooldownMS != 86400000 {
+		t.Fatalf("persisted definition=%+v found=%v err=%v", definition, found, err)
+	}
+	changed := append([]string(nil), args...)
+	for i := range changed {
+		if changed[i] == "100" {
+			changed[i] = "200"
+			break
+		}
+	}
+	if err := run(changed, &bytes.Buffer{}); err == nil {
+		t.Fatal("changed content reused a committed definition version")
 	}
 }

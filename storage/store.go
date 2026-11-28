@@ -140,8 +140,8 @@ func (tx ReadTx) Scan(prefix, after string, limit int) ([]Entry, string, bool, e
 	return entries, next, more, nil
 }
 
-// Store serializes local transactions with a mutex. Until cross-process file
-// locking is implemented, callers must ensure only one process opens a path.
+// Store serializes in-process transactions and holds an exclusive OS-level file
+// lock for its lifetime so a second process cannot open the same store path.
 type Store struct {
 	mu       sync.RWMutex
 	file     *os.File

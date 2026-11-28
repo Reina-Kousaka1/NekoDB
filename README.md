@@ -24,18 +24,22 @@ namespace/operation grants and no automatic mutation retries. Storage supports
 versioned authenticated standalone backup artifacts and restore into a new
 path, including transaction receipts and the encrypted WAL history. Cryptography
 uses AES-256-GCM and HKDF-SHA-256 from Go's standard packages. The protocol
-also exposes daily rewards, balance reads, and guild-scoped wallet transfers
-through explicit `economy-daily`, `economy-balance`, and `economy-transfer`
-permissions. A transfer commits both wallets, history, and its idempotency
-result together in one WAL transaction.
+also exposes a native, versioned data-only command engine for daily rewards,
+balance reads, and guild-scoped wallet transfers. An explicit admin identity
+registers allowlisted definitions; application identities can execute them
+only with `command-execute`. A transfer commits both wallets, history, the
+idempotency result, and the rule version in one WAL transaction.
 
 The offline `nekodb-admin` utility provides authenticated backup creation,
-artifact verification, and restore to a new store path. It reads the raw 32-byte
-key from `NEKODB_MASTER_KEY_FILE` and never accepts it as a command-line value.
+artifact verification, restore to a new store path, and versioned built-in
+command-definition registration while the database is stopped. It reads the
+raw 32-byte key from `NEKODB_MASTER_KEY_FILE` and never accepts it as a
+command-line value.
 
 Not implemented yet: MVCC, range indexes, cross-collection transactions,
 compact snapshots/checkpoints, compaction, live certificate/key rotation,
-general command registry, and production deployment.
+moderation and business command kinds beyond the initial economy allowlist,
+and production deployment.
 Backups currently copy the full WAL (up to the existing 256 MiB store cap), so
 they are independently restorable but not compact. The current format fails
 closed when recovery encounters corruption. Its configured lifecycle has been
