@@ -2,7 +2,7 @@
   "nekotori-dev": {
     "role": "application",
     "namespaces": ["nekotori-dev"],
-    "operations": ["health", "readiness", "stats", "get", "put", "delete"]
+    "operations": ["health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-daily", "economy-transfer"]
   },
   "jc-monitor-dev": {
     "role": "controller",

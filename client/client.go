@@ -104,6 +104,20 @@ func (c *Client) ClaimDaily(ctx context.Context, namespace, guildID, userID, req
 	return *response.Daily, response.Duplicate, nil
 }
 
+// Transfer moves funds atomically between two wallets within one guild. The
+// request ID must remain stable when resolving an unknown network outcome.
+func (c *Client) Transfer(ctx context.Context, namespace, guildID, senderID, recipientID string, amount int64, requestID string) (v1.TransferResult, bool, error) {
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "economy-transfer", Namespace: namespace,
+		GuildID: guildID, UserID: senderID, RecipientID: recipientID, Amount: amount, IdempotencyKey: requestID})
+	if err != nil {
+		return v1.TransferResult{}, false, err
+	}
+	if !response.OK || response.Transfer == nil {
+		return v1.TransferResult{}, response.Duplicate, fmt.Errorf("NekoDB economy transfer was rejected: %s", response.Code)
+	}
+	return *response.Transfer, response.Duplicate, nil
+}
+
 // Balance reads the guild-scoped balance. A missing account has balance zero.
 func (c *Client) Balance(ctx context.Context, namespace, guildID, userID, requestID string) (int64, error) {
 	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID,

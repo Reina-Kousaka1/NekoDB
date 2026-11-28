@@ -8,14 +8,17 @@ import (
 )
 
 func TestRequestFrameRoundTripAndStrictVersioning(t *testing.T) {
-	request := Request{Version: Version, RequestID: "r1", Operation: "put", Namespace: "test", Key: "profile/1", Value: []byte("synthetic"), IdempotencyKey: "idem-1"}
+	request := Request{Version: Version, RequestID: "r1", Operation: "economy-transfer", Namespace: "test",
+		GuildID: "guild-1", UserID: "user-1", RecipientID: "user-2", Amount: 75, IdempotencyKey: "idem-1"}
 	var frame bytes.Buffer
 	if err := WriteRequest(&frame, request); err != nil {
 		t.Fatal(err)
 	}
 	decoded, err := ReadRequest(&frame)
 	if err != nil || decoded.RequestID != request.RequestID || decoded.Operation != request.Operation ||
-		decoded.Namespace != request.Namespace || decoded.Key != request.Key || !bytes.Equal(decoded.Value, request.Value) {
+		decoded.Namespace != request.Namespace || decoded.GuildID != request.GuildID || decoded.UserID != request.UserID ||
+		decoded.RecipientID != request.RecipientID || decoded.Amount != request.Amount ||
+		decoded.IdempotencyKey != request.IdempotencyKey {
 		t.Fatalf("decoded=%+v err=%v", decoded, err)
 	}
 	request.Version++

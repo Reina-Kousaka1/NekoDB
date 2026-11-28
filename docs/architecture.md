@@ -33,6 +33,10 @@ and compatibility references only.
   cooldowns, streaks, transaction history, and idempotency results in one
   storage transaction. Streaks reset after more than two configured cooldown
   periods without a claim.
+- Guild-scoped wallet transfers atomically debit and credit both accounts and
+  persist a transfer-history record and idempotency receipt. Concurrent sends
+  serialize through the storage transaction boundary and cannot overdraw a
+  wallet.
 - Storage status reports sequence, live key count, receipt count, WAL bytes,
   and readiness without exposing stored values.
 - A versioned JSON protocol library provides length-prefixed, bounded frames.

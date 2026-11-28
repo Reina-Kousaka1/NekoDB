@@ -3,6 +3,7 @@ package economy
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"path/filepath"
 	"sync"
@@ -162,5 +163,111 @@ func TestConcurrentEngineInstancesCannotLoseDailyClaims(t *testing.T) {
 	balance, balanceErr := firstEngine.Balance("guild", "user")
 	if successes != 1 || len(unexpected) != 0 || balanceErr != nil || balance != 100 {
 		t.Fatalf("successes=%d unexpected=%v balance=%d balanceErr=%v", successes, unexpected, balance, balanceErr)
+	}
+}
+
+func TestTransferIsAtomicGuildScopedAndIdempotent(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "nekodb.wal"), &now)
+	defer store.Close()
+	sender, _ := json.Marshal(account{Balance: 250})
+	recipient, _ := json.Marshal(account{Balance: 30})
+	if _, err := store.Commit("seed-transfer-wallets", []storage.Mutation{
+		{Key: "economy:v1:account:guild-1:sender", Value: sender},
+		{Key: "economy:v1:account:guild-1:recipient", Value: recipient},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := engine.Transfer("guild-1", "sender", "recipient", 120, "transfer-request")
+	if err != nil || first.SenderBalance != 130 || first.RecipientBalance != 150 || first.Duplicate {
+		t.Fatalf("transfer=%+v err=%v", first, err)
+	}
+	replay, err := engine.Transfer("guild-1", "sender", "recipient", 120, "transfer-request")
+	expectedReplay := first
+	expectedReplay.Duplicate = true
+	if err != nil || !replay.Duplicate || replay != expectedReplay {
+		t.Fatalf("replay=%+v err=%v", replay, err)
+	}
+	if _, err := engine.Transfer("guild-1", "sender", "other", 120, "transfer-request"); !errors.Is(err, ErrIdempotency) {
+		t.Fatalf("changed idempotent request error=%v", err)
+	}
+	if _, err := engine.Transfer("guild-1", "sender", "recipient", 131, "insufficient"); !errors.Is(err, ErrInsufficient) {
+		t.Fatalf("insufficient funds error=%v", err)
+	}
+	if _, err := engine.Transfer("guild-1", "sender", "sender", 1, "self"); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("self-transfer error=%v", err)
+	}
+	if _, err := engine.Transfer("guild-1", "sender", "recipient", 0, "zero"); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("zero transfer error=%v", err)
+	}
+	otherGuildBalance, err := engine.Balance("guild-2", "recipient")
+	if err != nil || otherGuildBalance != 0 {
+		t.Fatalf("other guild recipient balance=%d err=%v", otherGuildBalance, err)
+	}
+	history, _, more, err := store.Scan("economy:v1:transfer-history:", "", 10)
+	if err != nil || len(history) != 1 || more {
+		t.Fatalf("transfer history count=%d more=%v err=%v", len(history), more, err)
+	}
+}
+
+func TestConcurrentTransfersCannotOverdrawWallet(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "nekodb.wal"), &now)
+	defer store.Close()
+	sender, _ := json.Marshal(account{Balance: 100})
+	if _, err := store.Commit("seed-concurrent-transfer", []storage.Mutation{{Key: "economy:v1:account:guild:sender", Value: sender}}); err != nil {
+		t.Fatal(err)
+	}
+	const workers = 16
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	successes := 0
+	var unexpected []error
+	for i := range workers {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, err := engine.Transfer("guild", "sender", "receiver", 10, fmt.Sprintf("parallel-%d", i))
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil:
+				successes++
+			case errors.Is(err, ErrInsufficient):
+			default:
+				unexpected = append(unexpected, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	senderBalance, senderErr := engine.Balance("guild", "sender")
+	receiverBalance, receiverErr := engine.Balance("guild", "receiver")
+	if successes != 10 || len(unexpected) != 0 || senderErr != nil || receiverErr != nil ||
+		senderBalance != 0 || receiverBalance != 100 {
+		t.Fatalf("successes=%d sender=%d/%v receiver=%d/%v unexpected=%v", successes, senderBalance,
+			senderErr, receiverBalance, receiverErr, unexpected)
+	}
+}
+
+func TestTransferOverflowLeavesBothWalletsUnchanged(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "nekodb.wal"), &now)
+	defer store.Close()
+	sender, _ := json.Marshal(account{Balance: 10})
+	recipient, _ := json.Marshal(account{Balance: math.MaxInt64})
+	if _, err := store.Commit("seed-overflow-transfer", []storage.Mutation{
+		{Key: "economy:v1:account:guild:sender", Value: sender},
+		{Key: "economy:v1:account:guild:recipient", Value: recipient},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Transfer("guild", "sender", "recipient", 1, "overflow"); !errors.Is(err, ErrOverflow) {
+		t.Fatalf("overflow transfer error=%v", err)
+	}
+	if balance, err := engine.Balance("guild", "sender"); err != nil || balance != 10 {
+		t.Fatalf("sender balance=%d err=%v", balance, err)
+	}
+	if balance, err := engine.Balance("guild", "recipient"); err != nil || balance != math.MaxInt64 {
+		t.Fatalf("recipient balance=%d err=%v", balance, err)
 	}
 }

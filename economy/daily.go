@@ -19,6 +19,7 @@ var (
 	ErrCooldown       = errors.New("daily reward is on cooldown")
 	ErrIdempotency    = errors.New("idempotency key was reused for another request")
 	ErrOverflow       = errors.New("economy balance limit exceeded")
+	ErrInsufficient   = errors.New("economy balance is insufficient")
 )
 
 const maxCooldown = 365 * 24 * time.Hour
@@ -40,6 +41,18 @@ type DailyResult struct {
 	Duplicate bool      `json:"-"`
 }
 
+// TransferResult records both sides of one guild-scoped wallet transfer.
+type TransferResult struct {
+	GuildID          string    `json:"guild_id"`
+	SenderID         string    `json:"sender_id"`
+	RecipientID      string    `json:"recipient_id"`
+	Amount           int64     `json:"amount"`
+	SenderBalance    int64     `json:"sender_balance"`
+	RecipientBalance int64     `json:"recipient_balance"`
+	TransferredAt    time.Time `json:"transferred_at"`
+	Duplicate        bool      `json:"-"`
+}
+
 type account struct {
 	Balance     int64  `json:"balance"`
 	LastDailyMS int64  `json:"last_daily_ms"`
@@ -49,6 +62,11 @@ type account struct {
 type persistedResult struct {
 	Fingerprint string      `json:"fingerprint"`
 	Result      DailyResult `json:"result"`
+}
+
+type persistedTransfer struct {
+	Fingerprint string         `json:"fingerprint"`
+	Result      TransferResult `json:"result"`
 }
 
 // Engine serializes economy operations within this process. NekoDB itself
@@ -181,6 +199,118 @@ func (e *Engine) Balance(guildID, userID string) (int64, error) {
 		return 0, storage.ErrCorrupt
 	}
 	return current.Balance, nil
+}
+
+// Transfer moves a positive integer amount between two wallets in the same
+// guild. Both balances, the durable idempotency result, and history entry are
+// committed in one storage transaction. The sender and recipient must differ.
+func (e *Engine) Transfer(guildID, senderID, recipientID string, amount int64, requestID string) (TransferResult, error) {
+	if e == nil || e.store == nil || !safeID.MatchString(guildID) || !safeID.MatchString(senderID) ||
+		!safeID.MatchString(recipientID) || !safeID.MatchString(requestID) || senderID == recipientID || amount <= 0 {
+		return TransferResult{}, ErrInvalidRequest
+	}
+	txID := "transfer:" + hashID(guildID+"\x00"+senderID+"\x00"+requestID)
+	fingerprint := transferFingerprint(guildID, senderID, recipientID, amount)
+	receiptKey := "economy:v1:transfer-receipt:" + hashID(txID)
+	historyKey := "economy:v1:transfer-history:" + hashID(txID)
+	senderKey := "economy:v1:account:" + guildID + ":" + senderID
+	recipientKey := "economy:v1:account:" + guildID + ":" + recipientID
+	now := e.now().UTC().Truncate(time.Millisecond)
+	if now.UnixMilli() <= 0 {
+		return TransferResult{}, ErrInvalidRequest
+	}
+	var result TransferResult
+	receipt, err := e.store.Transact(txID, fingerprint, func(tx storage.ReadTx) ([]storage.Mutation, error) {
+		var sender, recipient account
+		if value, exists := tx.Get(senderKey); exists && json.Unmarshal(value, &sender) != nil {
+			return nil, storage.ErrCorrupt
+		}
+		if value, exists := tx.Get(recipientKey); exists && json.Unmarshal(value, &recipient) != nil {
+			return nil, storage.ErrCorrupt
+		}
+		if invalidAccount(sender) || invalidAccount(recipient) {
+			return nil, storage.ErrCorrupt
+		}
+		if sender.Balance < amount {
+			return nil, ErrInsufficient
+		}
+		if recipient.Balance > math.MaxInt64-amount {
+			return nil, ErrOverflow
+		}
+		sender.Balance -= amount
+		recipient.Balance += amount
+		result = TransferResult{GuildID: guildID, SenderID: senderID, RecipientID: recipientID,
+			Amount: amount, SenderBalance: sender.Balance, RecipientBalance: recipient.Balance, TransferredAt: now}
+		senderData, err := json.Marshal(sender)
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		recipientData, err := json.Marshal(recipient)
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		receiptData, err := json.Marshal(persistedTransfer{Fingerprint: fingerprint, Result: result})
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		historyData, err := json.Marshal(result)
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		return []storage.Mutation{
+			{Key: senderKey, Value: senderData},
+			{Key: recipientKey, Value: recipientData},
+			{Key: receiptKey, Value: receiptData},
+			{Key: historyKey, Value: historyData},
+		}, nil
+	})
+	if errors.Is(err, storage.ErrIdempotencyConflict) {
+		return TransferResult{}, ErrIdempotency
+	}
+	if err != nil {
+		return TransferResult{}, err
+	}
+	if receipt.Duplicate {
+		return e.loadDuplicateTransfer(receiptKey, fingerprint)
+	}
+	return result, nil
+}
+
+func (e *Engine) loadDuplicateTransfer(receiptKey, fingerprint string) (TransferResult, error) {
+	encoded, ok, err := e.store.Get(receiptKey)
+	if err != nil {
+		return TransferResult{}, err
+	}
+	if !ok {
+		return TransferResult{}, storage.ErrCorrupt
+	}
+	var prior persistedTransfer
+	if json.Unmarshal(encoded, &prior) != nil {
+		return TransferResult{}, storage.ErrCorrupt
+	}
+	if prior.Fingerprint != fingerprint {
+		return TransferResult{}, ErrIdempotency
+	}
+	prior.Result.Duplicate = true
+	return prior.Result, nil
+}
+
+func invalidAccount(value account) bool {
+	return value.Balance < 0 || value.LastDailyMS < 0 ||
+		(value.LastDailyMS == 0 && value.DailyStreak != 0) ||
+		(value.LastDailyMS > 0 && value.DailyStreak == 0)
+}
+
+func transferFingerprint(guild, sender, recipient string, amount int64) string {
+	encoded, _ := json.Marshal(struct {
+		Operation string `json:"operation"`
+		Guild     string `json:"guild"`
+		Sender    string `json:"sender"`
+		Recipient string `json:"recipient"`
+		Amount    int64  `json:"amount"`
+	}{"economy-transfer:v1", guild, sender, recipient, amount})
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
 }
 
 func requestFingerprint(guild, user, operation string) string {

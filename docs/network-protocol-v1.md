@@ -30,6 +30,7 @@ It is an early development protocol, not a stable compatibility promise.
 | `delete` | namespace, key, idempotency key | Durable encrypted WAL transaction. |
 | `economy-balance` | authorized application namespace, `guild_id`, `user_id` | Reads one guild-scoped balance; absent accounts return zero. |
 | `economy-daily` | authorized application namespace, `guild_id`, `user_id`, idempotency key | Atomically updates balance, daily history and durable claim result. |
+| `economy-transfer` | authorized application namespace, `guild_id`, `user_id`, `recipient_id`, positive `amount`, idempotency key | Atomically debits one wallet, credits another, and records transfer history and result. |
 
 The application namespace is checked against the principal policy; Discord
 guild and user identifiers are separate fields and remain strings. A repeated daily claim
@@ -37,8 +38,11 @@ with the same idempotency key returns its original committed result; a
 different key during cooldown is rejected. The reward and cooldown are
 configured by `NEKODB_DAILY_REWARD` and `NEKODB_DAILY_COOLDOWN` (defaults: 100
 and 24 hours). Only application/admin principals explicitly granted these
-operations can claim; read-only/controller roles may be granted the balance
-read but cannot claim rewards.
+operations can claim or transfer; read-only/controller roles may be granted
+the balance read but cannot mutate wallets. Transfers require distinct users,
+reject insufficient funds and overflow, and cannot cross guild boundaries.
+Replaying a transfer with the same idempotency key returns the original result;
+reusing that key for a different transfer is rejected.
 
 Storage keys are scoped by both certificate identity and namespace. Two
 applications granted the same namespace still have separate key spaces.

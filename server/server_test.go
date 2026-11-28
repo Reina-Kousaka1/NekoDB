@@ -128,7 +128,7 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	cfg.Address = "127.0.0.1:0"
 	cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile = certs.serverCert, certs.serverKey, certs.caFile
 	cfg.Principals["nekotori"] = Principal{Role: RoleApplication, Namespaces: []string{"test"},
-		Operations: []string{"health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance"}}
+		Operations: []string{"health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance", "economy-transfer"}}
 	cfg.Principals["otherapp"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"get"}}
 	cfg.Principals["observer"] = Principal{Role: RoleReadOnly, Namespaces: []string{"test"},
 		Operations: []string{"get", "put", "economy-balance", "economy-daily"}}
@@ -197,6 +197,26 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil || balance != 100 {
 		t.Fatalf("balance=%d err=%v", balance, err)
 	}
+	transfer, duplicate, err := db.Transfer(ctx, "test", "guild-1", "user-1", "user-2", 40, "transfer-interaction-1")
+	if err != nil || duplicate || transfer.SenderBalance != 60 || transfer.RecipientBalance != 40 {
+		t.Fatalf("transfer=%+v duplicate=%v err=%v", transfer, duplicate, err)
+	}
+	replayedTransfer, duplicate, err := db.Transfer(ctx, "test", "guild-1", "user-1", "user-2", 40, "transfer-interaction-1")
+	if err != nil || !duplicate || replayedTransfer != transfer {
+		t.Fatalf("replayed transfer=%+v duplicate=%v err=%v", replayedTransfer, duplicate, err)
+	}
+	changedTransfer, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "transfer-changed",
+		Operation: "economy-transfer", Namespace: "test", GuildID: "guild-1", UserID: "user-1",
+		RecipientID: "user-2", Amount: 39, IdempotencyKey: "transfer-interaction-1"})
+	if err != nil || changedTransfer.OK || changedTransfer.Code != "IDEMPOTENCY_CONFLICT" {
+		t.Fatalf("changed transfer replay=%+v err=%v", changedTransfer, err)
+	}
+	if senderBalance, err := db.Balance(ctx, "test", "guild-1", "user-1", "sender-balance"); err != nil || senderBalance != 60 {
+		t.Fatalf("sender after transfer=%d err=%v", senderBalance, err)
+	}
+	if recipientBalance, err := db.Balance(ctx, "test", "guild-1", "user-2", "recipient-balance"); err != nil || recipientBalance != 40 {
+		t.Fatalf("recipient after transfer=%d err=%v", recipientBalance, err)
+	}
 	otherGuildDaily, _, err := db.ClaimDaily(ctx, "test", "guild-2", "user-1", "daily-interaction-1")
 	if err != nil || otherGuildDaily.Balance != 100 {
 		t.Fatalf("guild-isolated daily=%+v err=%v", otherGuildDaily, err)
@@ -229,13 +249,19 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	}
 	observerBalance, err := observer.Do(ctx, v1.Request{Version: v1.Version, RequestID: "observer-balance",
 		Operation: "economy-balance", Namespace: "test", GuildID: "guild-1", UserID: "user-1"})
-	if err != nil || !observerBalance.OK || observerBalance.Balance == nil || *observerBalance.Balance != 100 {
+	if err != nil || !observerBalance.OK || observerBalance.Balance == nil || *observerBalance.Balance != 60 {
 		t.Fatalf("read-only role balance response=%+v err=%v", observerBalance, err)
 	}
 	observerClaim, err := observer.Do(ctx, v1.Request{Version: v1.Version, RequestID: "observer-claim",
 		Operation: "economy-daily", Namespace: "test", GuildID: "guild-1", UserID: "user-1", IdempotencyKey: "observer-claim"})
 	if err != nil || observerClaim.OK || observerClaim.Code != "FORBIDDEN" {
 		t.Fatalf("read-only role daily response=%+v err=%v", observerClaim, err)
+	}
+	observerTransfer, err := observer.Do(ctx, v1.Request{Version: v1.Version, RequestID: "observer-transfer",
+		Operation: "economy-transfer", Namespace: "test", GuildID: "guild-1", UserID: "user-1",
+		RecipientID: "user-2", Amount: 1, IdempotencyKey: "observer-transfer"})
+	if err != nil || observerTransfer.OK || observerTransfer.Code != "FORBIDDEN" {
+		t.Fatalf("read-only role transfer response=%+v err=%v", observerTransfer, err)
 	}
 
 	unknownCert, unknownKey := makeClientCertificate(t, certs, "unregistered")

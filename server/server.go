@@ -312,14 +312,14 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 	}
 	switch req.Operation {
 	case "health":
-		if req.Namespace != "" || req.Key != "" || req.GuildID != "" || req.UserID != "" || len(req.Value) != 0 || req.IdempotencyKey != "" {
+		if req.Namespace != "" || req.Key != "" || req.GuildID != "" || req.UserID != "" || req.RecipientID != "" || req.Amount != 0 || len(req.Value) != 0 || req.IdempotencyKey != "" {
 			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 			return response
 		}
 		response.OK = true
 		return response
 	case "readiness", "stats":
-		if req.Key != "" || req.GuildID != "" || req.UserID != "" || len(req.Value) != 0 || req.IdempotencyKey != "" {
+		if req.Key != "" || req.GuildID != "" || req.UserID != "" || req.RecipientID != "" || req.Amount != 0 || len(req.Value) != 0 || req.IdempotencyKey != "" {
 			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 			return response
 		}
@@ -382,6 +382,35 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		response.OK, response.Daily = true, &v1.DailyResult{GuildID: result.GuildID, UserID: result.UserID,
 			Reward: result.Reward, Balance: result.Balance, Streak: result.Streak, ClaimedAt: result.ClaimedAt}
 		response.Duplicate = result.Duplicate
+		return response
+	case "economy-transfer":
+		if !validEconomyTransferRequest(req) || len(req.Value) != 0 {
+			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
+			return response
+		}
+		result, err := s.economy.Transfer(req.GuildID, req.UserID, req.RecipientID, req.Amount, req.IdempotencyKey)
+		if err != nil {
+			switch {
+			case errors.Is(err, economy.ErrInsufficient):
+				response.Code, response.Message = "INSUFFICIENT_FUNDS", "sender balance is insufficient"
+			case errors.Is(err, economy.ErrOverflow):
+				response.Code, response.Message = "LIMIT_REACHED", "economy balance limit reached"
+			case errors.Is(err, economy.ErrIdempotency), errors.Is(err, storage.ErrIdempotencyConflict):
+				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
+			case errors.Is(err, storage.ErrOutcomeUnknown):
+				response.Code, response.Message = "COMMIT_UNKNOWN", "commit outcome is unknown; retry only with the same idempotency key"
+			case errors.Is(err, economy.ErrInvalidRequest):
+				response.Code, response.Message = "INVALID_REQUEST", "economy transfer is invalid"
+			default:
+				response.Code, response.Message = "UNAVAILABLE", "economy transfer is unavailable"
+			}
+			return response
+		}
+		response.OK = true
+		response.Duplicate = result.Duplicate
+		response.Transfer = &v1.TransferResult{GuildID: result.GuildID, SenderID: result.SenderID,
+			RecipientID: result.RecipientID, Amount: result.Amount, SenderBalance: result.SenderBalance,
+			RecipientBalance: result.RecipientBalance, TransferredAt: result.TransferredAt}
 		return response
 	case "put", "delete":
 		if !validDataRequest(req) || req.IdempotencyKey == "" || (req.Operation == "delete" && len(req.Value) != 0) {
@@ -512,7 +541,7 @@ func validRole(role string) bool {
 
 func knownOperation(operation string) bool {
 	switch operation {
-	case "health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-daily":
+	case "health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-daily", "economy-transfer":
 		return true
 	default:
 		return false
@@ -520,12 +549,21 @@ func knownOperation(operation string) bool {
 }
 
 func validDataRequest(req v1.Request) bool {
-	return namespacePattern.MatchString(req.Namespace) && keyPattern.MatchString(req.Key) && req.GuildID == "" && req.UserID == ""
+	return namespacePattern.MatchString(req.Namespace) && keyPattern.MatchString(req.Key) && req.GuildID == "" &&
+		req.UserID == "" && req.RecipientID == "" && req.Amount == 0
 }
 
 func validEconomyRequest(req v1.Request) bool {
 	return namespacePattern.MatchString(req.Namespace) && req.Key == "" &&
-		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID)
+		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
+		req.RecipientID == "" && req.Amount == 0
+}
+
+func validEconomyTransferRequest(req v1.Request) bool {
+	return namespacePattern.MatchString(req.Namespace) && req.Key == "" &&
+		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
+		economyIDPattern.MatchString(req.RecipientID) && req.UserID != req.RecipientID &&
+		req.Amount > 0 && req.IdempotencyKey != ""
 }
 
 func storageKey(appID, namespace, key string) string {
