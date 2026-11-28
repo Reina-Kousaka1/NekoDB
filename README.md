@@ -24,9 +24,10 @@ namespace/operation grants and no automatic mutation retries. Storage supports
 versioned authenticated standalone backup artifacts and restore into a new
 path, including transaction receipts and the encrypted WAL history. Cryptography
 uses AES-256-GCM and HKDF-SHA-256 from Go's standard packages. The protocol
-also exposes the persistent daily reward engine and balance read through
-explicit `economy-daily` and `economy-balance` permissions. Account, history,
-and idempotency receipt are committed together in one WAL transaction.
+also exposes daily rewards, balance reads, and guild-scoped wallet transfers
+through explicit `economy-daily`, `economy-balance`, and `economy-transfer`
+permissions. A transfer commits both wallets, history, and its idempotency
+result together in one WAL transaction.
 
 The offline `nekodb-admin` utility provides authenticated backup creation,
 artifact verification, and restore to a new store path. It reads the raw 32-byte

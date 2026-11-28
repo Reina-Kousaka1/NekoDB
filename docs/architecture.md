@@ -48,9 +48,10 @@ and compatibility references only.
 - The official Go client validates the server CA/name and presents an
   individual client certificate. It performs one request per connection and
   never retries a mutation automatically.
-- Protocol v1 offers the daily reward and balance operations through explicit
-  principal grants. The guild ID is separate from the app policy namespace;
-  one mutation atomically writes the balance, history item, and claim receipt.
+- Protocol v1 offers daily reward, balance, and guild-scoped transfer
+  operations through explicit principal grants. The guild ID is separate from
+  the app policy namespace; each mutation atomically writes all affected
+  balances, history, and its durable idempotency receipt.
 - `cmd/nekodb-server` provides a daemon entry point with strict, size-limited
   principal-policy loading, absolute-path configuration, raw 32-byte key-file
   input, loopback binding by default, JSON structured logs, and bounded
