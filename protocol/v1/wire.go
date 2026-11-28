@@ -89,6 +89,7 @@ type CommandResult struct {
 	Profile           *ProfileResult    `json:"profile,omitempty"`
 	Purchase          *PurchaseResult   `json:"purchase,omitempty"`
 	Inventory         []InventoryItem   `json:"inventory,omitempty"`
+	Catalog           []CatalogProduct  `json:"catalog,omitempty"`
 	Experience        *ExperienceResult `json:"experience,omitempty"`
 }
 

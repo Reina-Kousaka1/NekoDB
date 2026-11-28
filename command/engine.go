@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"sort"
 	"sync"
 	"time"
 
@@ -103,6 +104,7 @@ type Result struct {
 	Profile           *economy.Profile          `json:"profile,omitempty"`
 	Purchase          *economy.PurchaseResult   `json:"purchase,omitempty"`
 	Inventory         []economy.InventoryEntry  `json:"inventory,omitempty"`
+	Catalog           []Product                 `json:"catalog,omitempty"`
 	Experience        *economy.ExperienceResult `json:"experience,omitempty"`
 }
 
@@ -320,8 +322,18 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		result.DefinitionVersion = award.DefinitionVersion
 		result.Duplicate, result.Experience = award.Duplicate, &award
 	case KindPurchase:
-		if invocation.RecipientID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" ||
-			!productID.MatchString(invocation.ItemID) {
+		if invocation.RecipientID != "" || invocation.Amount != 0 {
+			return Result{}, ErrInvalid
+		}
+		if invocation.ItemID == "" {
+			if invocation.IdempotencyKey != "" {
+				return Result{}, ErrInvalid
+			}
+			result.Catalog = append([]Product(nil), definition.Products...)
+			sort.Slice(result.Catalog, func(i, j int) bool { return result.Catalog[i].ID < result.Catalog[j].ID })
+			break
+		}
+		if invocation.IdempotencyKey == "" || !productID.MatchString(invocation.ItemID) {
 			return Result{}, ErrInvalid
 		}
 		var selected Product

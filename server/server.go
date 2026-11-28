@@ -488,6 +488,12 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 				Balance: result.Purchase.Balance, Quantity: result.Purchase.Quantity,
 				PurchasedAt: result.Purchase.PurchasedAt, DefinitionVersion: result.Purchase.DefinitionVersion}
 		}
+		if result.Catalog != nil {
+			response.CommandResult.Catalog = make([]v1.CatalogProduct, len(result.Catalog))
+			for i, product := range result.Catalog {
+				response.CommandResult.Catalog[i] = v1.CatalogProduct{ID: product.ID, Name: product.Name, Price: product.Price}
+			}
+		}
 		if result.Inventory != nil {
 			response.CommandResult.Inventory = make([]v1.InventoryItem, len(result.Inventory))
 			for i, item := range result.Inventory {

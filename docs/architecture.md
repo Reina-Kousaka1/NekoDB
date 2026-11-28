@@ -61,7 +61,7 @@ and compatibility references only.
 - Protocol v1 offers direct daily-reward, balance, and guild-scoped transfer
   operations through explicit principal grants. Versioned command execution
   also supports configured daily, weekly, and work rewards, profile reads,
-  balance reads, transfers, fixed-price purchases, inventory reads, and XP
+  balance reads, transfers, catalog reads, fixed-price purchases, inventory reads, and XP
   awards. The
   guild ID is separate from the app policy
   namespace; each mutation atomically writes all affected balances, history,

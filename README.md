@@ -30,7 +30,7 @@ path, including transaction receipts and the encrypted WAL history. Cryptography
 uses AES-256-GCM and HKDF-SHA-256 from Go's standard packages. The protocol
 also exposes a native, versioned data-only command engine for daily, weekly,
 and work rewards, experience awards, profile and balance reads, wallet transfers,
-catalog purchases, and inventory reads.
+catalog reads and purchases, and inventory reads.
 An explicit admin identity registers allowlisted definitions; application identities can
 execute them only with `command-execute`. A transfer commits both wallets, history, the
 idempotency result, and the rule version in one WAL transaction.

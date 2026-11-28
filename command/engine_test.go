@@ -108,13 +108,27 @@ func TestCatalogPurchaseAndInventoryCommandsAreVersionedAndGuildScoped(t *testin
 		t.Fatal(err)
 	}
 	daily := Definition{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 100, CooldownMS: 86400000}
+	balanceDefinition := Definition{Name: "balance", Version: 1, Kind: KindBalance, Enabled: true}
 	shop := Definition{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true,
 		Products: []Product{{ID: "tea-cup", Name: "Wonderland Tea Cup", Price: 30}, {ID: "storybook", Name: "Story Book", Price: 50}}}
 	inventoryDefinition := Definition{Name: "inventory", Version: 1, Kind: KindInventory, Enabled: true}
-	for _, definition := range []Definition{daily, shop, inventoryDefinition} {
+	for _, definition := range []Definition{daily, balanceDefinition, shop, inventoryDefinition} {
 		if _, err := engine.PutDefinition("nekotori", "economy", definition); err != nil {
 			t.Fatal(err)
 		}
+	}
+	catalog, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "buy",
+		GuildID: "guild-1", UserID: "user-1"})
+	if err != nil || len(catalog.Catalog) != 2 || catalog.Catalog[0].ID != "storybook" || catalog.Catalog[1].ID != "tea-cup" {
+		t.Fatalf("catalog=%+v err=%v", catalog.Catalog, err)
+	}
+	if balance, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "balance",
+		GuildID: "guild-1", UserID: "user-1"}); err != nil || balance.Balance == nil || *balance.Balance != 0 {
+		t.Fatalf("catalog read changed wallet balance: result=%+v err=%v", balance, err)
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "buy",
+		GuildID: "guild-1", UserID: "user-1", IdempotencyKey: "unexpected-read-key"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("catalog read with mutation key error=%v", err)
 	}
 	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "daily",
 		GuildID: "guild-1", UserID: "user-1", IdempotencyKey: "daily-seed"}); err != nil {

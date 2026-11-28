@@ -191,7 +191,8 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	experienceDefinition := v1.CommandDefinition{Name: "experience", Version: 1, Kind: "economy.experience.v1", Enabled: true,
 		RewardAmount: 10, CooldownMS: int64(time.Minute / time.Millisecond)}
 	purchaseDefinition := v1.CommandDefinition{Name: "buy", Version: 1, Kind: "economy.purchase.v1", Enabled: true,
-		Products: []v1.CatalogProduct{{ID: "tea-cup", Name: "Royal Tea Cup", Price: 30}}}
+		Products: []v1.CatalogProduct{{ID: "tea-cup", Name: "Royal Tea Cup", Price: 30},
+			{ID: "storybook", Name: "Storybook", Price: 45}}}
 	inventoryDefinition := v1.CommandDefinition{Name: "inventory", Version: 1, Kind: "economy.inventory.v1", Enabled: true}
 	for _, definition := range []v1.CommandDefinition{balanceDefinition, profileDefinition, purchaseDefinition, inventoryDefinition} {
 		if _, err := admin.RegisterCommand(ctx, "nekotori", "test", definition); err != nil {
@@ -269,6 +270,10 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		"work-command-1", "work-command-1")
 	if err != nil || work.Reward == nil || work.Reward.Amount != 25 || work.Reward.Balance != 525 {
 		t.Fatalf("independent work command=%+v err=%v", work, err)
+	}
+	catalog, err := db.ExecuteCatalog(ctx, "test", "buy", "guild-command", "user-command", "catalog-read-1")
+	if err != nil || len(catalog) != 2 || catalog[0].ID != "storybook" || catalog[1].ID != "tea-cup" {
+		t.Fatalf("catalog=%+v err=%v", catalog, err)
 	}
 	purchase, err := db.ExecuteCommandWithItem(ctx, "test", "buy", "guild-command", "user-command", "tea-cup",
 		"buy-interaction-1", "buy-interaction-1")

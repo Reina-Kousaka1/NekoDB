@@ -167,6 +167,19 @@ func (c *Client) ExecuteCommandWithItem(ctx context.Context, namespace, name, gu
 	return c.executeCommand(ctx, namespace, name, guildID, userID, "", itemID, 0, requestID, idempotencyKey)
 }
 
+// ExecuteCatalog reads products from the same versioned definition used for
+// purchases. It carries no mutation idempotency key and performs no write.
+func (c *Client) ExecuteCatalog(ctx context.Context, namespace, name, guildID, userID, requestID string) ([]v1.CatalogProduct, error) {
+	result, err := c.executeCommand(ctx, namespace, name, guildID, userID, "", "", 0, requestID, "")
+	if err != nil {
+		return nil, err
+	}
+	if result.Catalog == nil || len(result.Catalog) > 64 {
+		return nil, v1.ErrInvalidFrame
+	}
+	return result.Catalog, nil
+}
+
 func (c *Client) executeCommand(ctx context.Context, namespace, name, guildID, userID, recipientID, itemID string,
 	amount int64, requestID, idempotencyKey string) (v1.CommandResult, error) {
 	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID,
