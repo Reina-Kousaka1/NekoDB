@@ -1,0 +1,64 @@
+# NekoDB network protocol v1 (development contract)
+
+This contract matches the Go packages in `protocol/v1`, `server`, and `client`.
+It is an early development protocol, not a stable compatibility promise.
+
+## Transport and framing
+
+- TLS 1.3 only. The listener requires a client certificate verified by the
+  configured client CA and negotiates ALPN `nekodb/1`.
+- The client verifies the server certificate chain and configured DNS/IP name.
+- Client identity is the URI SAN `spiffe://nekodb.local/apps/<application-id>`.
+  The identity must map to an explicit principal policy. Unknown identities are
+  disconnected; there is no bearer-token or cleartext fallback.
+- Each message is a four-byte unsigned big-endian JSON byte length followed by
+  exactly one JSON object. The maximum frame is 1 MiB and the decoded value
+  field is capped at 700 KiB. Unknown JSON fields and trailing objects fail
+  closed.
+- Request IDs correlate one request and response only. Mutations require a
+  separate idempotency key.
+
+## Operations
+
+| Operation | Required fields | Effect |
+| --- | --- | --- |
+| `health` | none | Confirms the authenticated protocol listener responded. |
+| `readiness` | none | Returns readiness and bounded storage counters. |
+| `stats` | none | Returns sequence, live-key count, receipt count and WAL size. |
+| `get` | namespace, key | Reads one application-scoped value. |
+| `put` | namespace, key, value, idempotency key | Durable encrypted WAL transaction. |
+| `delete` | namespace, key, idempotency key | Durable encrypted WAL transaction. |
+
+Storage keys are scoped by both certificate identity and namespace. Two
+applications granted the same namespace still have separate key spaces.
+Mutation retries with the same application, namespace, and idempotency key
+return the existing receipt only when the semantic request digest matches.
+Timeouts are never automatically retried by the Go client.
+
+## Authorization
+
+Principal policy is configured in-process and denies by default. A principal
+must explicitly list namespaces and operations. Roles are `admin`,
+`application`, `controller`, and `read-only`; `controller` and `read-only`
+roles cannot write even if `put` or `delete` appears in their operation list.
+An `admin` role is not an automatic wildcard: every namespace and operation is
+still explicitly listed. Rate limits are per authenticated application, with
+a bounded token bucket and connection cap.
+
+## Certificate lifecycle and remaining boundaries
+
+Client certificate serial numbers can be placed on the configured revocation
+list. CA bundles can contain multiple trusted roots for a planned overlap, but
+there is no live configuration reload or automated certificate rotation yet.
+Certificate changes currently require constructing a new server/client
+configuration and controlled process replacement. Revocation updates likewise
+require rebuilding the server. Do not use this prototype as a claim of
+zero-downtime rotation.
+
+The server library and a daemon entry point exist, but there is no container
+package, TLS certificate provisioning tool, persistent policy store, audit
+stream, backup/restore operation, protocol fuzz campaign, or full cross-process
+WAL locking. The daemon defaults to loopback; non-loopback binding requires
+explicit configuration opt-in and still requires valid mTLS certificates.
+The daemon has not been started as a configured service, and the protocol has
+not been connected to Neko-Tori yet.

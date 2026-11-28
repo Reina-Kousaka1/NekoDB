@@ -1,0 +1,674 @@
+// Package storage provides NekoDB's initial encrypted, transactional WAL store.
+// It is a bounded foundation, not yet a complete database engine.
+package storage
+
+import (
+	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+)
+
+const (
+	formatVersion        = uint16(1)
+	headerCoreSize       = 8 + 2 + 16
+	headerSize           = headerCoreSize + sha256.Size
+	framePrefixSize      = 4
+	sequenceSize         = 8
+	nonceSize            = 12
+	maxRecordBytes       = 8 << 20
+	maxStoreBytes        = 256 << 20
+	maxMutations         = 256
+	maxKeyBytes          = 512
+	maxValueBytes        = 1 << 20
+	maxTransactionIDSize = 128
+	maxReceipts          = 100_000
+	maxLiveKeys          = 250_000
+	maxScanPage          = 1_000
+)
+
+var (
+	ErrInvalidKey          = errors.New("NekoDB requires a 32-byte master key")
+	ErrCorrupt             = errors.New("NekoDB store is corrupt or unsupported")
+	ErrClosed              = errors.New("NekoDB store is closed")
+	ErrOutcomeUnknown      = errors.New("NekoDB commit outcome is unknown; reopen before retrying")
+	ErrIdempotencyConflict = errors.New("idempotency key was already used with different operations")
+	ErrLimit               = errors.New("NekoDB storage limit exceeded")
+	ErrInvalidMutation     = errors.New("invalid NekoDB mutation")
+	ErrStoreLocked         = errors.New("NekoDB storage path is already open by another process")
+)
+
+var fileMagic = [8]byte{'N', 'E', 'K', 'O', 'W', 'A', 'L', '1'}
+
+// Mutation is one ordered operation within an atomic batch. Delete ignores
+// Value; Put copies Value before writing.
+type Mutation struct {
+	Key    string `json:"key"`
+	Value  []byte `json:"value,omitempty"`
+	Delete bool   `json:"delete,omitempty"`
+}
+
+// Receipt identifies a durable transaction. Sequence is monotone within one
+// store. Duplicate is true only when this call reused the same idempotency key
+// and the same payload.
+type Receipt struct {
+	ID        string `json:"id"`
+	Sequence  uint64 `json:"sequence"`
+	Digest    string `json:"digest"`
+	Duplicate bool   `json:"duplicate"`
+}
+
+// Entry is one key/value pair returned by a bounded Scan.
+type Entry struct {
+	Key   string
+	Value []byte
+}
+
+// Stats is a point-in-time view of bounded in-memory and WAL counters.
+type Stats struct {
+	Sequence uint64
+	LiveKeys int
+	Receipts int
+	WALBytes int64
+	Ready    bool
+}
+
+type transactionPayload struct {
+	Mutations []Mutation `json:"mutations"`
+}
+
+type diskTransaction struct {
+	ID            string     `json:"id"`
+	Digest        string     `json:"digest"`
+	RequestDigest string     `json:"request_digest"`
+	Mutations     []Mutation `json:"mutations"`
+}
+
+type priorReceipt struct {
+	requestDigest string
+	receipt       Receipt
+}
+
+// ReadTx is a read-only view valid only while Store.Transact's callback runs.
+type ReadTx struct{ values map[string][]byte }
+
+// Get returns a copy of a value from the transaction's serialized view.
+func (tx ReadTx) Get(key string) ([]byte, bool) {
+	value, ok := tx.values[key]
+	return append([]byte(nil), value...), ok
+}
+
+// Store serializes local transactions with a mutex. Until cross-process file
+// locking is implemented, callers must ensure only one process opens a path.
+type Store struct {
+	mu       sync.RWMutex
+	file     *os.File
+	path     string
+	dbID     [16]byte
+	aead     cipher.AEAD
+	header   []byte
+	values   map[string][]byte
+	receipts map[string]priorReceipt
+	sequence uint64
+	poisoned bool
+	closed   bool
+}
+
+// Open creates or opens path and replays its encrypted WAL. The master key is
+// never copied into logs or persisted by this package.
+func Open(path string, masterKey []byte) (*Store, error) {
+	if len(masterKey) != 32 {
+		return nil, ErrInvalidKey
+	}
+	if strings.TrimSpace(path) == "" {
+		return nil, fmt.Errorf("store path is required")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve store path: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
+		return nil, fmt.Errorf("create store directory: %w", err)
+	}
+	file, created, err := openStoreFile(abs)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockStoreFile(file); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	s := &Store{file: file, path: abs, values: make(map[string][]byte), receipts: make(map[string]priorReceipt)}
+	if created {
+		if _, err := rand.Read(s.dbID[:]); err != nil {
+			_ = file.Close()
+			return nil, fmt.Errorf("generate database identity: %w", err)
+		}
+		if err := s.initialize(masterKey); err != nil {
+			_ = file.Close()
+			return nil, err
+		}
+	} else if err := s.recover(masterKey); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func openStoreFile(path string) (*os.File, bool, error) {
+	for {
+		if info, err := os.Lstat(path); err == nil {
+			if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+				return nil, false, fmt.Errorf("store path must be a regular non-symlink file")
+			}
+			f, err := os.OpenFile(path, os.O_RDWR, 0o600)
+			if err != nil {
+				return nil, false, fmt.Errorf("open store: %w", err)
+			}
+			return f, false, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, false, fmt.Errorf("inspect store path: %w", err)
+		}
+		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return nil, false, fmt.Errorf("create store: %w", err)
+		}
+		return f, true, nil
+	}
+}
+
+func (s *Store) initialize(masterKey []byte) error {
+	core := make([]byte, headerCoreSize)
+	copy(core[:8], fileMagic[:])
+	binary.BigEndian.PutUint16(core[8:10], formatVersion)
+	copy(core[10:], s.dbID[:])
+	headerKey, err := deriveKey(masterKey, s.dbID[:], "nekodb/v1/header-auth", sha256.Size)
+	if err != nil {
+		return err
+	}
+	mac := hmac.New(sha256.New, headerKey)
+	_, _ = mac.Write(core)
+	s.header = append(core, mac.Sum(nil)...)
+	if err := s.initializeAEAD(masterKey); err != nil {
+		return err
+	}
+	if err := writeAll(s.file, s.header); err != nil {
+		return fmt.Errorf("write store header: %w", err)
+	}
+	if err := s.file.Sync(); err != nil {
+		s.poisoned = true
+		return ErrOutcomeUnknown
+	}
+	return nil
+}
+
+func (s *Store) recover(masterKey []byte) error {
+	if _, err := s.file.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("seek store: %w", err)
+	}
+	stat, err := s.file.Stat()
+	if err != nil {
+		return fmt.Errorf("stat store: %w", err)
+	}
+	if stat.Size() < headerSize || stat.Size() > maxStoreBytes {
+		return ErrCorrupt
+	}
+	s.header = make([]byte, headerSize)
+	if _, err := io.ReadFull(s.file, s.header); err != nil {
+		return ErrCorrupt
+	}
+	core := s.header[:headerCoreSize]
+	if !bytes.Equal(core[:8], fileMagic[:]) || binary.BigEndian.Uint16(core[8:10]) != formatVersion {
+		return ErrCorrupt
+	}
+	copy(s.dbID[:], core[10:])
+	headerKey, err := deriveKey(masterKey, s.dbID[:], "nekodb/v1/header-auth", sha256.Size)
+	if err != nil {
+		return err
+	}
+	mac := hmac.New(sha256.New, headerKey)
+	_, _ = mac.Write(core)
+	if !hmac.Equal(mac.Sum(nil), s.header[headerCoreSize:]) {
+		return ErrInvalidKey
+	}
+	if err := s.initializeAEAD(masterKey); err != nil {
+		return err
+	}
+	for {
+		var prefix [framePrefixSize]byte
+		_, err := io.ReadFull(s.file, prefix[:])
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return ErrCorrupt // partial frame prefix is never silently truncated
+		}
+		frameLen := binary.BigEndian.Uint32(prefix[:])
+		minLen := sequenceSize + nonceSize + uint32(s.aead.Overhead())
+		if frameLen < minLen || frameLen > maxRecordBytes {
+			return ErrCorrupt
+		}
+		frame := make([]byte, int(frameLen))
+		if _, err := io.ReadFull(s.file, frame); err != nil {
+			return ErrCorrupt
+		}
+		seq := binary.BigEndian.Uint64(frame[:sequenceSize])
+		if seq == 0 || seq != s.sequence+1 {
+			return ErrCorrupt
+		}
+		nonce := frame[sequenceSize : sequenceSize+nonceSize]
+		ciphertext := frame[sequenceSize+nonceSize:]
+		aad := s.associatedData(seq)
+		plaintext, err := s.aead.Open(nil, nonce, ciphertext, aad)
+		if err != nil {
+			return ErrCorrupt
+		}
+		var tx diskTransaction
+		decoder := json.NewDecoder(bytes.NewReader(plaintext))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&tx) != nil || decoder.Decode(new(any)) != io.EOF || validateTransaction(tx) != nil {
+			return ErrCorrupt
+		}
+		digest, err := digestMutations(tx.Mutations)
+		if err != nil || digest != tx.Digest {
+			return ErrCorrupt
+		}
+		if _, exists := s.receipts[tx.ID]; exists {
+			return ErrCorrupt
+		}
+		if len(s.receipts) >= maxReceipts || wouldExceedLiveKeyLimit(s.values, tx.Mutations) {
+			return ErrCorrupt
+		}
+		s.apply(tx.Mutations)
+		s.receipts[tx.ID] = priorReceipt{requestDigest: tx.RequestDigest, receipt: Receipt{ID: tx.ID, Sequence: seq, Digest: tx.Digest}}
+		s.sequence = seq
+	}
+	return nil
+}
+
+func (s *Store) initializeAEAD(masterKey []byte) error {
+	key, err := deriveKey(masterKey, s.dbID[:], "nekodb/v1/wal-aes-256-gcm", 32)
+	if err != nil {
+		return err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return fmt.Errorf("initialize AES: %w", err)
+	}
+	s.aead, err = cipher.NewGCM(block)
+	if err != nil {
+		return fmt.Errorf("initialize AEAD: %w", err)
+	}
+	return nil
+}
+
+func deriveKey(master, salt []byte, info string, size int) ([]byte, error) {
+	return hkdf.Key(sha256.New, master, salt, info, size)
+}
+
+func (s *Store) associatedData(seq uint64) []byte {
+	aad := make([]byte, len(s.header)+sequenceSize)
+	copy(aad, s.header)
+	binary.BigEndian.PutUint64(aad[len(s.header):], seq)
+	return aad
+}
+
+// Commit atomically applies mutations and records the idempotency receipt. The
+// key is scoped to this store and must be stable across retries.
+func (s *Store) Commit(id string, mutations []Mutation) (Receipt, error) {
+	if s == nil {
+		return Receipt{}, ErrClosed
+	}
+	if err := validateMutationRequest(id, mutations); err != nil {
+		return Receipt{}, err
+	}
+	owned := cloneMutations(mutations)
+	digest, err := digestMutations(owned)
+	if err != nil {
+		return Receipt{}, ErrInvalidMutation
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.commitLocked(id, owned, digest, digest)
+}
+
+// Transact serializes a read/modify/write callback with all other Store writes.
+// requestDigest must identify the caller's semantic request, independently of
+// the resulting mutations. Reusing id with another request digest is rejected.
+// The callback must use only ReadTx and must not call back into Store.
+func (s *Store) Transact(id, requestDigest string, build func(ReadTx) ([]Mutation, error)) (Receipt, error) {
+	if s == nil || build == nil || id == "" || len(id) > maxTransactionIDSize || strings.TrimSpace(id) != id {
+		return Receipt{}, ErrInvalidMutation
+	}
+	if len(requestDigest) != sha256.Size*2 {
+		return Receipt{}, ErrInvalidMutation
+	}
+	if _, err := hex.DecodeString(requestDigest); err != nil {
+		return Receipt{}, ErrInvalidMutation
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return Receipt{}, ErrClosed
+	}
+	if s.poisoned {
+		return Receipt{}, ErrOutcomeUnknown
+	}
+	if prior, ok := s.receipts[id]; ok {
+		if prior.requestDigest != requestDigest {
+			return Receipt{}, ErrIdempotencyConflict
+		}
+		receipt := prior.receipt
+		receipt.Duplicate = true
+		return receipt, nil
+	}
+	mutations, err := build(ReadTx{values: s.values})
+	if err != nil {
+		return Receipt{}, err
+	}
+	if err := validateMutationRequest(id, mutations); err != nil {
+		return Receipt{}, err
+	}
+	owned := cloneMutations(mutations)
+	digest, err := digestMutations(owned)
+	if err != nil {
+		return Receipt{}, ErrInvalidMutation
+	}
+	return s.commitLocked(id, owned, digest, requestDigest)
+}
+
+func (s *Store) commitLocked(id string, owned []Mutation, digest, requestDigest string) (Receipt, error) {
+	if s.closed {
+		return Receipt{}, ErrClosed
+	}
+	if s.poisoned {
+		return Receipt{}, ErrOutcomeUnknown
+	}
+	if prior, ok := s.receipts[id]; ok {
+		if prior.requestDigest != requestDigest {
+			return Receipt{}, ErrIdempotencyConflict
+		}
+		receipt := prior.receipt
+		receipt.Duplicate = true
+		return receipt, nil
+	}
+	if len(s.receipts) >= maxReceipts || wouldExceedLiveKeyLimit(s.values, owned) {
+		return Receipt{}, ErrLimit
+	}
+	if s.sequence == ^uint64(0) {
+		return Receipt{}, ErrLimit
+	}
+	seq := s.sequence + 1
+	tx := diskTransaction{ID: id, Digest: digest, RequestDigest: requestDigest, Mutations: owned}
+	plaintext, err := json.Marshal(tx)
+	if err != nil || len(plaintext)+sequenceSize+nonceSize+s.aead.Overhead() > maxRecordBytes {
+		return Receipt{}, ErrLimit
+	}
+	stat, err := s.file.Stat()
+	if err != nil {
+		return Receipt{}, fmt.Errorf("stat NekoDB store before commit: %w", err)
+	}
+	frameSize := framePrefixSize + sequenceSize + nonceSize + len(plaintext) + s.aead.Overhead()
+	if stat.Size()+int64(frameSize) > maxStoreBytes {
+		return Receipt{}, ErrLimit
+	}
+	nonce := make([]byte, nonceSize)
+	if _, err := rand.Read(nonce); err != nil {
+		return Receipt{}, fmt.Errorf("generate record nonce: %w", err)
+	}
+	ciphertext := s.aead.Seal(nil, nonce, plaintext, s.associatedData(seq))
+	frameLen := sequenceSize + nonceSize + len(ciphertext)
+	frame := make([]byte, framePrefixSize+frameLen)
+	binary.BigEndian.PutUint32(frame[:framePrefixSize], uint32(frameLen))
+	binary.BigEndian.PutUint64(frame[framePrefixSize:framePrefixSize+sequenceSize], seq)
+	copy(frame[framePrefixSize+sequenceSize:framePrefixSize+sequenceSize+nonceSize], nonce)
+	copy(frame[framePrefixSize+sequenceSize+nonceSize:], ciphertext)
+	if _, err := s.file.Seek(0, io.SeekEnd); err != nil {
+		return Receipt{}, fmt.Errorf("seek NekoDB WAL before commit: %w", err)
+	}
+	if err := writeAll(s.file, frame); err != nil {
+		s.poisoned = true
+		return Receipt{}, ErrOutcomeUnknown
+	}
+	if err := s.file.Sync(); err != nil {
+		s.poisoned = true
+		return Receipt{}, ErrOutcomeUnknown
+	}
+	s.apply(owned)
+	receipt := Receipt{ID: id, Sequence: seq, Digest: digest}
+	s.receipts[id] = priorReceipt{requestDigest: requestDigest, receipt: receipt}
+	s.sequence = seq
+	return receipt, nil
+}
+
+// Get returns a copy of the stored value so callers cannot mutate the index.
+func (s *Store) Get(key string) ([]byte, bool, error) {
+	if s == nil {
+		return nil, false, ErrClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return nil, false, ErrClosed
+	}
+	value, ok := s.values[key]
+	return append([]byte(nil), value...), ok, nil
+}
+
+// Receipt returns a previously committed receipt without exposing payloads.
+func (s *Store) Receipt(id string) (Receipt, bool, error) {
+	if s == nil {
+		return Receipt{}, false, ErrClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return Receipt{}, false, ErrClosed
+	}
+	prior, ok := s.receipts[id]
+	return prior.receipt, ok, nil
+}
+
+// Scan returns up to limit keys under prefix in lexical order. Pass the last
+// returned key as after to continue. Paging is bounded but not a multi-page
+// snapshot: concurrent commits may change later pages.
+func (s *Store) Scan(prefix, after string, limit int) ([]Entry, string, bool, error) {
+	if s == nil {
+		return nil, "", false, ErrClosed
+	}
+	if limit < 1 || limit > maxScanPage || len(prefix) > maxKeyBytes || len(after) > maxKeyBytes {
+		return nil, "", false, ErrLimit
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return nil, "", false, ErrClosed
+	}
+	keys := make([]string, 0)
+	for key := range s.values {
+		if strings.HasPrefix(key, prefix) && key > after {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	more := len(keys) > limit
+	if more {
+		keys = keys[:limit]
+	}
+	entries := make([]Entry, len(keys))
+	for i, key := range keys {
+		entries[i] = Entry{Key: key, Value: append([]byte(nil), s.values[key]...)}
+	}
+	next := ""
+	if len(entries) > 0 {
+		next = entries[len(entries)-1].Key
+	}
+	return entries, next, more, nil
+}
+
+// Stats returns operational counters without values, keys, or secret material.
+func (s *Store) Stats() (Stats, error) {
+	if s == nil {
+		return Stats{}, ErrClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return Stats{}, ErrClosed
+	}
+	info, err := s.file.Stat()
+	if err != nil {
+		return Stats{}, fmt.Errorf("stat NekoDB store: %w", err)
+	}
+	return Stats{
+		Sequence: s.sequence,
+		LiveKeys: len(s.values),
+		Receipts: len(s.receipts),
+		WALBytes: info.Size(),
+		Ready:    !s.poisoned,
+	}, nil
+}
+
+// Close syncs and closes the WAL. Key material is held only in the AEAD object;
+// Go does not promise secure zeroization of its internal state.
+func (s *Store) Close() error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	s.closed = true
+	if err := s.file.Sync(); err != nil {
+		_ = s.file.Close()
+		return fmt.Errorf("sync NekoDB store on close: %w", err)
+	}
+	return s.file.Close()
+}
+
+func (s *Store) apply(mutations []Mutation) {
+	for _, mutation := range mutations {
+		if mutation.Delete {
+			delete(s.values, mutation.Key)
+		} else {
+			s.values[mutation.Key] = append([]byte(nil), mutation.Value...)
+		}
+	}
+}
+
+func validateMutationRequest(id string, mutations []Mutation) error {
+	if id == "" || len(id) > maxTransactionIDSize || strings.TrimSpace(id) != id ||
+		len(mutations) == 0 || len(mutations) > maxMutations {
+		return ErrInvalidMutation
+	}
+	return validateMutations(mutations)
+}
+
+func validateTransaction(tx diskTransaction) error {
+	if tx.ID == "" || len(tx.ID) > maxTransactionIDSize || strings.TrimSpace(tx.ID) != tx.ID ||
+		len(tx.Digest) != sha256.Size*2 || len(tx.RequestDigest) != sha256.Size*2 {
+		return ErrCorrupt
+	}
+	if _, err := hex.DecodeString(tx.Digest); err != nil {
+		return ErrCorrupt
+	}
+	if _, err := hex.DecodeString(tx.RequestDigest); err != nil {
+		return ErrCorrupt
+	}
+	return validateMutations(tx.Mutations)
+}
+
+func validateMutations(mutations []Mutation) error {
+	if len(mutations) == 0 || len(mutations) > maxMutations {
+		return ErrInvalidMutation
+	}
+	total := 0
+	for _, mutation := range mutations {
+		if mutation.Key == "" || len(mutation.Key) > maxKeyBytes || strings.TrimSpace(mutation.Key) != mutation.Key {
+			return ErrInvalidMutation
+		}
+		if mutation.Delete && len(mutation.Value) != 0 {
+			return ErrInvalidMutation
+		}
+		if !mutation.Delete && len(mutation.Value) > maxValueBytes {
+			return ErrLimit
+		}
+		if len(mutation.Key)+len(mutation.Value) > maxRecordBytes-total {
+			return ErrLimit
+		}
+		total += len(mutation.Key) + len(mutation.Value)
+	}
+	return nil
+}
+
+func digestMutations(mutations []Mutation) (string, error) {
+	encoded, err := json.Marshal(transactionPayload{Mutations: mutations})
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(encoded)
+	return hex.EncodeToString(digest[:]), nil
+}
+
+func cloneMutations(mutations []Mutation) []Mutation {
+	cloned := make([]Mutation, len(mutations))
+	for i, mutation := range mutations {
+		cloned[i] = mutation
+		cloned[i].Value = append([]byte(nil), mutation.Value...)
+	}
+	return cloned
+}
+
+func wouldExceedLiveKeyLimit(values map[string][]byte, mutations []Mutation) bool {
+	state := make(map[string]bool, len(mutations))
+	delta := 0
+	for _, mutation := range mutations {
+		present, staged := state[mutation.Key]
+		if !staged {
+			_, present = values[mutation.Key]
+		}
+		next := !mutation.Delete
+		if present != next {
+			if next {
+				delta++
+			} else {
+				delta--
+			}
+		}
+		state[mutation.Key] = next
+	}
+	return len(values)+delta > maxLiveKeys
+}
+
+func writeAll(w io.Writer, data []byte) error {
+	for len(data) > 0 {
+		n, err := w.Write(data)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		data = data[n:]
+	}
+	return nil
+}

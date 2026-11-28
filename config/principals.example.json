@@ -1,0 +1,12 @@
+{
+  "nekotori-dev": {
+    "role": "application",
+    "namespaces": ["nekotori-dev"],
+    "operations": ["health", "readiness", "stats", "get", "put", "delete"]
+  },
+  "jc-monitor-dev": {
+    "role": "controller",
+    "namespaces": [],
+    "operations": ["health", "readiness", "stats"]
+  }
+}

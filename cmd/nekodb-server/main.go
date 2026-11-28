@@ -1,0 +1,156 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/Reina-Kousaka1/NekoDB/server"
+	"github.com/Reina-Kousaka1/NekoDB/storage"
+)
+
+const maxPolicyFile = 64 << 10
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	if err := run(logger); err != nil {
+		logger.Error("NekoDB server stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run(logger *slog.Logger) error {
+	cfg, dataPath, masterKey, err := loadConfig()
+	if err != nil {
+		return err
+	}
+	store, err := storage.Open(dataPath, masterKey)
+	clear(masterKey)
+	if err != nil {
+		return errors.New("unable to open NekoDB storage")
+	}
+	defer store.Close()
+
+	service, err := server.New(cfg, store)
+	if err != nil {
+		return err
+	}
+	listener, err := net.Listen("tcp", cfg.Address)
+	if err != nil {
+		return errors.New("unable to bind NekoDB listener")
+	}
+	serveResult := make(chan error, 1)
+	go func() { serveResult <- service.Serve(listener) }()
+	logger.Info("NekoDB protocol v1 listening", "address", listener.Addr().String(), "tls", "1.3")
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	select {
+	case err := <-serveResult:
+		return err
+	case <-ctx.Done():
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	shutdownErr := service.Shutdown(shutdownCtx)
+	serveErr := <-serveResult
+	if shutdownErr != nil || serveErr != nil {
+		return errors.Join(shutdownErr, serveErr)
+	}
+	return nil
+}
+
+func loadConfig() (server.Config, string, []byte, error) {
+	cfg := server.DefaultConfig()
+	if value := os.Getenv("NEKODB_LISTEN_ADDRESS"); value != "" {
+		cfg.Address = value
+	}
+	allowRemote := os.Getenv("NEKODB_ALLOW_NON_LOOPBACK")
+	if allowRemote != "" && allowRemote != "true" && allowRemote != "false" {
+		return cfg, "", nil, errors.New("invalid non-loopback binding configuration")
+	}
+	cfg.AllowNonLoopback = allowRemote == "true"
+	cfg.ServerCertFile = os.Getenv("NEKODB_SERVER_CERT_FILE")
+	cfg.ServerKeyFile = os.Getenv("NEKODB_SERVER_KEY_FILE")
+	cfg.ClientCAFile = os.Getenv("NEKODB_CLIENT_CA_FILE")
+	for _, path := range []string{cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile} {
+		if !filepath.IsAbs(path) {
+			return cfg, "", nil, errors.New("TLS certificate paths must be absolute")
+		}
+	}
+	if value := os.Getenv("NEKODB_MAX_CONNECTIONS"); value != "" {
+		parsed, err := strconv.Atoi(value)
+		if err != nil {
+			return cfg, "", nil, errors.New("invalid connection limit")
+		}
+		cfg.MaxConnections = parsed
+	}
+	if value := os.Getenv("NEKODB_REQUESTS_PER_MINUTE"); value != "" {
+		parsed, err := strconv.Atoi(value)
+		if err != nil {
+			return cfg, "", nil, errors.New("invalid request rate limit")
+		}
+		cfg.RequestsPerMinute = parsed
+	}
+	if raw := os.Getenv("NEKODB_REVOKED_CLIENT_SERIALS"); raw != "" {
+		for _, serial := range strings.Split(raw, ",") {
+			serial = strings.TrimSpace(serial)
+			if serial == "" {
+				return cfg, "", nil, errors.New("invalid revoked certificate serial list")
+			}
+			cfg.RevokedClientSerials = append(cfg.RevokedClientSerials, serial)
+		}
+	}
+	policyPath := os.Getenv("NEKODB_PRINCIPALS_FILE")
+	if !filepath.IsAbs(policyPath) {
+		return cfg, "", nil, errors.New("principal policy path must be absolute")
+	}
+	principals, err := loadPrincipals(policyPath)
+	if err != nil {
+		return cfg, "", nil, err
+	}
+	cfg.Principals = principals
+	dataPath := os.Getenv("NEKODB_DATA_FILE")
+	if !filepath.IsAbs(dataPath) {
+		return cfg, "", nil, errors.New("database data path must be absolute")
+	}
+	keyPath := os.Getenv("NEKODB_MASTER_KEY_FILE")
+	if !filepath.IsAbs(keyPath) {
+		return cfg, "", nil, errors.New("master key file path must be absolute")
+	}
+	masterKey, err := os.ReadFile(keyPath)
+	if err != nil || len(masterKey) != 32 {
+		clear(masterKey)
+		return cfg, "", nil, errors.New("master key file is missing or invalid")
+	}
+	return cfg, dataPath, masterKey, nil
+}
+
+func loadPrincipals(path string) (map[string]server.Principal, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, errors.New("unable to open principal policy")
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxPolicyFile+1))
+	if err != nil || len(data) > maxPolicyFile {
+		return nil, errors.New("principal policy is unreadable or exceeds its size limit")
+	}
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	decoder.DisallowUnknownFields()
+	var principals map[string]server.Principal
+	if decoder.Decode(&principals) != nil || principals == nil || decoder.Decode(new(any)) != io.EOF {
+		return nil, errors.New("principal policy is invalid")
+	}
+	return principals, nil
+}

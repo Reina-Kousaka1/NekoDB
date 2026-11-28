@@ -1,0 +1,84 @@
+# NekoDB architecture — initial Go storage and economy slices
+
+NekoDB is a new Go implementation. The original GPL-3.0 license, README
+branding asset, and project history are preserved. The inspected database
+family uses AGPL-3.0-only, while the archived Java bot uses Apache-2.0. No
+implementation code from those projects is copied here; they are requirements
+and compatibility references only.
+
+## Implemented now
+
+- A local append-only storage file with an authenticated format header.
+- AES-256-GCM encrypted records and HKDF-SHA-256-derived encryption and header
+  authentication keys using Go's standard cryptography packages.
+- Each WAL frame stores one batch transaction. The sequence is authenticated
+  as AEAD associated data and strictly increases during recovery.
+- `Commit` appends one encrypted frame, calls `File.Sync`, and only then applies
+  it to the in-memory index and returns a receipt.
+- `Transact` serializes a bounded read/modify/write callback with writes,
+  persists a semantic request digest separately from the mutation digest, and
+  checks durable receipts before rerunning callbacks.
+- Bounded lexical prefix scans return copied values. Paging is not a stable
+  snapshot across concurrent writes.
+- The initial economy slice provides guild/user-scoped daily rewards,
+  cooldowns, streaks, transaction history, and idempotency results in one
+  storage transaction. Streaks reset after more than two configured cooldown
+  periods without a claim.
+- Storage status reports sequence, live key count, receipt count, WAL bytes,
+  and readiness without exposing stored values.
+- A versioned JSON protocol library provides length-prefixed, bounded frames.
+- A TLS 1.3-only mTLS server library requires verified client chains, the
+  `spiffe://nekodb.local/apps/<id>` URI SAN, explicit principal grants, namespace
+  isolation per application, operation allowlists, connection limits, and a
+  per-application request token bucket. Configured client serials can be
+  revoked; TLS and ALPN have no plaintext or version fallback.
+- The official Go client validates the server CA/name and presents an
+  individual client certificate. It performs one request per connection and
+  never retries a mutation automatically.
+- `cmd/nekodb-server` provides a daemon entry point with strict, size-limited
+  principal-policy loading, absolute-path configuration, raw 32-byte key-file
+  input, loopback binding by default, JSON structured logs, and bounded
+  shutdown. Its process startup has not yet been exercised as a full command.
+
+## Durability and limits
+
+A commit acknowledgment means the complete frame was written and the host OS
+reported a successful file sync. It does not guarantee survival of every
+power, controller, filesystem, or media failure. A write or sync error after
+append begins leaves the outcome unknown; that handle is poisoned and must be
+reopened before a retry. Recovery rejects partial, reordered, oversized,
+unauthenticated, or malformed records rather than silently truncating data.
+
+The initial store is capped at 256 MiB, individual transaction frames at 8
+MiB, live keys at 250,000, and retained idempotency receipts at 100,000. When a
+limit is reached, new writes fail closed. Safe compaction and receipt pruning
+are not implemented, so these bounds require planned maintenance before
+sustained use.
+
+The WAL itself is locked while open: Unix uses non-blocking `flock`, and
+Windows uses exclusive `LockFileEx`. A second process receives
+`ErrStoreLocked`; closing the handle or process exit releases the OS lock.
+Cross-process behavior is tested with a real subprocess on Windows. Network
+filesystem lock semantics have not been validated and remain unsupported for
+production claims.
+
+## Not implemented
+
+There is no container/package release, certificate provisioning or live
+rotation, collections or JSON documents, secondary indexing, MVCC, snapshot
+isolation, checkpoints, standalone backup/restore, compaction, general command
+registry, or complete economy. The server/client packages have local
+synthetic-certificate integration coverage only. No production-readiness or
+performance claim is made.
+
+## Architecture self-review
+
+No separate Architect tool is available here. This is a documented
+self-review, not an independent review. Checks considered: authenticated
+header and frames; strict replay; sync before acknowledgment; unknown commit
+outcomes poison the handle; bounded record/file/key/receipt sizes; read/write
+callbacks execute under the store lock; and no plaintext fallback. Remaining
+high-risk gaps include network-filesystem lock semantics, key provisioning and
+file permissions, storage compaction, live certificate rotation, protocol
+fuzzing, server lifecycle packaging, and recovery qualification under hardware
+failures.

@@ -1,0 +1,11 @@
+/data/
+*.db
+*.wal
+*.key
+*.secret
+.env
+.env.*
+!.env.example
+/bin/
+/dist/
+/coverage.out

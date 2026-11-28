@@ -1,0 +1,166 @@
+package economy
+
+import (
+	"encoding/json"
+	"errors"
+	"math"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Reina-Kousaka1/NekoDB/storage"
+)
+
+func openTestEngine(t *testing.T, path string, now *time.Time) (*storage.Store, *Engine) {
+	t.Helper()
+	store, err := storage.Open(path, make([]byte, 32))
+	if err != nil {
+		t.Fatal("open synthetic store")
+	}
+	engine, err := New(store, DailyConfig{Reward: 100, Cooldown: 24 * time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine.now = func() time.Time { return *now }
+	return store, engine
+}
+
+func TestDailyClaimIsGuildIsolatedAndPersistsIdempotency(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "nekodb.wal")
+	store, engine := openTestEngine(t, path, &now)
+	first, err := engine.ClaimDaily("guild-1", "user-1", "request-1")
+	if err != nil || first.Balance != 100 || first.Streak != 1 || first.Duplicate {
+		t.Fatalf("first claim=%+v err=%v", first, err)
+	}
+	if _, err := engine.ClaimDaily("guild-1", "user-1", "request-2"); !errors.Is(err, ErrCooldown) {
+		t.Fatalf("expected cooldown, got %v", err)
+	}
+	otherGuild, err := engine.ClaimDaily("guild-2", "user-1", "request-1")
+	if err != nil || otherGuild.Balance != 100 {
+		t.Fatalf("other guild claim=%+v err=%v", otherGuild, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store, engine = openTestEngine(t, path, &now)
+	defer store.Close()
+	repeated, err := engine.ClaimDaily("guild-1", "user-1", "request-1")
+	if err != nil || !repeated.Duplicate || repeated.Balance != first.Balance || !repeated.ClaimedAt.Equal(first.ClaimedAt) {
+		t.Fatalf("replayed claim=%+v err=%v", repeated, err)
+	}
+	balance, err := engine.Balance("guild-1", "user-1")
+	if err != nil || balance != 100 {
+		t.Fatalf("balance=%d err=%v", balance, err)
+	}
+	history, _, more, err := store.Scan("economy:v1:history:", "", 10)
+	if err != nil || len(history) != 2 || more {
+		t.Fatalf("history entries=%d more=%v err=%v", len(history), more, err)
+	}
+	if _, err := engine.ClaimDaily("guild-1", "user-1", "../bad"); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("invalid request ID error=%v", err)
+	}
+}
+
+func TestDailyStreakResetAndConcurrentCooldown(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "nekodb.wal"), &now)
+	defer store.Close()
+	first, err := engine.ClaimDaily("guild", "user", "one")
+	if err != nil || first.Streak != 1 {
+		t.Fatalf("first claim=%+v err=%v", first, err)
+	}
+	now = now.Add(24 * time.Hour)
+	second, err := engine.ClaimDaily("guild", "user", "two")
+	if err != nil || second.Streak != 2 {
+		t.Fatalf("second claim=%+v err=%v", second, err)
+	}
+	now = now.Add(49 * time.Hour)
+	third, err := engine.ClaimDaily("guild", "user", "three")
+	if err != nil || third.Streak != 1 {
+		t.Fatalf("reset claim=%+v err=%v", third, err)
+	}
+
+	now = now.Add(24 * time.Hour)
+	const workers = 24
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var success int
+	var unexpected []error
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, err := engine.ClaimDaily("guild", "user", "parallel-"+string(rune('a'+i)))
+			mu.Lock()
+			defer mu.Unlock()
+			if err == nil {
+				success++
+			} else if !errors.Is(err, ErrCooldown) {
+				unexpected = append(unexpected, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if success != 1 || len(unexpected) != 0 {
+		t.Fatalf("parallel successes=%d unexpected=%v", success, unexpected)
+	}
+}
+
+func TestDailyClaimProtectsBalanceOverflow(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "nekodb.wal"), &now)
+	defer store.Close()
+	seed, _ := json.Marshal(account{Balance: math.MaxInt64})
+	if _, err := store.Commit("seed-overflow", []storage.Mutation{{Key: "economy:v1:account:g:u", Value: seed}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.ClaimDaily("g", "u", "claim"); !errors.Is(err, ErrOverflow) {
+		t.Fatalf("overflow error=%v", err)
+	}
+	balance, err := engine.Balance("g", "u")
+	if err != nil || balance != math.MaxInt64 {
+		t.Fatalf("overflow changed balance=%d err=%v", balance, err)
+	}
+}
+
+func TestConcurrentEngineInstancesCannotLoseDailyClaims(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	store, firstEngine := openTestEngine(t, filepath.Join(t.TempDir(), "nekodb.wal"), &now)
+	defer store.Close()
+	secondEngine, err := New(store, DailyConfig{Reward: 100, Cooldown: 24 * time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondEngine.now = func() time.Time { return now }
+	const workers = 16
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	successes := 0
+	var unexpected []error
+	for i := 0; i < workers; i++ {
+		engine := firstEngine
+		if i%2 == 1 {
+			engine = secondEngine
+		}
+		wg.Add(1)
+		go func(i int, engine *Engine) {
+			defer wg.Done()
+			_, err := engine.ClaimDaily("guild", "user", "request-"+string(rune('a'+i)))
+			mu.Lock()
+			defer mu.Unlock()
+			if err == nil {
+				successes++
+			} else if !errors.Is(err, ErrCooldown) {
+				unexpected = append(unexpected, err)
+			}
+		}(i, engine)
+	}
+	wg.Wait()
+	balance, balanceErr := firstEngine.Balance("guild", "user")
+	if successes != 1 || len(unexpected) != 0 || balanceErr != nil || balance != 100 {
+		t.Fatalf("successes=%d unexpected=%v balance=%d balanceErr=%v", successes, unexpected, balance, balanceErr)
+	}
+}

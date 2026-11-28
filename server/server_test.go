@@ -1,0 +1,284 @@
+package server
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/pem"
+	"math/big"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/Reina-Kousaka1/NekoDB/client"
+	v1 "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
+	"github.com/Reina-Kousaka1/NekoDB/storage"
+)
+
+type testCertificates struct {
+	caFile, serverCert, serverKey string
+	clientCert, clientKey         string
+	caCertificate                 *x509.Certificate
+	caKey                         *ecdsa.PrivateKey
+	dir                           string
+	now                           time.Time
+}
+
+func makeCertificates(t *testing.T, appID string) testCertificates {
+	t.Helper()
+	dir := t.TempDir()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	caTemplate := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkixName("NekoDB test CA"),
+		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour), IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
+	caFile := filepath.Join(dir, "test-ca.pem")
+	if err := os.WriteFile(caFile, caPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	serverCert, serverKey := issueLeaf(t, dir, "server", caTemplate, caKey, now, func(c *x509.Certificate) {
+		c.DNSNames = []string{"nekodb.test"}
+		c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+	})
+	clientCert, clientKey := issueLeaf(t, dir, "client", caTemplate, caKey, now, func(c *x509.Certificate) {
+		identity, err := URIForApplication(appID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.URIs = []*url.URL{identity}
+		c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	})
+	parsedCA, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return testCertificates{caFile: caFile, serverCert: serverCert, serverKey: serverKey, clientCert: clientCert,
+		clientKey: clientKey, caCertificate: parsedCA, caKey: caKey, dir: dir, now: now}
+}
+
+func makeClientCertificate(t *testing.T, certs testCertificates, appID string) (string, string) {
+	t.Helper()
+	return issueLeaf(t, certs.dir, "client-"+appID, certs.caCertificate, certs.caKey, certs.now, func(c *x509.Certificate) {
+		identity, err := URIForApplication(appID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.URIs = []*url.URL{identity}
+		c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	})
+}
+
+func issueLeaf(t *testing.T, dir, name string, ca *x509.Certificate, caKey *ecdsa.PrivateKey, now time.Time, configure func(*x509.Certificate)) (string, string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: serial, Subject: pkixName(name), NotBefore: now.Add(-time.Minute),
+		NotAfter: now.Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature}
+	configure(template)
+	der, err := x509.CreateCertificate(rand.Reader, template, ca, &key.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPath, keyPath := filepath.Join(dir, name+".pem"), filepath.Join(dir, name+"-key.pem")
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return certPath, keyPath
+}
+
+func pkixName(commonName string) pkix.Name { return pkix.Name{CommonName: commonName} }
+
+func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
+	certs := makeCertificates(t, "nekotori")
+	store, err := storage.Open(filepath.Join(t.TempDir(), "store.wal"), make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	cfg := DefaultConfig()
+	cfg.Address = "127.0.0.1:0"
+	cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile = certs.serverCert, certs.serverKey, certs.caFile
+	cfg.Principals["nekotori"] = Principal{Role: RoleApplication, Namespaces: []string{"test"},
+		Operations: []string{"health", "readiness", "stats", "get", "put"}}
+	cfg.Principals["otherapp"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"get"}}
+	cfg.Principals["observer"] = Principal{Role: RoleReadOnly, Namespaces: []string{"test"}, Operations: []string{"get", "put"}}
+	server, err := New(cfg, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", cfg.Address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- server.Serve(listener) }()
+	t.Cleanup(func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			t.Errorf("graceful shutdown: %v", err)
+		}
+		if err := <-serveDone; err != nil {
+			t.Errorf("serve: %v", err)
+		}
+	})
+
+	clientConfig := client.Config{Address: listener.Addr().String(), ServerName: "nekodb.test", CAFile: certs.caFile,
+		ClientCert: certs.clientCert, ClientKey: certs.clientKey, Timeout: 2 * time.Second}
+	db, err := client.New(clientConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	health, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "r1", Operation: "health"})
+	if err != nil || !health.OK {
+		t.Fatalf("health=%+v err=%v", health, err)
+	}
+	put := v1.Request{Version: v1.Version, RequestID: "r2", Operation: "put", Namespace: "test", Key: "profile/u1", Value: []byte("synthetic"), IdempotencyKey: "claim-1"}
+	created, err := db.Do(ctx, put)
+	if err != nil || !created.OK || created.Duplicate || created.Receipt == nil {
+		t.Fatalf("put=%+v err=%v", created, err)
+	}
+	put.RequestID = "r3" // correlation ID is not the idempotency key
+	repeated, err := db.Do(ctx, put)
+	if err != nil || !repeated.OK || !repeated.Duplicate || repeated.Receipt.Sequence != created.Receipt.Sequence {
+		t.Fatalf("idempotent retry=%+v err=%v", repeated, err)
+	}
+	changedPayload := put
+	changedPayload.RequestID = "r3-changed"
+	changedPayload.Value = []byte("different")
+	conflict, err := db.Do(ctx, changedPayload)
+	if err != nil || conflict.OK || conflict.Code != "IDEMPOTENCY_CONFLICT" {
+		t.Fatalf("changed-payload retry=%+v err=%v", conflict, err)
+	}
+	get, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "r4", Operation: "get", Namespace: "test", Key: "profile/u1"})
+	if err != nil || !get.OK || !get.Found || string(get.Value) != "synthetic" {
+		t.Fatalf("get=%+v err=%v", get, err)
+	}
+	denied, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "r5", Operation: "get", Namespace: "private", Key: "profile/u1"})
+	if err != nil || denied.OK || denied.Code != "FORBIDDEN" {
+		t.Fatalf("namespace denial=%+v err=%v", denied, err)
+	}
+
+	otherCert, otherKey := makeClientCertificate(t, certs, "otherapp")
+	otherClient, err := client.New(client.Config{Address: listener.Addr().String(), ServerName: "nekodb.test", CAFile: certs.caFile,
+		ClientCert: otherCert, ClientKey: otherKey, Timeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	isolated, err := otherClient.Do(ctx, v1.Request{Version: v1.Version, RequestID: "other-1", Operation: "get", Namespace: "test", Key: "profile/u1"})
+	if err != nil || !isolated.OK || isolated.Found {
+		t.Fatalf("application isolation response=%+v err=%v", isolated, err)
+	}
+
+	observerCert, observerKey := makeClientCertificate(t, certs, "observer")
+	observer, err := client.New(client.Config{Address: listener.Addr().String(), ServerName: "nekodb.test", CAFile: certs.caFile,
+		ClientCert: observerCert, ClientKey: observerKey, Timeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeDenied, err := observer.Do(ctx, v1.Request{Version: v1.Version, RequestID: "observer-1", Operation: "put", Namespace: "test", Key: "profile/u2", Value: []byte("x"), IdempotencyKey: "id"})
+	if err != nil || writeDenied.OK || writeDenied.Code != "FORBIDDEN" {
+		t.Fatalf("read-only role write response=%+v err=%v", writeDenied, err)
+	}
+
+	unknownCert, unknownKey := makeClientCertificate(t, certs, "unregistered")
+	unknown, err := client.New(client.Config{Address: listener.Addr().String(), ServerName: "nekodb.test", CAFile: certs.caFile,
+		ClientCert: unknownCert, ClientKey: unknownKey, Timeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := unknown.Do(ctx, v1.Request{Version: v1.Version, RequestID: "unknown-1", Operation: "health"}); err == nil {
+		t.Fatal("unregistered certificate identity received a response")
+	}
+
+	caPEM, err := os.ReadFile(certs.caFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(caPEM) {
+		t.Fatal("test CA could not be parsed")
+	}
+	noCertificate := &tls.Dialer{NetDialer: &net.Dialer{Timeout: time.Second}, Config: &tls.Config{
+		MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, RootCAs: roots,
+		ServerName: "nekodb.test", NextProtos: []string{"nekodb/1"},
+	}}
+	conn, err := noCertificate.DialContext(ctx, "tcp", listener.Addr().String())
+	if err == nil {
+		_ = conn.SetDeadline(time.Now().Add(time.Second))
+		writeErr := v1.WriteRequest(conn, v1.Request{Version: v1.Version, RequestID: "no-cert", Operation: "health"})
+		_, readErr := v1.ReadResponse(conn)
+		_ = conn.Close()
+		if writeErr == nil && readErr == nil {
+			t.Fatal("server accepted a request without a client certificate")
+		}
+	}
+}
+
+func TestServerRefusesNonLoopbackWithoutExplicitOptIn(t *testing.T) {
+	if err := validateAddress("0.0.0.0:8721", false); err == nil {
+		t.Fatal("non-loopback listener accepted without explicit opt-in")
+	}
+	if err := validateAddress("127.0.0.1:8721", false); err != nil {
+		t.Fatalf("loopback listener rejected: %v", err)
+	}
+}
+
+func TestRevokedClientSerialIsRejectedByTLSVerifier(t *testing.T) {
+	certs := makeCertificates(t, "nekotori")
+	pair, err := tls.LoadX509KeyPair(certs.clientCert, certs.clientKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := storage.Open(filepath.Join(t.TempDir(), "revocation.wal"), make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	cfg := DefaultConfig()
+	cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile = certs.serverCert, certs.serverKey, certs.caFile
+	cfg.RevokedClientSerials = []string{hex.EncodeToString(leaf.SerialNumber.Bytes())}
+	cfg.Principals["nekotori"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"health"}}
+	server, err := New(cfg, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := tls.ConnectionState{NegotiatedProtocol: "nekodb/1", PeerCertificates: []*x509.Certificate{leaf}}
+	if err := server.tlsConfig.VerifyConnection(state); err == nil {
+		t.Fatal("revoked client certificate passed verifier")
+	}
+}

@@ -2,3 +2,58 @@
   <img src="assets/nekodb.webp" width="550"
        alt="Tori — Kitty-Dame of NekoDB">
 </p>
+
+# NekoDB
+
+**The heart of Neko-Tori.**
+
+An early Go database project for encrypted, persistent NoSQL storage and
+transactional bot business logic. This repository preserves its existing
+GPL-3.0 license and original branding asset.
+
+## Current implementation
+
+Implemented: an encrypted, bounded append-only WAL storage slice with atomic
+batch commits, serialized read/modify/write transactions, authenticated
+recovery, bounded prefix scans, operational counters, and durable idempotency
+receipts. A small guild-scoped virtual-economy slice supports daily rewards,
+cooldowns, streaks, history, overflow protection, and idempotent retries. The
+repository also contains a development protocol v1 library, a TLS 1.3/mTLS
+server library, an official Go client, and a daemon entry point with explicit
+namespace/operation grants and no automatic mutation retries. Cryptography
+uses AES-256-GCM and HKDF-SHA-256 from Go's standard packages.
+
+Not implemented yet: container packaging, document and collection model,
+indexes, MVCC, snapshots, backup/restore, compaction, live certificate/key
+rotation, general command registry, and production deployment. The current
+format has a 256 MiB hard limit and fails closed when recovery encounters
+corruption. The daemon entry point compiles, but startup has not been exercised
+as a complete configured process. This is not a production-ready database.
+
+## Local checks
+
+Requires Go 1.27 or newer.
+
+```sh
+go test ./...
+go test -race ./...
+go vet ./...
+go build ./...
+```
+
+## Security
+
+The storage package accepts a 32-byte master key from its caller and does not
+persist that key; the daemon reads raw key bytes from a separately supplied
+file. The WAL is protected by an OS-level exclusive lock while open. Network
+filesystem locking has not been validated. Economy state is guild/user-scoped.
+Network access requires TLS 1.3, mTLS, application identity from a URI SAN,
+and explicit operation and namespace grants. Container packaging, live
+certificate rotation, backup/restore, and master-key management remain open.
+Do not use production data or secrets with this development slice. See
+[`SECURITY.md`](SECURITY.md), [`docs/architecture.md`](docs/architecture.md),
+and [`docs/network-protocol-v1.md`](docs/network-protocol-v1.md).
+
+## License
+
+GPL-3.0. See [`LICENSE`](LICENSE).

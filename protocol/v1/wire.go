@@ -1,0 +1,160 @@
+// Package v1 defines the bounded NekoDB protocol v1 frame format.
+package v1
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+)
+
+const (
+	Version       = 1
+	MaxFrameBytes = 1 << 20
+	maxIDBytes    = 128
+	maxNameBytes  = 64
+	maxKeyBytes   = 256
+	maxValueBytes = 700 << 10
+)
+
+var ErrInvalidFrame = errors.New("invalid NekoDB protocol frame")
+
+type Request struct {
+	Version        int    `json:"version"`
+	RequestID      string `json:"request_id"`
+	Operation      string `json:"operation"`
+	Namespace      string `json:"namespace,omitempty"`
+	Key            string `json:"key,omitempty"`
+	Value          []byte `json:"value,omitempty"`
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
+}
+
+type Response struct {
+	Version   int           `json:"version"`
+	RequestID string        `json:"request_id"`
+	OK        bool          `json:"ok"`
+	Code      string        `json:"code,omitempty"`
+	Message   string        `json:"message,omitempty"`
+	Found     bool          `json:"found,omitempty"`
+	Value     []byte        `json:"value,omitempty"`
+	Duplicate bool          `json:"duplicate,omitempty"`
+	Receipt   *Receipt      `json:"receipt,omitempty"`
+	Stats     *StorageStats `json:"stats,omitempty"`
+}
+
+type StorageStats struct {
+	Sequence uint64 `json:"sequence"`
+	LiveKeys int    `json:"live_keys"`
+	Receipts int    `json:"receipts"`
+	WALBytes int64  `json:"wal_bytes"`
+	Ready    bool   `json:"ready"`
+}
+
+type Receipt struct {
+	Sequence uint64 `json:"sequence"`
+	Digest   string `json:"digest"`
+}
+
+func ValidateRequest(req Request) error {
+	if req.Version != Version || req.RequestID == "" || len(req.RequestID) > maxIDBytes ||
+		req.Operation == "" || len(req.Operation) > 32 || len(req.Namespace) > maxNameBytes ||
+		len(req.Key) > maxKeyBytes || len(req.Value) > maxValueBytes || len(req.IdempotencyKey) > maxIDBytes {
+		return ErrInvalidFrame
+	}
+	return nil
+}
+
+func ReadRequest(r io.Reader) (Request, error) {
+	var prefix [4]byte
+	if _, err := io.ReadFull(r, prefix[:]); err != nil {
+		return Request{}, err
+	}
+	length := binary.BigEndian.Uint32(prefix[:])
+	if length == 0 || length > MaxFrameBytes {
+		return Request{}, ErrInvalidFrame
+	}
+	payload := make([]byte, int(length))
+	if _, err := io.ReadFull(r, payload); err != nil {
+		return Request{}, ErrInvalidFrame
+	}
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	var request Request
+	if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF || ValidateRequest(request) != nil {
+		return Request{}, ErrInvalidFrame
+	}
+	return request, nil
+}
+
+func WriteRequest(w io.Writer, request Request) error {
+	if ValidateRequest(request) != nil {
+		return ErrInvalidFrame
+	}
+	payload, err := json.Marshal(request)
+	if err != nil || len(payload) == 0 || len(payload) > MaxFrameBytes {
+		return ErrInvalidFrame
+	}
+	return writeFrame(w, payload)
+}
+
+func WriteResponse(w io.Writer, response Response) error {
+	if response.Version != Version || response.RequestID == "" || len(response.RequestID) > maxIDBytes {
+		return ErrInvalidFrame
+	}
+	payload, err := json.Marshal(response)
+	if err != nil || len(payload) == 0 || len(payload) > MaxFrameBytes {
+		return ErrInvalidFrame
+	}
+	return writeFrame(w, payload)
+}
+
+func writeFrame(w io.Writer, payload []byte) error {
+	var prefix [4]byte
+	binary.BigEndian.PutUint32(prefix[:], uint32(len(payload)))
+	if err := writeFull(w, prefix[:]); err != nil {
+		return fmt.Errorf("write NekoDB frame header: %w", err)
+	}
+	if err := writeFull(w, payload); err != nil {
+		return fmt.Errorf("write NekoDB frame: %w", err)
+	}
+	return nil
+}
+
+func ReadResponse(r io.Reader) (Response, error) {
+	var prefix [4]byte
+	if _, err := io.ReadFull(r, prefix[:]); err != nil {
+		return Response{}, err
+	}
+	length := binary.BigEndian.Uint32(prefix[:])
+	if length == 0 || length > MaxFrameBytes {
+		return Response{}, ErrInvalidFrame
+	}
+	payload := make([]byte, int(length))
+	if _, err := io.ReadFull(r, payload); err != nil {
+		return Response{}, ErrInvalidFrame
+	}
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	var response Response
+	if decoder.Decode(&response) != nil || decoder.Decode(new(any)) != io.EOF || response.Version != Version ||
+		response.RequestID == "" || len(response.RequestID) > maxIDBytes {
+		return Response{}, ErrInvalidFrame
+	}
+	return response, nil
+}
+
+func writeFull(w io.Writer, data []byte) error {
+	for len(data) > 0 {
+		n, err := w.Write(data)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		data = data[n:]
+	}
+	return nil
+}

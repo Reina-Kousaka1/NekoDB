@@ -1,0 +1,52 @@
+package v1
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"testing"
+)
+
+func TestRequestFrameRoundTripAndStrictVersioning(t *testing.T) {
+	request := Request{Version: Version, RequestID: "r1", Operation: "put", Namespace: "test", Key: "profile/1", Value: []byte("synthetic"), IdempotencyKey: "idem-1"}
+	var frame bytes.Buffer
+	if err := WriteRequest(&frame, request); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadRequest(&frame)
+	if err != nil || decoded.RequestID != request.RequestID || decoded.Operation != request.Operation ||
+		decoded.Namespace != request.Namespace || decoded.Key != request.Key || !bytes.Equal(decoded.Value, request.Value) {
+		t.Fatalf("decoded=%+v err=%v", decoded, err)
+	}
+	request.Version++
+	if err := WriteRequest(&bytes.Buffer{}, request); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("unsupported version error=%v", err)
+	}
+}
+
+func TestRequestReaderRejectsOversizedTruncatedAndUnknownFields(t *testing.T) {
+	t.Run("oversized", func(t *testing.T) {
+		var frame [4]byte
+		binary.BigEndian.PutUint32(frame[:], MaxFrameBytes+1)
+		if _, err := ReadRequest(bytes.NewReader(frame[:])); !errors.Is(err, ErrInvalidFrame) {
+			t.Fatalf("oversized frame error=%v", err)
+		}
+	})
+	t.Run("truncated", func(t *testing.T) {
+		data := []byte{0, 0, 0, 4, '{', '"'}
+		if _, err := ReadRequest(bytes.NewReader(data)); !errors.Is(err, ErrInvalidFrame) {
+			t.Fatalf("truncated frame error=%v", err)
+		}
+	})
+	t.Run("unknown field", func(t *testing.T) {
+		payload := []byte(`{"version":1,"request_id":"r","operation":"health","unexpected":true}`)
+		var frame bytes.Buffer
+		var prefix [4]byte
+		binary.BigEndian.PutUint32(prefix[:], uint32(len(payload)))
+		frame.Write(prefix[:])
+		frame.Write(payload)
+		if _, err := ReadRequest(&frame); !errors.Is(err, ErrInvalidFrame) {
+			t.Fatalf("unknown-field error=%v", err)
+		}
+	})
+}
