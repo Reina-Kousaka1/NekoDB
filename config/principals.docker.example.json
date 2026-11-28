@@ -1,0 +1,12 @@
+{
+  "nekotori-local": {
+    "role": "application",
+    "namespaces": ["nekotori"],
+    "operations": ["health", "readiness", "get", "put", "delete"]
+  },
+  "nekodb-health-local": {
+    "role": "read-only",
+    "namespaces": [],
+    "operations": ["health", "readiness"]
+  }
+}

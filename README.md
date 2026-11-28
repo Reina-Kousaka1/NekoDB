@@ -25,14 +25,23 @@ versioned authenticated standalone backup artifacts and restore into a new
 path, including transaction receipts and the encrypted WAL history. Cryptography
 uses AES-256-GCM and HKDF-SHA-256 from Go's standard packages.
 
-Not implemented yet: container packaging, MVCC, range indexes, cross-collection
-transactions, compact snapshots/checkpoints, compaction, live
-certificate/key rotation, general command registry, and production deployment.
+Not implemented yet: MVCC, range indexes, cross-collection transactions,
+compact snapshots/checkpoints, compaction, live certificate/key rotation,
+general command registry, and production deployment.
 Backups currently copy the full WAL (up to the existing 256 MiB store cap), so
 they are independently restorable but not compact. The current format fails
 closed when recovery encounters corruption. The daemon entry point compiles, but
 startup has not been exercised as a complete configured process. This is not a
 production-ready database.
+
+## Container build
+
+`Dockerfile` builds the daemon and a least-privilege mTLS readiness probe for
+Linux AMD64 and ARM64. The runtime uses a non-root distroless image. The image
+is buildable in CI, but Docker Desktop is not installed/available in the local
+development environment used for this change, so no local image build or
+container run has been verified. Compose orchestration for the paired local
+Neko-Tori/NekoDB stack lives in Neko-Tori's `compose.yaml`.
 
 ## Local checks
 

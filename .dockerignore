@@ -1,0 +1,16 @@
+.git
+.github
+.test-tmp
+.env
+.env.*
+!.env.example
+secrets
+*.pem
+*.key
+*.crt
+*.wal
+*.backup
+*.log
+vendor
+bin
+dist

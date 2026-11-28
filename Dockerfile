@@ -1,0 +1,24 @@
+# syntax=docker/dockerfile:1
+ARG GO_IMAGE=golang:1.27.4-bookworm
+ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian13:nonroot
+
+FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS build
+ARG TARGETOS
+ARG TARGETARCH
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/nekodb-server ./cmd/nekodb-server \
+ && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/nekodb-healthcheck ./cmd/nekodb-healthcheck
+RUN mkdir -p /out/var/lib/nekodb
+
+FROM ${RUNTIME_IMAGE}
+COPY --from=build --chown=65532:65532 /out/nekodb-server /nekodb-server
+COPY --from=build --chown=65532:65532 /out/nekodb-healthcheck /nekodb-healthcheck
+COPY --from=build --chown=65532:65532 /out/var/lib/nekodb /var/lib/nekodb
+COPY --chown=65532:65532 config/principals.docker.example.json /etc/nekodb/principals.json
+WORKDIR /
+USER 65532:65532
+EXPOSE 8721
+ENTRYPOINT ["/nekodb-server"]
