@@ -20,15 +20,19 @@ receipts. A small guild-scoped virtual-economy slice supports daily rewards,
 cooldowns, streaks, history, overflow protection, and idempotent retries. The
 repository also contains a development protocol v1 library, a TLS 1.3/mTLS
 server library, an official Go client, and a daemon entry point with explicit
-namespace/operation grants and no automatic mutation retries. Cryptography
+namespace/operation grants and no automatic mutation retries. Storage supports
+versioned authenticated standalone backup artifacts and restore into a new
+path, including transaction receipts and the encrypted WAL history. Cryptography
 uses AES-256-GCM and HKDF-SHA-256 from Go's standard packages.
 
 Not implemented yet: container packaging, document and collection model,
-indexes, MVCC, snapshots, backup/restore, compaction, live certificate/key
-rotation, general command registry, and production deployment. The current
-format has a 256 MiB hard limit and fails closed when recovery encounters
-corruption. The daemon entry point compiles, but startup has not been exercised
-as a complete configured process. This is not a production-ready database.
+indexes, MVCC, compact snapshots/checkpoints, compaction, live
+certificate/key rotation, general command registry, and production deployment.
+Backups currently copy the full WAL (up to the existing 256 MiB store cap), so
+they are independently restorable but not compact. The current format fails
+closed when recovery encounters corruption. The daemon entry point compiles, but
+startup has not been exercised as a complete configured process. This is not a
+production-ready database.
 
 ## Local checks
 
@@ -49,7 +53,9 @@ file. The WAL is protected by an OS-level exclusive lock while open. Network
 filesystem locking has not been validated. Economy state is guild/user-scoped.
 Network access requires TLS 1.3, mTLS, application identity from a URI SAN,
 and explicit operation and namespace grants. Container packaging, live
-certificate rotation, backup/restore, and master-key management remain open.
+certificate rotation, key lifecycle/rotation management, and compact snapshots
+remain open. See [`docs/backup-format.md`](docs/backup-format.md) for backup
+scope and restore guarantees.
 Do not use production data or secrets with this development slice. See
 [`SECURITY.md`](SECURITY.md), [`docs/architecture.md`](docs/architecture.md),
 and [`docs/network-protocol-v1.md`](docs/network-protocol-v1.md).

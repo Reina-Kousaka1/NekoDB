@@ -1,0 +1,220 @@
+package storage
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestStandaloneBackupRestoreWithoutSourceStore(t *testing.T) {
+	root := t.TempDir()
+	sourceDir := filepath.Join(root, "source")
+	if err := os.Mkdir(sourceDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sourcePath := filepath.Join(sourceDir, "store.wal")
+	s, err := Open(sourcePath, testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := []struct {
+		id, digest string
+		key, value string
+	}{
+		{"daily:g1:u1", digestFor("daily-1"), "wallet/g1/u1", "100"},
+		{"daily:g1:u2", digestFor("daily-2"), "wallet/g1/u2", "250"},
+		{"purchase:g1:u1:1", digestFor("purchase-1"), "wallet/g1/u1", "75"},
+	}
+	for _, request := range requests {
+		_, err := s.Transact(request.id, request.digest, func(ReadTx) ([]Mutation, error) {
+			return []Mutation{{Key: request.key, Value: []byte(request.value)}, {Key: "history/" + request.id, Value: []byte(request.value)}}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	backupPath := filepath.Join(root, "independent", "royal-backup.nekobak")
+	if err := os.Mkdir(filepath.Dir(backupPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	info, err := s.CreateBackup(backupPath, testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Move the complete source tree out of reach before restoring.
+	if err := os.Rename(sourceDir, filepath.Join(root, "source-unavailable")); err != nil {
+		t.Fatal(err)
+	}
+	restoreDir := filepath.Join(root, "restored")
+	if err := os.Mkdir(restoreDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	restorePath := filepath.Join(restoreDir, "store.wal")
+	restoredInfo, err := RestoreBackup(backupPath, restorePath, testKey())
+	if err != nil || restoredInfo != info {
+		t.Fatalf("restore info=%+v expected=%+v err=%v", restoredInfo, info, err)
+	}
+	restored, err := Open(restorePath, testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []struct{ key, value string }{
+		{"wallet/g1/u1", "75"}, {"wallet/g1/u2", "250"},
+		{"history/daily:g1:u1", "100"}, {"history/daily:g1:u2", "250"},
+		{"history/purchase:g1:u1:1", "75"},
+	} {
+		value, ok, err := restored.Get(expected.key)
+		if err != nil || !ok || string(value) != expected.value {
+			t.Fatalf("key=%q value=%q ok=%v err=%v", expected.key, value, ok, err)
+		}
+	}
+	for _, request := range requests {
+		receipt, ok, err := restored.Receipt(request.id)
+		if err != nil || !ok || receipt.Sequence == 0 {
+			t.Fatalf("receipt %q=%+v ok=%v err=%v", request.id, receipt, ok, err)
+		}
+		duplicate, err := restored.Transact(request.id, request.digest, func(ReadTx) ([]Mutation, error) {
+			t.Fatal("duplicate request unexpectedly invoked transaction builder")
+			return nil, nil
+		})
+		if err != nil || !duplicate.Duplicate || duplicate.Sequence != receipt.Sequence {
+			t.Fatalf("duplicate receipt=%+v original=%+v err=%v", duplicate, receipt, err)
+		}
+	}
+	if err := restored.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// A second open represents another process lifetime and must retain both
+	// balances and idempotency receipts.
+	reopened, err := Open(restorePath, testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if got, ok, err := reopened.Get("wallet/g1/u2"); err != nil || !ok || string(got) != "250" {
+		t.Fatalf("post-restart balance=%q ok=%v err=%v", got, ok, err)
+	}
+	if duplicate, err := reopened.Transact("daily:g1:u2", digestFor("daily-2"), func(ReadTx) ([]Mutation, error) {
+		t.Fatal("post-restart duplicate unexpectedly invoked transaction builder")
+		return nil, nil
+	}); err != nil || !duplicate.Duplicate {
+		t.Fatalf("post-restart duplicate=%+v err=%v", duplicate, err)
+	}
+}
+
+func TestBackupRejectsCorruptionWrongKeyAndOccupiedRestore(t *testing.T) {
+	root := t.TempDir()
+	s, err := Open(filepath.Join(root, "store.wal"), testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Commit("seed", []Mutation{{Key: "wallet/1", Value: []byte("42")}}); err != nil {
+		t.Fatal(err)
+	}
+	backupPath := filepath.Join(root, "backup")
+	if _, err := s.CreateBackup(backupPath, testKey()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	wrong := bytes.Repeat([]byte{0x19}, 32)
+	if _, err := VerifyBackup(backupPath, wrong); !errors.Is(err, ErrBackupAuthentication) {
+		t.Fatalf("wrong key error=%v", err)
+	}
+	occupied := filepath.Join(root, "occupied.wal")
+	if err := os.WriteFile(occupied, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RestoreBackup(backupPath, occupied, testKey()); !errors.Is(err, ErrBackupExists) {
+		t.Fatalf("occupied destination error=%v", err)
+	}
+	before, _ := os.ReadFile(occupied)
+	if string(before) != "keep" {
+		t.Fatal("restore modified an occupied destination")
+	}
+	data, err := os.ReadFile(backupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := filepath.Join(root, "tampered")
+	data[backupCoreSize+headerSize] ^= 0x01
+	if err := os.WriteFile(tampered, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyBackup(tampered, testKey()); !errors.Is(err, ErrBackupAuthentication) {
+		t.Fatalf("tampered backup error=%v", err)
+	}
+	truncated := filepath.Join(root, "truncated")
+	if err := os.WriteFile(truncated, data[:len(data)-1], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyBackup(truncated, testKey()); !errors.Is(err, ErrBackupCorrupt) {
+		t.Fatalf("truncated backup error=%v", err)
+	}
+	unknown := filepath.Join(root, "unknown-version")
+	data, _ = os.ReadFile(backupPath)
+	data[9]++
+	if err := os.WriteFile(unknown, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyBackup(unknown, testKey()); !errors.Is(err, ErrBackupCorrupt) {
+		t.Fatalf("unknown version error=%v", err)
+	}
+	if _, err := RestoreBackup(backupPath, filepath.Join(root, "absent", "store.wal"), testKey()); err == nil {
+		t.Fatal("restore accepted a missing parent directory")
+	}
+}
+
+func TestRestoreNeverPublishesWhenPayloadFailsAuthentication(t *testing.T) {
+	root := t.TempDir()
+	s, err := Open(filepath.Join(root, "store.wal"), testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Commit("seed", []Mutation{{Key: "k", Value: []byte("v")}}); err != nil {
+		t.Fatal(err)
+	}
+	backupPath := filepath.Join(root, "backup")
+	if _, err := s.CreateBackup(backupPath, testKey()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(backupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[backupCoreSize+headerSize] ^= 0x10
+	badPath := filepath.Join(root, "bad-backup")
+	if err := os.WriteFile(badPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(root, "destination", "store.wal")
+	if err := os.Mkdir(filepath.Dir(destination), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RestoreBackup(badPath, destination, testKey()); !errors.Is(err, ErrBackupAuthentication) {
+		t.Fatalf("restore error=%v", err)
+	}
+	if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("partial store was published: stat error=%v", err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(destination))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("temporary restore artifacts remain: entries=%v err=%v", entries, err)
+	}
+}
+
+func digestFor(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}

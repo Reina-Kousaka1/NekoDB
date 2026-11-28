@@ -1,0 +1,77 @@
+# Standalone backup format v1
+
+NekoDB backup artifacts are produced by `(*Store).CreateBackup` and restored
+with `storage.RestoreBackup`. The backup has no dependency on the source
+directory after creation. It is a full copy of the store's encrypted WAL, not
+a compact snapshot.
+
+## Contents and authentication
+
+The binary artifact is:
+
+1. A fixed header: magic `NEKOBK01`, format version (big-endian `u16`), random
+   16-byte backup ID, 16-byte database ID, committed sequence (`u64`), and WAL
+   payload length (`u64`).
+2. The complete encrypted NekoDB WAL file, including its authenticated store
+   header, encrypted transaction frames, and the receipts used for idempotency.
+3. A 32-byte HMAC-SHA-256 tag over the header and entire WAL payload.
+
+The HMAC key is derived from the caller-provided 32-byte master key and backup
+ID using the store's HKDF-SHA-256 helper and a versioned domain string. The WAL
+itself remains encrypted and authenticated with AES-256-GCM. No key material is
+stored in the artifact. Treat the master key as required recovery material.
+
+Verification has two levels. `VerifyBackup` bounds the file size and validates
+the format and outer HMAC. `RestoreBackup` also opens the copied WAL with the
+master key and performs the normal full WAL replay, which verifies each
+transaction frame and receipt before publishing the restored file.
+
+## Consistency and publication
+
+Backup creation holds the store read lock, rejects closed or poisoned stores,
+syncs the active WAL, and captures its database ID and committed sequence before
+copying. The store's lifetime OS file lock prevents a second process from
+opening the same WAL for writes. An unknown commit outcome poisons the store,
+so it cannot be backed up as if that commit were resolved.
+
+The temporary artifact is created in the destination directory with restrictive
+permissions, synced, checked, and published without replacing an existing
+destination. Restore similarly writes a private temporary WAL, authenticates
+the artifact while copying, syncs and fully reopens/replays it, then publishes
+without replacement. The destination's parent directory must already exist;
+an occupied destination is left untouched. A failed restore does not publish a
+store file.
+
+On Unix-like systems publication uses a same-directory hard link and syncs the
+directory. On Windows it uses `MoveFileEx` with `MOVEFILE_WRITE_THROUGH` and no
+replace flag. These are process-level publication measures; they are not a
+claim of tested immunity to power loss, controller-cache loss, filesystem
+corruption, or network-filesystem semantics. Backup and source should be kept
+on independent failure domains for disaster recovery. The caller is responsible
+for external retention and off-device copies.
+
+## Current limits and exclusions
+
+- Maximum embedded WAL size is the storage engine's current 256 MiB limit.
+- The caller must provide the same 32-byte master key used by the source store.
+- The backup format is versioned but has no migration tooling yet.
+- `VerifyBackup` authenticates the artifact, while only restore validates that
+  its complete payload can be opened and replayed as a store.
+- This feature does not implement backup generations, retention, WAL pruning,
+  rollback detection with an external trust anchor, key rotation, or a scheduled
+  backup service.
+- Process termination and corrupt-input behavior have automated coverage;
+  actual power interruption and storage-device failure have not been tested.
+
+Example (key loading is intentionally left to the embedding application):
+
+```go
+info, err := store.CreateBackup("/separate/backup/nekodb.nekobak", masterKey)
+if err != nil {
+	return err
+}
+_, err = storage.RestoreBackup("/separate/backup/nekodb.nekobak", "/new/store/nekodb.wal", masterKey)
+```
+
+Do not put real master keys or production database data in tests, logs, or the
+repository.
