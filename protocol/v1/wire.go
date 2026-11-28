@@ -33,6 +33,7 @@ type Request struct {
 	GuildID             string `json:"guild_id,omitempty"`
 	UserID              string `json:"user_id,omitempty"`
 	RecipientID         string `json:"recipient_id,omitempty"`
+	ItemID              string `json:"item_id,omitempty"`
 	Amount              int64  `json:"amount,omitempty"`
 	Value               []byte `json:"value,omitempty"`
 	IdempotencyKey      string `json:"idempotency_key,omitempty"`
@@ -58,13 +59,21 @@ type Response struct {
 // CommandDefinition is the bounded, data-only command schema accepted by the
 // native command engine. Its Kind must match a compiled operation.
 type CommandDefinition struct {
-	Name         string `json:"name"`
-	Version      uint64 `json:"version"`
-	Kind         string `json:"kind"`
-	Enabled      bool   `json:"enabled"`
-	DailyReward  int64  `json:"daily_reward,omitempty"`
-	RewardAmount int64  `json:"reward_amount,omitempty"`
-	CooldownMS   int64  `json:"cooldown_ms,omitempty"`
+	Name         string           `json:"name"`
+	Version      uint64           `json:"version"`
+	Kind         string           `json:"kind"`
+	Enabled      bool             `json:"enabled"`
+	DailyReward  int64            `json:"daily_reward,omitempty"`
+	RewardAmount int64            `json:"reward_amount,omitempty"`
+	CooldownMS   int64            `json:"cooldown_ms,omitempty"`
+	Products     []CatalogProduct `json:"products,omitempty"`
+}
+
+// CatalogProduct is one fixed-price product configured for a purchase command.
+type CatalogProduct struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Price int64  `json:"price"`
 }
 
 // CommandResult is the typed result of executing one stored command definition.
@@ -78,6 +87,8 @@ type CommandResult struct {
 	Transfer          *TransferResult `json:"transfer,omitempty"`
 	Reward            *RewardResult   `json:"reward,omitempty"`
 	Profile           *ProfileResult  `json:"profile,omitempty"`
+	Purchase          *PurchaseResult `json:"purchase,omitempty"`
+	Inventory         []InventoryItem `json:"inventory,omitempty"`
 }
 
 // RewardResult is a committed non-daily reward claim returned by the command engine.
@@ -98,6 +109,25 @@ type ProfileResult struct {
 	Balance        int64     `json:"balance"`
 	DailyStreak    uint64    `json:"daily_streak"`
 	LastDailyClaim time.Time `json:"last_daily_claim,omitempty"`
+}
+
+// PurchaseResult is the durable result returned for one committed purchase.
+type PurchaseResult struct {
+	GuildID           string    `json:"guild_id"`
+	UserID            string    `json:"user_id"`
+	ItemID            string    `json:"item_id"`
+	Name              string    `json:"name"`
+	Price             int64     `json:"price"`
+	Balance           int64     `json:"balance"`
+	Quantity          int64     `json:"quantity"`
+	PurchasedAt       time.Time `json:"purchased_at"`
+	DefinitionVersion uint64    `json:"definition_version,omitempty"`
+}
+
+// InventoryItem reports one owned product and its quantity.
+type InventoryItem struct {
+	ItemID   string `json:"item_id"`
+	Quantity int64  `json:"quantity"`
 }
 
 // DailyResult is the committed response to an economy daily-claim request.
@@ -142,6 +172,7 @@ func ValidateRequest(req Request) error {
 		req.Operation == "" || len(req.Operation) > 32 || len(req.Command) > 32 || len(req.TargetApplicationID) > maxNameBytes || len(req.Namespace) > maxNameBytes ||
 		len(req.Key) > maxKeyBytes || len(req.GuildID) > maxNameBytes || len(req.UserID) > maxNameBytes ||
 		len(req.RecipientID) > maxNameBytes ||
+		len(req.ItemID) > 32 ||
 		len(req.Value) > maxValueBytes || len(req.IdempotencyKey) > maxIDBytes {
 		return ErrInvalidFrame
 	}

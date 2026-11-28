@@ -27,6 +27,24 @@ func TestRequestFrameRoundTripAndStrictVersioning(t *testing.T) {
 	}
 }
 
+func TestPurchaseItemIDIsRoundTrippedAndBounded(t *testing.T) {
+	request := Request{Version: Version, RequestID: "purchase-1", Operation: "command-execute",
+		Command: "buy", Namespace: "nekotori", GuildID: "guild-1", UserID: "user-1",
+		ItemID: "tea-cup"}
+	var frame bytes.Buffer
+	if err := WriteRequest(&frame, request); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadRequest(&frame)
+	if err != nil || decoded.ItemID != request.ItemID {
+		t.Fatalf("decoded item=%q err=%v", decoded.ItemID, err)
+	}
+	request.ItemID = string(bytes.Repeat([]byte("x"), 33))
+	if err := WriteRequest(&bytes.Buffer{}, request); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("oversized item ID error=%v", err)
+	}
+}
+
 func TestRequestReaderRejectsOversizedTruncatedAndUnknownFields(t *testing.T) {
 	t.Run("oversized", func(t *testing.T) {
 		var frame [4]byte

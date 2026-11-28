@@ -312,6 +312,90 @@ func TestProfileReadsWalletAndDailyStreakFromOneGuildScopedView(t *testing.T) {
 	}
 }
 
+func TestPurchaseIsAtomicGuildScopedAndIdempotentAcrossRestart(t *testing.T) {
+	now := time.Date(2026, 11, 28, 1, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "purchase.wal")
+	store, engine := openTestEngine(t, path, &now)
+	if _, err := engine.ClaimDaily("guild-1", "user-1", "purchase-seed"); err != nil {
+		t.Fatal(err)
+	}
+	config := PurchaseConfig{ItemID: "tea-cup", Name: "Wonderland Tea Cup", Price: 30, DefinitionVersion: 1}
+	first, err := engine.Purchase("guild-1", "user-1", "buy-1", config)
+	if err != nil || first.Balance != 70 || first.Quantity != 1 || first.Price != 30 || first.Duplicate {
+		t.Fatalf("purchase=%+v err=%v", first, err)
+	}
+	changedCatalog := config
+	changedCatalog.Name, changedCatalog.Price, changedCatalog.DefinitionVersion = "Tea Cup", 1, 2
+	replay, err := engine.Purchase("guild-1", "user-1", "buy-1", changedCatalog)
+	if err != nil || !replay.Duplicate || replay.Balance != 70 || replay.Quantity != 1 || replay.Price != 30 ||
+		replay.Name != "Wonderland Tea Cup" || replay.DefinitionVersion != 1 {
+		t.Fatalf("purchase replay after catalog update=%+v err=%v", replay, err)
+	}
+	if _, err := engine.Purchase("guild-1", "user-1", "buy-1", PurchaseConfig{ItemID: "pocket-watch", Name: "Pocket Watch", Price: 10, DefinitionVersion: 1}); !errors.Is(err, ErrIdempotency) {
+		t.Fatalf("item changed under one idempotency key: %v", err)
+	}
+	if _, err := engine.Purchase("guild-1", "user-1", "buy-too-much", PurchaseConfig{ItemID: "crown", Name: "Golden Crown", Price: 100, DefinitionVersion: 1}); !errors.Is(err, ErrInsufficient) {
+		t.Fatalf("overspend accepted: %v", err)
+	}
+	inventory, err := engine.Inventory("guild-1", "user-1")
+	if err != nil || len(inventory) != 1 || inventory[0] != (InventoryEntry{ItemID: "tea-cup", Quantity: 1}) {
+		t.Fatalf("inventory=%+v err=%v", inventory, err)
+	}
+	otherGuild, err := engine.Inventory("guild-2", "user-1")
+	if err != nil || len(otherGuild) != 0 {
+		t.Fatalf("other guild inventory=%+v err=%v", otherGuild, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopenedStore, reopened := openTestEngine(t, path, &now)
+	defer reopenedStore.Close()
+	restored, err := reopened.Purchase("guild-1", "user-1", "buy-1", changedCatalog)
+	if err != nil || !restored.Duplicate || restored.Balance != 70 || restored.Price != 30 {
+		t.Fatalf("purchase replay after restart=%+v err=%v", restored, err)
+	}
+	inventory, err = reopened.Inventory("guild-1", "user-1")
+	if err != nil || len(inventory) != 1 || inventory[0].Quantity != 1 {
+		t.Fatalf("reopened inventory=%+v err=%v", inventory, err)
+	}
+}
+
+func TestConcurrentPurchaseWithSameKeyDebitsOnce(t *testing.T) {
+	now := time.Date(2026, 11, 28, 2, 0, 0, 0, time.UTC)
+	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "purchase-concurrent.wal"), &now)
+	defer store.Close()
+	if _, err := engine.ClaimDaily("guild", "user", "purchase-seed"); err != nil {
+		t.Fatal(err)
+	}
+	const workers = 24
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	duplicates := 0
+	var failures []error
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			result, err := engine.Purchase("guild", "user", "purchase-shared", PurchaseConfig{
+				ItemID: "storybook", Name: "Story Book", Price: 40, DefinitionVersion: 1})
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				failures = append(failures, err)
+			} else if result.Duplicate {
+				duplicates++
+			}
+		}()
+	}
+	wg.Wait()
+	profile, err := engine.GetProfile("guild", "user")
+	inventory, inventoryErr := engine.Inventory("guild", "user")
+	if len(failures) != 0 || duplicates != workers-1 || err != nil || inventoryErr != nil || profile.Balance != 60 ||
+		len(inventory) != 1 || inventory[0].Quantity != 1 {
+		t.Fatalf("duplicates=%d failures=%v profile=%+v inventory=%+v errors=%v/%v", duplicates, failures, profile, inventory, err, inventoryErr)
+	}
+}
+
 func TestConcurrentTransfersCannotOverdrawWallet(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "nekodb.wal"), &now)

@@ -32,7 +32,7 @@ It is an early development protocol, not a stable compatibility promise.
 | `economy-daily` | authorized application namespace, `guild_id`, `user_id`, idempotency key | Atomically updates balance, daily history and durable claim result. |
 | `economy-transfer` | authorized application namespace, `guild_id`, `user_id`, `recipient_id`, positive `amount`, idempotency key | Atomically debits one wallet, credits another, and records transfer history and result. |
 | `command-register` | admin-granted namespace, target application ID, command name, versioned definition JSON | Atomically installs or updates one allowlisted data-only command definition. Definition version and content form its idempotency identity. |
-| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; mutating kinds also require an idempotency key | Executes a configured `economy.daily.v1`, `economy.weekly.v1`, `economy.work.v1`, `economy.profile.v1`, `economy.balance.v1`, or `economy.transfer.v1` rule and returns its definition version and structured result. |
+| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases also require `item_id`; mutating kinds require an idempotency key | Executes configured rewards, profile/balance reads, transfers, catalog purchases, or inventory reads. |
 
 The application namespace is checked against the principal policy; Discord
 guild and user identifiers are separate fields and remain strings. Economy
@@ -53,6 +53,17 @@ reject insufficient funds and overflow, and cannot cross guild boundaries.
 Replaying a transfer with the same idempotency key returns the original result;
 reusing that key for a different transfer is rejected.
 
+The `economy.purchase.v1` command uses a bounded, versioned catalog of at most
+64 fixed-price products. A purchase debits the wallet, increments the
+guild-scoped item quantity, records history, and stores its idempotency receipt
+in one transaction. Replaying the same item and key returns the original
+receipt; using that key for a different item is rejected. Product names use a
+restricted plain-text character set to prevent mentions and markup injection.
+The `economy.inventory.v1` command reads a consistent, sorted inventory with
+at most 64 distinct item IDs. Reaching that bound fails closed; entries are
+never silently truncated. Purchases and inventory are isolated by application,
+namespace, guild, and user.
+
 Command definitions are stored separately for each application identity and
 namespace. Only `admin` principals with the explicit `command-register`
 operation, an authorized namespace, and a matching `command_targets` allowlist
@@ -66,6 +77,8 @@ execution receipts preserve the definition version that committed, including
 when a later version is installed. Operators must provision definitions with
 an authorized admin client before enabling the corresponding user-facing
 command; the application certificate cannot register them.
+The offline `nekodb-admin command` utility accepts a strict JSON catalog file
+through `--products-file` (maximum 8 KiB) for purchase definitions.
 
 Storage keys are scoped by both certificate identity and namespace. Two
 applications granted the same namespace still have separate key spaces.

@@ -184,3 +184,50 @@ func TestOfflineCommandDefinitionRegistrationIsVersionedAndDurable(t *testing.T)
 		t.Fatalf("persisted weekly definition=%+v found=%v err=%v", definition, found, err)
 	}
 }
+
+func TestOfflinePurchaseCatalogRegistrationIsValidatedAndDurable(t *testing.T) {
+	root := t.TempDir()
+	keyPath := filepath.Join(root, "test.key")
+	if err := os.WriteFile(keyPath, []byte("0123456789abcdef0123456789abcdef"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
+	storePath := filepath.Join(root, "store.wal")
+	store, err := storage.Open(storePath, []byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	catalogPath := filepath.Join(root, "catalog.json")
+	if err := os.WriteFile(catalogPath, []byte(`[{"id":"tea-cup","name":"Royal Tea Cup","price":35}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"command", "--store", storePath, "--application", "nekotori-local", "--namespace", "nekotori",
+		"--name", "buy", "--version", "1", "--kind", command.KindPurchase, "--products-file", catalogPath}
+	if err := run(args, &bytes.Buffer{}); err != nil {
+		t.Fatalf("register catalog: %v", err)
+	}
+	store, err = storage.Open(storePath, []byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := command.New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, found, err := engine.Definition("nekotori-local", "nekotori", "buy")
+	if err != nil || !found || len(definition.Products) != 1 || definition.Products[0] != (command.Product{ID: "tea-cup", Name: "Royal Tea Cup", Price: 35}) {
+		t.Fatalf("stored purchase definition=%+v found=%v err=%v", definition, found, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(catalogPath, []byte(`[{"id":"tea-cup","name":"@everyone","price":35}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(args, &bytes.Buffer{}); err == nil {
+		t.Fatal("unsafe product name was accepted")
+	}
+}

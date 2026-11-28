@@ -188,7 +188,10 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		RewardAmount: 500, CooldownMS: int64(7 * 24 * time.Hour / time.Millisecond)}
 	workDefinition := v1.CommandDefinition{Name: "work", Version: 1, Kind: "economy.work.v1", Enabled: true,
 		RewardAmount: 25, CooldownMS: int64(time.Hour / time.Millisecond)}
-	for _, definition := range []v1.CommandDefinition{balanceDefinition, profileDefinition} {
+	purchaseDefinition := v1.CommandDefinition{Name: "buy", Version: 1, Kind: "economy.purchase.v1", Enabled: true,
+		Products: []v1.CatalogProduct{{ID: "tea-cup", Name: "Royal Tea Cup", Price: 30}}}
+	inventoryDefinition := v1.CommandDefinition{Name: "inventory", Version: 1, Kind: "economy.inventory.v1", Enabled: true}
+	for _, definition := range []v1.CommandDefinition{balanceDefinition, profileDefinition, purchaseDefinition, inventoryDefinition} {
 		if _, err := admin.RegisterCommand(ctx, "nekotori", "test", definition); err != nil {
 			t.Fatalf("register %s: %v", definition.Name, err)
 		}
@@ -254,6 +257,21 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		"work-command-1", "work-command-1")
 	if err != nil || work.Reward == nil || work.Reward.Amount != 25 || work.Reward.Balance != 525 {
 		t.Fatalf("independent work command=%+v err=%v", work, err)
+	}
+	purchase, err := db.ExecuteCommandWithItem(ctx, "test", "buy", "guild-command", "user-command", "tea-cup",
+		"buy-interaction-1", "buy-interaction-1")
+	if err != nil || purchase.Purchase == nil || purchase.Purchase.Price != 30 || purchase.Purchase.Balance != 80 || purchase.Purchase.Quantity != 1 {
+		t.Fatalf("purchase command=%+v err=%v", purchase, err)
+	}
+	purchaseReplay, err := db.ExecuteCommandWithItem(ctx, "test", "buy", "guild-command", "user-command", "tea-cup",
+		"buy-interaction-retry", "buy-interaction-1")
+	if err != nil || !purchaseReplay.Duplicate || purchaseReplay.Purchase == nil || purchaseReplay.Purchase.Balance != 80 {
+		t.Fatalf("purchase replay=%+v err=%v", purchaseReplay, err)
+	}
+	inventory, err := db.ExecuteCommand(ctx, "test", "inventory", "guild-command", "user-command", "", 0,
+		"inventory-interaction-1", "")
+	if err != nil || len(inventory.Inventory) != 1 || inventory.Inventory[0] != (v1.InventoryItem{ItemID: "tea-cup", Quantity: 1}) {
+		t.Fatalf("inventory command=%+v err=%v", inventory, err)
 	}
 	if _, err := db.ExecuteCommand(ctx, "test", "weekly", "guild-command", "weekly-user", "", 0,
 		"weekly-command-2", "weekly-command-2"); err == nil || !strings.Contains(err.Error(), "COOLDOWN") {

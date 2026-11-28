@@ -18,7 +18,9 @@ batch commits, serialized read/modify/write transactions, authenticated
 recovery, bounded prefix scans, operational counters, and durable idempotency
 receipts. A small guild-scoped virtual-economy slice supports daily, weekly,
 and work rewards with independent configured cooldowns, daily streaks, history,
-overflow protection, and idempotent retries. The
+overflow protection, and idempotent retries. Fixed-price catalog purchases
+atomically debit wallets, update per-guild inventories, and preserve purchase
+history and idempotency receipts; catalog and inventory sizes are bounded. The
 repository also contains a development protocol v1 library, a TLS 1.3/mTLS
 server library, an official Go client, and a daemon entry point with explicit
 namespace/operation grants and no automatic mutation retries. Storage supports
@@ -26,14 +28,17 @@ versioned authenticated standalone backup artifacts and restore into a new
 path, including transaction receipts and the encrypted WAL history. Cryptography
 uses AES-256-GCM and HKDF-SHA-256 from Go's standard packages. The protocol
 also exposes a native, versioned data-only command engine for daily, weekly,
-and work rewards, profile and balance reads, and guild-scoped wallet transfers.
+and work rewards, profile and balance reads, wallet transfers, catalog purchases,
+and inventory reads.
 An explicit admin identity registers allowlisted definitions; application identities can
 execute them only with `command-execute`. A transfer commits both wallets, history, the
 idempotency result, and the rule version in one WAL transaction.
 
 The offline `nekodb-admin` utility provides authenticated backup creation,
 artifact verification, restore to a new store path, and versioned built-in
-command-definition registration while the database is stopped. It reads the
+command-definition registration while the database is stopped. Purchase
+definitions load a strict JSON catalog with `--products-file` (maximum 8 KiB).
+It reads the
 raw 32-byte key from `NEKODB_MASTER_KEY_FILE` and never accepts it as a
 command-line value.
 

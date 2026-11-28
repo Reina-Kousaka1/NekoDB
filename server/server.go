@@ -40,6 +40,7 @@ var ErrLegacyEconomyRequiresMigration = errors.New("unscoped economy records req
 var appIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 var namespacePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 var commandNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+var productIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 var keyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}$`)
 var economyIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
 
@@ -357,14 +358,14 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 	}
 	switch req.Operation {
 	case "health":
-		if req.Command != "" || req.TargetApplicationID != "" || req.Namespace != "" || req.Key != "" || req.GuildID != "" || req.UserID != "" || req.RecipientID != "" || req.Amount != 0 || len(req.Value) != 0 || req.IdempotencyKey != "" {
+		if req.Command != "" || req.TargetApplicationID != "" || req.Namespace != "" || req.Key != "" || req.GuildID != "" || req.UserID != "" || req.RecipientID != "" || req.ItemID != "" || req.Amount != 0 || len(req.Value) != 0 || req.IdempotencyKey != "" {
 			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 			return response
 		}
 		response.OK = true
 		return response
 	case "readiness", "stats":
-		if req.Command != "" || req.TargetApplicationID != "" || req.Key != "" || req.GuildID != "" || req.UserID != "" || req.RecipientID != "" || req.Amount != 0 || len(req.Value) != 0 || req.IdempotencyKey != "" {
+		if req.Command != "" || req.TargetApplicationID != "" || req.Key != "" || req.GuildID != "" || req.UserID != "" || req.RecipientID != "" || req.ItemID != "" || req.Amount != 0 || len(req.Value) != 0 || req.IdempotencyKey != "" {
 			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 			return response
 		}
@@ -408,6 +409,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		duplicate, err := s.commands.PutDefinition(req.TargetApplicationID, req.Namespace, command.Definition{
 			Name: definition.Name, Version: definition.Version, Kind: definition.Kind, Enabled: definition.Enabled,
 			DailyReward: definition.DailyReward, RewardAmount: definition.RewardAmount, CooldownMS: definition.CooldownMS,
+			Products: commandProducts(definition.Products),
 		})
 		if err != nil {
 			switch {
@@ -428,7 +430,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			return response
 		}
 		result, err := s.commands.Execute(command.Invocation{ApplicationID: appID, Namespace: req.Namespace,
-			Name: req.Command, GuildID: req.GuildID, UserID: req.UserID, RecipientID: req.RecipientID,
+			Name: req.Command, GuildID: req.GuildID, UserID: req.UserID, RecipientID: req.RecipientID, ItemID: req.ItemID,
 			Amount: req.Amount, IdempotencyKey: req.IdempotencyKey})
 		if err != nil {
 			switch {
@@ -439,8 +441,10 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			case errors.Is(err, economy.ErrCooldown):
 				response.Code, response.Message = "COOLDOWN", "economy reward is on cooldown"
 			case errors.Is(err, economy.ErrInsufficient):
-				response.Code, response.Message = "INSUFFICIENT_FUNDS", "sender balance is insufficient"
-			case errors.Is(err, economy.ErrOverflow), errors.Is(err, storage.ErrLimit):
+				response.Code, response.Message = "INSUFFICIENT_FUNDS", "wallet balance is insufficient"
+			case errors.Is(err, economy.ErrItemNotFound):
+				response.Code, response.Message = "ITEM_NOT_FOUND", "catalog item is unavailable"
+			case errors.Is(err, economy.ErrOverflow), errors.Is(err, economy.ErrInventoryFull), errors.Is(err, storage.ErrLimit):
 				response.Code, response.Message = "LIMIT_REACHED", "economy or storage limit reached"
 			case errors.Is(err, economy.ErrIdempotency), errors.Is(err, storage.ErrIdempotencyConflict):
 				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
@@ -476,6 +480,18 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			response.CommandResult.Profile = &v1.ProfileResult{GuildID: result.Profile.GuildID, UserID: result.Profile.UserID,
 				Balance: result.Profile.Balance, DailyStreak: result.Profile.DailyStreak,
 				LastDailyClaim: result.Profile.LastDailyClaim}
+		}
+		if result.Purchase != nil {
+			response.CommandResult.Purchase = &v1.PurchaseResult{GuildID: result.Purchase.GuildID, UserID: result.Purchase.UserID,
+				ItemID: result.Purchase.ItemID, Name: result.Purchase.Name, Price: result.Purchase.Price,
+				Balance: result.Purchase.Balance, Quantity: result.Purchase.Quantity,
+				PurchasedAt: result.Purchase.PurchasedAt, DefinitionVersion: result.Purchase.DefinitionVersion}
+		}
+		if result.Inventory != nil {
+			response.CommandResult.Inventory = make([]v1.InventoryItem, len(result.Inventory))
+			for i, item := range result.Inventory {
+				response.CommandResult.Inventory[i] = v1.InventoryItem{ItemID: item.ItemID, Quantity: item.Quantity}
+			}
 		}
 		return response
 	case "economy-balance":
@@ -708,18 +724,18 @@ func knownOperation(operation string) bool {
 }
 
 func validDataRequest(req v1.Request) bool {
-	return req.Command == "" && req.TargetApplicationID == "" && namespacePattern.MatchString(req.Namespace) && keyPattern.MatchString(req.Key) && req.GuildID == "" &&
+	return req.Command == "" && req.TargetApplicationID == "" && req.ItemID == "" && namespacePattern.MatchString(req.Namespace) && keyPattern.MatchString(req.Key) && req.GuildID == "" &&
 		req.UserID == "" && req.RecipientID == "" && req.Amount == 0
 }
 
 func validEconomyRequest(req v1.Request) bool {
-	return req.Command == "" && req.TargetApplicationID == "" && namespacePattern.MatchString(req.Namespace) && req.Key == "" &&
+	return req.Command == "" && req.TargetApplicationID == "" && req.ItemID == "" && namespacePattern.MatchString(req.Namespace) && req.Key == "" &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
 		req.RecipientID == "" && req.Amount == 0
 }
 
 func validEconomyTransferRequest(req v1.Request) bool {
-	return req.Command == "" && req.TargetApplicationID == "" && namespacePattern.MatchString(req.Namespace) && req.Key == "" &&
+	return req.Command == "" && req.TargetApplicationID == "" && req.ItemID == "" && namespacePattern.MatchString(req.Namespace) && req.Key == "" &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
 		economyIDPattern.MatchString(req.RecipientID) && req.UserID != req.RecipientID &&
 		req.Amount > 0 && req.IdempotencyKey != ""
@@ -727,13 +743,24 @@ func validEconomyTransferRequest(req v1.Request) bool {
 
 func validCommandRegistration(req v1.Request) bool {
 	return appIDPattern.MatchString(req.TargetApplicationID) && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) &&
-		req.Key == "" && req.GuildID == "" && req.UserID == "" && req.RecipientID == "" && req.Amount == 0 &&
+		req.ItemID == "" && req.Key == "" && req.GuildID == "" && req.UserID == "" && req.RecipientID == "" && req.Amount == 0 &&
 		req.IdempotencyKey == "" && len(req.Value) > 0 && len(req.Value) <= 8<<10
 }
 
 func validCommandExecution(req v1.Request) bool {
-	return req.TargetApplicationID == "" && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) && req.Key == "" && len(req.Value) == 0 &&
+	return req.TargetApplicationID == "" && (req.ItemID == "" || productIDPattern.MatchString(req.ItemID)) && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) && req.Key == "" && len(req.Value) == 0 &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID)
+}
+
+func commandProducts(products []v1.CatalogProduct) []command.Product {
+	if len(products) == 0 {
+		return nil
+	}
+	result := make([]command.Product, len(products))
+	for i, product := range products {
+		result[i] = command.Product{ID: product.ID, Name: product.Name, Price: product.Price}
+	}
+	return result
 }
 
 func storageKey(appID, namespace, key string) string {

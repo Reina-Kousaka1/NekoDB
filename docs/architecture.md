@@ -38,6 +38,10 @@ and compatibility references only.
   persist a transfer-history record and idempotency receipt. Concurrent sends
   serialize through the storage transaction boundary and cannot overdraw a
   wallet.
+- Catalog purchases atomically debit the guild wallet, increment a bounded
+  per-user inventory, append purchase history, and persist a stable
+  idempotency result. Inventory reads are consistent, sorted, and fail closed
+  above the fixed 64-item bound. Product labels are validated plain text.
 - Storage status reports sequence, live key count, receipt count, WAL bytes,
   and readiness without exposing stored values.
 - A versioned JSON protocol library provides length-prefixed, bounded frames.
@@ -60,8 +64,9 @@ and compatibility references only.
   earlier unscoped economy key layout; an explicit data-mapping migration is
   required before serving such a store.
 - The native command engine stores versioned, application-and-namespace-scoped
-  data-only definitions. Its initial compiled allowlist contains daily,
-  weekly, and work rewards, profile and balance reads, and wallet transfers;
+  data-only definitions. Its compiled allowlist contains daily, weekly, and
+  work rewards, profile and balance reads, wallet transfers, catalog purchases,
+  and inventory reads;
   arbitrary scripts and expression evaluation are not supported. A separately
   authorized admin principal can register definitions only for explicitly
   allowlisted application IDs.
@@ -119,4 +124,8 @@ callbacks execute under the store lock; and no plaintext fallback. Remaining
 high-risk gaps include network-filesystem lock semantics, key provisioning and
 file permissions, storage compaction, live certificate rotation, protocol
 fuzzing, server lifecycle packaging, and recovery qualification under hardware
-failures.
+failures. Purchase-specific checks considered transaction atomicity across
+wallet/history/inventory/receipt, stable replay semantics, item-key scoping,
+nonnegative balances, integer overflow, restricted product labels, and bounded
+catalog/inventory sizes. The offline catalog loader rejects symlinks,
+non-regular files, unknown JSON fields, trailing data, and files over 8 KiB.

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/Reina-Kousaka1/NekoDB/command"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
@@ -51,8 +53,11 @@ func run(args []string, out io.Writer) error {
 		}
 		backup, backupErr := store.CreateBackup(*destination, key)
 		closeErr := store.Close()
-		if backupErr != nil || closeErr != nil {
-			return errors.New("backup creation failed")
+		if backupErr != nil {
+			return fmt.Errorf("backup creation failed: %w", backupErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("backup source close failed: %w", closeErr)
 		}
 		verified, err := verifyStandalone(*destination, key)
 		if err != nil || verified.BackupID != backup.BackupID || verified.Sequence != backup.Sequence {
@@ -100,9 +105,14 @@ func run(args []string, out io.Writer) error {
 		dailyReward := flags.Int64("daily-reward", 0, "daily reward amount")
 		rewardAmount := flags.Int64("reward-amount", 0, "weekly or work reward amount")
 		cooldownMS := flags.Int64("cooldown-ms", 0, "rolling reward cooldown in milliseconds")
+		productsFile := flags.String("products-file", "", "JSON catalog file for economy.purchase.v1 (maximum 8 KiB)")
 		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *storePath == "" || *applicationID == "" ||
 			*namespace == "" || *name == "" || *version == 0 || *kind == "" {
-			return errors.New("usage: nekodb-admin command --store <existing-wal> --application <id> --namespace <name> --name <command> --version <n> --kind <economy.daily.v1|economy.weekly.v1|economy.work.v1|economy.balance.v1|economy.profile.v1|economy.transfer.v1> [--enabled=true] [--daily-reward <n>|--reward-amount <n> --cooldown-ms <n>]")
+			return errors.New("usage: nekodb-admin command --store <existing-wal> --application <id> --namespace <name> --name <command> --version <n> --kind <economy.daily.v1|economy.weekly.v1|economy.work.v1|economy.balance.v1|economy.profile.v1|economy.purchase.v1|economy.inventory.v1|economy.transfer.v1> [--enabled=true] [--daily-reward <n>|--reward-amount <n> --cooldown-ms <n>|--products-file <catalog.json>]")
+		}
+		products, err := readProducts(*productsFile)
+		if err != nil {
+			return errors.New("purchase catalog is missing, invalid, or exceeds the 8 KiB limit")
 		}
 		storeInfo, err := os.Lstat(*storePath)
 		if err != nil || !storeInfo.Mode().IsRegular() || storeInfo.Mode()&os.ModeSymlink != 0 {
@@ -118,7 +128,7 @@ func run(args []string, out io.Writer) error {
 			return errors.New("unable to initialize command registry")
 		}
 		definition := command.Definition{Name: *name, Version: *version, Kind: *kind, Enabled: *enabled,
-			DailyReward: *dailyReward, RewardAmount: *rewardAmount, CooldownMS: *cooldownMS}
+			DailyReward: *dailyReward, RewardAmount: *rewardAmount, CooldownMS: *cooldownMS, Products: products}
 		duplicate, registerErr := engine.PutDefinition(*applicationID, *namespace, definition)
 		closeErr := store.Close()
 		if registerErr != nil || closeErr != nil {
@@ -129,6 +139,27 @@ func run(args []string, out io.Writer) error {
 	default:
 		return errors.New("usage: nekodb-admin <backup|verify|restore|command> [options]")
 	}
+}
+
+func readProducts(path string) ([]command.Product, error) {
+	if path == "" {
+		return nil, nil
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() <= 0 || info.Size() > 8<<10 {
+		return nil, errors.New("invalid product catalog file")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) > 8<<10 {
+		return nil, errors.New("unable to read product catalog file")
+	}
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	decoder.DisallowUnknownFields()
+	var products []command.Product
+	if decoder.Decode(&products) != nil || decoder.Decode(new(any)) != io.EOF || len(products) == 0 {
+		return nil, errors.New("invalid product catalog JSON")
+	}
+	return products, nil
 }
 
 func readMasterKey(path string) ([]byte, error) {

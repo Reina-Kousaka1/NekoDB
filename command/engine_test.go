@@ -27,6 +27,8 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "work", Version: 1, Kind: KindWork, Enabled: true, RewardAmount: 25, CooldownMS: int64(time.Hour / time.Millisecond)},
 		{Name: "balance", Version: 1, Kind: KindBalance, Enabled: true},
 		{Name: "profile", Version: 1, Kind: KindProfile, Enabled: true},
+		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "tea-cup", Name: "Tea Cup", Price: 25}}},
+		{Name: "inventory", Version: 1, Kind: KindInventory, Enabled: true},
 		{Name: "pay", Version: 1, Kind: KindTransfer, Enabled: true},
 	}
 	for _, definition := range valid {
@@ -42,12 +44,63 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 1, CooldownMS: 0},
 		{Name: "balance", Version: 1, Kind: KindBalance, Enabled: true, DailyReward: 1},
 		{Name: "profile", Version: 1, Kind: KindProfile, Enabled: true, RewardAmount: 1},
+		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{
+			{ID: "duplicate", Name: "First", Price: 1}, {ID: "duplicate", Name: "Second", Price: 2},
+		}},
+		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "tea-cup", Name: "@everyone", Price: 1}}},
 		{Name: "weekly", Version: 1, Kind: KindWeekly, Enabled: true, RewardAmount: 0, CooldownMS: 1000},
 	}
 	for _, definition := range invalid {
 		if err := ValidateDefinition(definition); !errors.Is(err, ErrInvalid) {
 			t.Errorf("invalid definition %+v error=%v", definition, err)
 		}
+	}
+}
+
+func TestCatalogPurchaseAndInventoryCommandsAreVersionedAndGuildScoped(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "shop.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	daily := Definition{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 100, CooldownMS: 86400000}
+	shop := Definition{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true,
+		Products: []Product{{ID: "tea-cup", Name: "Wonderland Tea Cup", Price: 30}, {ID: "storybook", Name: "Story Book", Price: 50}}}
+	inventoryDefinition := Definition{Name: "inventory", Version: 1, Kind: KindInventory, Enabled: true}
+	for _, definition := range []Definition{daily, shop, inventoryDefinition} {
+		if _, err := engine.PutDefinition("nekotori", "economy", definition); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "daily",
+		GuildID: "guild-1", UserID: "user-1", IdempotencyKey: "daily-seed"}); err != nil {
+		t.Fatal(err)
+	}
+	invocation := Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "buy", GuildID: "guild-1",
+		UserID: "user-1", ItemID: "tea-cup", IdempotencyKey: "buy-1"}
+	purchased, err := engine.Execute(invocation)
+	if err != nil || purchased.Purchase == nil || purchased.Purchase.Price != 30 || purchased.Purchase.Balance != 70 ||
+		purchased.Purchase.Quantity != 1 || purchased.DefinitionVersion != 1 {
+		t.Fatalf("purchase=%+v err=%v", purchased, err)
+	}
+	replayed, err := engine.Execute(invocation)
+	if err != nil || !replayed.Duplicate || replayed.Purchase == nil || replayed.Purchase.Balance != 70 || replayed.Purchase.Quantity != 1 {
+		t.Fatalf("purchase replay=%+v err=%v", replayed, err)
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "buy", GuildID: "guild-1",
+		UserID: "user-1", ItemID: "unknown", IdempotencyKey: "buy-unknown"}); !errors.Is(err, economy.ErrItemNotFound) {
+		t.Fatalf("unconfigured catalog item error=%v", err)
+	}
+	items, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "inventory",
+		GuildID: "guild-1", UserID: "user-1"})
+	if err != nil || len(items.Inventory) != 1 || items.Inventory[0] != (economy.InventoryEntry{ItemID: "tea-cup", Quantity: 1}) {
+		t.Fatalf("inventory result=%+v err=%v", items, err)
+	}
+	otherGuild, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "inventory",
+		GuildID: "guild-2", UserID: "user-1"})
+	if err != nil || len(otherGuild.Inventory) != 0 {
+		t.Fatalf("other guild inventory=%+v err=%v", otherGuild, err)
 	}
 }
 

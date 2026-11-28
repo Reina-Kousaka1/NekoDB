@@ -28,6 +28,10 @@ const (
 	KindBalance = "economy.balance.v1"
 	// KindProfile identifies the compiled guild-scoped economy profile read.
 	KindProfile = "economy.profile.v1"
+	// KindPurchase identifies a catalog-backed atomic wallet purchase.
+	KindPurchase = "economy.purchase.v1"
+	// KindInventory identifies a bounded guild-scoped inventory read.
+	KindInventory = "economy.inventory.v1"
 	// KindTransfer identifies the compiled wallet-transfer operation.
 	KindTransfer       = "economy.transfer.v1"
 	maxDefinitionBytes = 8 << 10
@@ -47,17 +51,27 @@ var (
 var identifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 var entityID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
 var commandName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+var productID = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+var productName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.'!?+-]{0,63}$`)
 
 // Definition describes a supported business operation without executable code.
 // Version must increase whenever a stored definition changes.
 type Definition struct {
-	Name         string `json:"name"`
-	Version      uint64 `json:"version"`
-	Kind         string `json:"kind"`
-	Enabled      bool   `json:"enabled"`
-	DailyReward  int64  `json:"daily_reward,omitempty"`
-	RewardAmount int64  `json:"reward_amount,omitempty"`
-	CooldownMS   int64  `json:"cooldown_ms,omitempty"`
+	Name         string    `json:"name"`
+	Version      uint64    `json:"version"`
+	Kind         string    `json:"kind"`
+	Enabled      bool      `json:"enabled"`
+	DailyReward  int64     `json:"daily_reward,omitempty"`
+	RewardAmount int64     `json:"reward_amount,omitempty"`
+	CooldownMS   int64     `json:"cooldown_ms,omitempty"`
+	Products     []Product `json:"products,omitempty"`
+}
+
+// Product defines a fixed-price catalog entry accepted by a purchase command.
+type Product struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Price int64  `json:"price"`
 }
 
 // Invocation contains identifiers already authenticated and authorized by the
@@ -69,21 +83,24 @@ type Invocation struct {
 	GuildID        string
 	UserID         string
 	RecipientID    string
+	ItemID         string
 	Amount         int64
 	IdempotencyKey string
 }
 
 // Result is a typed result for one executed command definition.
 type Result struct {
-	Name              string                  `json:"name"`
-	DefinitionVersion uint64                  `json:"definition_version"`
-	Kind              string                  `json:"kind"`
-	Duplicate         bool                    `json:"duplicate,omitempty"`
-	Daily             *economy.DailyResult    `json:"daily,omitempty"`
-	Balance           *int64                  `json:"balance,omitempty"`
-	Transfer          *economy.TransferResult `json:"transfer,omitempty"`
-	Reward            *economy.RewardResult   `json:"reward,omitempty"`
-	Profile           *economy.Profile        `json:"profile,omitempty"`
+	Name              string                   `json:"name"`
+	DefinitionVersion uint64                   `json:"definition_version"`
+	Kind              string                   `json:"kind"`
+	Duplicate         bool                     `json:"duplicate,omitempty"`
+	Daily             *economy.DailyResult     `json:"daily,omitempty"`
+	Balance           *int64                   `json:"balance,omitempty"`
+	Transfer          *economy.TransferResult  `json:"transfer,omitempty"`
+	Reward            *economy.RewardResult    `json:"reward,omitempty"`
+	Profile           *economy.Profile         `json:"profile,omitempty"`
+	Purchase          *economy.PurchaseResult  `json:"purchase,omitempty"`
+	Inventory         []economy.InventoryEntry `json:"inventory,omitempty"`
 }
 
 // Engine stores command definitions and delegates execution only to its
@@ -107,23 +124,46 @@ func ValidateDefinition(definition Definition) error {
 	}
 	switch definition.Kind {
 	case KindDaily:
-		if definition.DailyReward <= 0 || definition.RewardAmount != 0 || definition.CooldownMS < 1 ||
+		if definition.DailyReward <= 0 || definition.RewardAmount != 0 || len(definition.Products) != 0 || definition.CooldownMS < 1 ||
 			definition.CooldownMS > int64((365*24*time.Hour)/time.Millisecond) {
 			return ErrInvalid
 		}
 	case KindWeekly, KindWork:
-		if definition.DailyReward != 0 || definition.RewardAmount <= 0 || definition.CooldownMS < 1 ||
+		if definition.DailyReward != 0 || definition.RewardAmount <= 0 || len(definition.Products) != 0 || definition.CooldownMS < 1 ||
 			definition.CooldownMS > int64((365*24*time.Hour)/time.Millisecond) {
 			return ErrInvalid
 		}
+	case KindPurchase:
+		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 ||
+			len(definition.Products) == 0 || len(definition.Products) > 64 {
+			return ErrInvalid
+		}
+		seen := make(map[string]struct{}, len(definition.Products))
+		for _, product := range definition.Products {
+			if !productID.MatchString(product.ID) || !validProductName(product.Name) || product.Price <= 0 {
+				return ErrInvalid
+			}
+			if _, exists := seen[product.ID]; exists {
+				return ErrInvalid
+			}
+			seen[product.ID] = struct{}{}
+		}
+	case KindInventory:
+		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 || len(definition.Products) != 0 {
+			return ErrInvalid
+		}
 	case KindBalance, KindProfile, KindTransfer:
-		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 {
+		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 || len(definition.Products) != 0 {
 			return ErrInvalid
 		}
 	default:
 		return ErrInvalid
 	}
 	return nil
+}
+
+func validProductName(name string) bool {
+	return productName.MatchString(name)
 }
 
 // PutDefinition persists a versioned definition in the authenticated
@@ -222,7 +262,7 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 	}
 	switch definition.Kind {
 	case KindDaily:
-		if invocation.RecipientID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
 			return Result{}, ErrInvalid
 		}
 		daily, err := economyEngine.ClaimDaily(invocation.GuildID, invocation.UserID, invocation.IdempotencyKey)
@@ -232,7 +272,7 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		result.DefinitionVersion = daily.DefinitionVersion
 		result.Duplicate, result.Daily = daily.Duplicate, &daily
 	case KindBalance:
-		if invocation.RecipientID != "" || invocation.Amount != 0 || invocation.IdempotencyKey != "" {
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey != "" {
 			return Result{}, ErrInvalid
 		}
 		balance, err := economyEngine.Balance(invocation.GuildID, invocation.UserID)
@@ -241,7 +281,7 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		result.Balance = &balance
 	case KindProfile:
-		if invocation.RecipientID != "" || invocation.Amount != 0 || invocation.IdempotencyKey != "" {
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey != "" {
 			return Result{}, ErrInvalid
 		}
 		profile, err := economyEngine.GetProfile(invocation.GuildID, invocation.UserID)
@@ -249,8 +289,40 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 			return Result{}, err
 		}
 		result.Profile = &profile
+	case KindInventory:
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey != "" {
+			return Result{}, ErrInvalid
+		}
+		inventory, err := economyEngine.Inventory(invocation.GuildID, invocation.UserID)
+		if err != nil {
+			return Result{}, err
+		}
+		result.Inventory = inventory
+	case KindPurchase:
+		if invocation.RecipientID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" ||
+			!productID.MatchString(invocation.ItemID) {
+			return Result{}, ErrInvalid
+		}
+		var selected Product
+		for _, product := range definition.Products {
+			if product.ID == invocation.ItemID {
+				selected = product
+				break
+			}
+		}
+		if selected.ID == "" {
+			return Result{}, economy.ErrItemNotFound
+		}
+		purchase, err := economyEngine.Purchase(invocation.GuildID, invocation.UserID, invocation.IdempotencyKey,
+			economy.PurchaseConfig{ItemID: selected.ID, Name: selected.Name, Price: selected.Price,
+				DefinitionVersion: definition.Version})
+		if err != nil {
+			return Result{}, err
+		}
+		result.DefinitionVersion = purchase.DefinitionVersion
+		result.Duplicate, result.Purchase = purchase.Duplicate, &purchase
 	case KindTransfer:
-		if !entityID.MatchString(invocation.RecipientID) || invocation.Amount <= 0 || invocation.IdempotencyKey == "" {
+		if !entityID.MatchString(invocation.RecipientID) || invocation.ItemID != "" || invocation.Amount <= 0 || invocation.IdempotencyKey == "" {
 			return Result{}, ErrInvalid
 		}
 		transfer, err := economyEngine.TransferWithVersion(invocation.GuildID, invocation.UserID, invocation.RecipientID,
@@ -261,7 +333,7 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		result.DefinitionVersion = transfer.DefinitionVersion
 		result.Duplicate, result.Transfer = transfer.Duplicate, &transfer
 	case KindWeekly, KindWork:
-		if invocation.RecipientID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
 			return Result{}, ErrInvalid
 		}
 		rewardKind := "weekly"

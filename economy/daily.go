@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/Reina-Kousaka1/NekoDB/storage"
@@ -20,9 +22,12 @@ var (
 	ErrIdempotency    = errors.New("idempotency key was reused for another request")
 	ErrOverflow       = errors.New("economy balance limit exceeded")
 	ErrInsufficient   = errors.New("economy balance is insufficient")
+	ErrInventoryFull  = errors.New("economy inventory entry limit reached")
+	ErrItemNotFound   = errors.New("economy catalog item is unavailable")
 )
 
 const maxCooldown = 365 * 24 * time.Hour
+const maxInventoryItems = 64
 
 var safeID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
 var rewardKindPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
@@ -85,6 +90,34 @@ type Profile struct {
 	LastDailyClaim time.Time `json:"last_daily_claim,omitempty"`
 }
 
+// PurchaseConfig defines one catalog item and the version that authorizes it.
+type PurchaseConfig struct {
+	ItemID            string
+	Name              string
+	Price             int64
+	DefinitionVersion uint64
+}
+
+// PurchaseResult is the durable result of one guild-scoped item purchase.
+type PurchaseResult struct {
+	GuildID           string    `json:"guild_id"`
+	UserID            string    `json:"user_id"`
+	ItemID            string    `json:"item_id"`
+	Name              string    `json:"name"`
+	Price             int64     `json:"price"`
+	Balance           int64     `json:"balance"`
+	Quantity          int64     `json:"quantity"`
+	PurchasedAt       time.Time `json:"purchased_at"`
+	DefinitionVersion uint64    `json:"definition_version,omitempty"`
+	Duplicate         bool      `json:"-"`
+}
+
+// InventoryEntry is the owned quantity of one item in one guild.
+type InventoryEntry struct {
+	ItemID   string `json:"item_id"`
+	Quantity int64  `json:"quantity"`
+}
+
 type account struct {
 	Balance     int64  `json:"balance"`
 	LastDailyMS int64  `json:"last_daily_ms"`
@@ -104,6 +137,16 @@ type persistedTransfer struct {
 type persistedReward struct {
 	Fingerprint string       `json:"fingerprint"`
 	Result      RewardResult `json:"result"`
+}
+
+type persistedPurchase struct {
+	Fingerprint string         `json:"fingerprint"`
+	Result      PurchaseResult `json:"result"`
+}
+
+type inventoryRecord struct {
+	ItemID   string `json:"item_id"`
+	Quantity int64  `json:"quantity"`
 }
 
 // Engine serializes economy operations within this process. NekoDB itself
@@ -379,6 +422,158 @@ func (e *Engine) GetProfile(guildID, userID string) (Profile, error) {
 		return Profile{}, err
 	}
 	return profile, nil
+}
+
+// Purchase atomically debits the guild wallet, increments the item quantity,
+// and commits purchase history with an idempotency receipt. Replays return the
+// original price and result even if the catalog later changes.
+func (e *Engine) Purchase(guildID, userID, requestID string, config PurchaseConfig) (PurchaseResult, error) {
+	if e == nil || e.store == nil || !safeID.MatchString(guildID) || !safeID.MatchString(userID) ||
+		!safeID.MatchString(requestID) || !safeID.MatchString(config.ItemID) || !validProductName(config.Name) ||
+		config.Price <= 0 || config.DefinitionVersion == 0 {
+		return PurchaseResult{}, ErrInvalidRequest
+	}
+	txID := "purchase:" + hashID(e.scope+"\x00"+guildID+"\x00"+userID+"\x00"+requestID)
+	fingerprint := requestFingerprintScoped(e.scope, guildID, userID, "purchase:v1:"+config.ItemID)
+	receiptKey := e.key("purchase-receipt:" + hashID(txID))
+	historyKey := e.key("purchase-history:" + hashID(txID))
+	accountKey := e.key("account:" + guildID + ":" + userID)
+	inventoryPrefix := e.key("inventory:" + guildID + ":" + userID + ":")
+	inventoryKey := inventoryPrefix + hashID(config.ItemID)
+	now := e.now().UTC().Truncate(time.Millisecond)
+	if now.UnixMilli() <= 0 {
+		return PurchaseResult{}, ErrInvalidRequest
+	}
+	var result PurchaseResult
+	receipt, err := e.store.Transact(txID, fingerprint, func(tx storage.ReadTx) ([]storage.Mutation, error) {
+		var current account
+		if encoded, ok := tx.Get(accountKey); ok && json.Unmarshal(encoded, &current) != nil {
+			return nil, storage.ErrCorrupt
+		}
+		if current.Balance < 0 || current.LastDailyMS < 0 ||
+			(current.LastDailyMS == 0 && current.DailyStreak != 0) ||
+			(current.LastDailyMS > 0 && current.DailyStreak == 0) {
+			return nil, storage.ErrCorrupt
+		}
+		if current.Balance < config.Price {
+			return nil, ErrInsufficient
+		}
+		var owned inventoryRecord
+		encodedInventory, hasItem := tx.Get(inventoryKey)
+		if hasItem && (json.Unmarshal(encodedInventory, &owned) != nil || owned.ItemID != config.ItemID || owned.Quantity <= 0) {
+			return nil, storage.ErrCorrupt
+		}
+		if hasItem && owned.Quantity == math.MaxInt64 {
+			return nil, ErrOverflow
+		}
+		entries, _, more, err := tx.Scan(inventoryPrefix, "", maxInventoryItems+1)
+		if err != nil {
+			return nil, err
+		}
+		if more || !hasItem && len(entries) >= maxInventoryItems {
+			return nil, ErrInventoryFull
+		}
+		current.Balance -= config.Price
+		owned.ItemID = config.ItemID
+		owned.Quantity++
+		result = PurchaseResult{GuildID: guildID, UserID: userID, ItemID: config.ItemID, Name: config.Name,
+			Price: config.Price, Balance: current.Balance, Quantity: owned.Quantity, PurchasedAt: now,
+			DefinitionVersion: config.DefinitionVersion}
+		accountBytes, err := json.Marshal(current)
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		inventoryBytes, err := json.Marshal(owned)
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		receiptBytes, err := json.Marshal(persistedPurchase{Fingerprint: fingerprint, Result: result})
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		historyBytes, err := json.Marshal(result)
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		return []storage.Mutation{
+			{Key: accountKey, Value: accountBytes},
+			{Key: inventoryKey, Value: inventoryBytes},
+			{Key: receiptKey, Value: receiptBytes},
+			{Key: historyKey, Value: historyBytes},
+		}, nil
+	})
+	if errors.Is(err, storage.ErrIdempotencyConflict) {
+		return PurchaseResult{}, ErrIdempotency
+	}
+	if errors.Is(err, ErrInventoryFull) {
+		return PurchaseResult{}, ErrInventoryFull
+	}
+	if err != nil {
+		return PurchaseResult{}, err
+	}
+	if receipt.Duplicate {
+		encoded, ok, err := e.store.Get(receiptKey)
+		if err != nil {
+			return PurchaseResult{}, err
+		}
+		if !ok {
+			return PurchaseResult{}, storage.ErrCorrupt
+		}
+		var prior persistedPurchase
+		if json.Unmarshal(encoded, &prior) != nil || prior.Fingerprint != fingerprint {
+			return PurchaseResult{}, storage.ErrCorrupt
+		}
+		prior.Result.Duplicate = true
+		return prior.Result, nil
+	}
+	return result, nil
+}
+
+// Inventory returns a consistent, sorted inventory view with a fixed maximum
+// of 64 distinct items. Larger inventories fail closed instead of truncating.
+func (e *Engine) Inventory(guildID, userID string) ([]InventoryEntry, error) {
+	if e == nil || e.store == nil || !safeID.MatchString(guildID) || !safeID.MatchString(userID) {
+		return nil, ErrInvalidRequest
+	}
+	prefix := e.key("inventory:" + guildID + ":" + userID + ":")
+	entries := make([]InventoryEntry, 0)
+	err := e.store.View(func(tx storage.ReadTx) error {
+		rows, _, more, err := tx.Scan(prefix, "", maxInventoryItems+1)
+		if err != nil {
+			return err
+		}
+		if more {
+			return ErrInventoryFull
+		}
+		for _, row := range rows {
+			var item inventoryRecord
+			if json.Unmarshal(row.Value, &item) != nil || !safeID.MatchString(item.ItemID) || item.Quantity <= 0 ||
+				row.Key != prefix+hashID(item.ItemID) {
+				return storage.ErrCorrupt
+			}
+			entries = append(entries, InventoryEntry{ItemID: item.ItemID, Quantity: item.Quantity})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].ItemID < entries[j].ItemID })
+	return entries, nil
+}
+
+func validProductName(name string) bool {
+	if len(name) == 0 || len(name) > 64 {
+		return false
+	}
+	for i, char := range name {
+		allowed := char >= 'A' && char <= 'Z' || char >= 'a' && char <= 'z' ||
+			char >= '0' && char <= '9' || strings.ContainsRune(" _-.'!?+", char)
+		if !allowed || i == 0 && !(char >= 'A' && char <= 'Z' || char >= 'a' && char <= 'z' || char >= '0' && char <= '9') {
+			return false
+		}
+	}
+	return true
 }
 
 // Transfer moves a positive integer amount between two wallets in the same

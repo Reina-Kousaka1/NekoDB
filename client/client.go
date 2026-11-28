@@ -157,9 +157,21 @@ func (c *Client) RegisterCommand(ctx context.Context, targetApplicationID, names
 // automatically by this client.
 func (c *Client) ExecuteCommand(ctx context.Context, namespace, name, guildID, userID, recipientID string,
 	amount int64, requestID, idempotencyKey string) (v1.CommandResult, error) {
+	return c.executeCommand(ctx, namespace, name, guildID, userID, recipientID, "", amount, requestID, idempotencyKey)
+}
+
+// ExecuteCommandWithItem invokes a typed command with one catalog item ID.
+// The idempotency key remains separate from the request correlation ID.
+func (c *Client) ExecuteCommandWithItem(ctx context.Context, namespace, name, guildID, userID, itemID,
+	requestID, idempotencyKey string) (v1.CommandResult, error) {
+	return c.executeCommand(ctx, namespace, name, guildID, userID, "", itemID, 0, requestID, idempotencyKey)
+}
+
+func (c *Client) executeCommand(ctx context.Context, namespace, name, guildID, userID, recipientID, itemID string,
+	amount int64, requestID, idempotencyKey string) (v1.CommandResult, error) {
 	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID,
 		Operation: "command-execute", Command: name, Namespace: namespace, GuildID: guildID,
-		UserID: userID, RecipientID: recipientID, Amount: amount, IdempotencyKey: idempotencyKey})
+		UserID: userID, RecipientID: recipientID, ItemID: itemID, Amount: amount, IdempotencyKey: idempotencyKey})
 	if err != nil {
 		return v1.CommandResult{}, err
 	}
