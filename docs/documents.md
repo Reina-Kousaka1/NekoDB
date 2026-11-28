@@ -33,8 +33,11 @@ matches, err := users.Find("guild_id", "7")
   returns at most 1,000 results.
 - Collection schema is persisted on first open and must match on subsequent
   opens. There is not yet a schema migration or index rebuild facility.
-- Each `Put`/`Delete` is atomic for one document. There is not yet a public
-  multi-document transaction API, range query, or general query planner.
+- `Apply` atomically mutates several documents in one collection, up to the
+  WAL's 256-mutation transaction limit. It validates unique values against the
+  final batch state, so unique-value swaps are possible within one commit.
+- There is not yet a cross-collection transaction, range query, or general
+  query planner.
 
 The underlying Store serializes local transactions and holds an exclusive
 cross-process file lock for its lifetime. Do not bypass the collection layer by

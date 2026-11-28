@@ -24,6 +24,7 @@ var (
 )
 
 const maxIndexes = 32
+const maxBatchOperations = 256
 
 var identifierPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
@@ -38,6 +39,14 @@ type Index struct {
 type Document struct {
 	ID   string
 	Data json.RawMessage
+}
+
+// Operation is one insert, replacement, or deletion in an atomic collection
+// batch. A deletion sets Delete and leaves Data empty.
+type Operation struct {
+	ID     string
+	Data   json.RawMessage
+	Delete bool
 }
 
 type schema struct {
@@ -88,74 +97,130 @@ func Open(store *storage.Store, name string, indexes []Index) (*Collection, erro
 // transactionID must be stable for a logical request and unique across
 // collection operations in the same store.
 func (c *Collection) Put(transactionID, documentID string, raw json.RawMessage) (storage.Receipt, error) {
-	if c == nil || !identifierPattern.MatchString(documentID) || transactionID == "" || len(raw) == 0 || len(raw) > 1<<20 {
-		return storage.Receipt{}, ErrInvalidCollection
-	}
-	fields, canonical, err := decodeObject(raw)
-	if err != nil {
-		return storage.Receipt{}, err
-	}
-	newValues, err := c.indexValues(fields)
-	if err != nil {
-		return storage.Receipt{}, err
-	}
-	request, _ := json.Marshal(struct {
-		Operation string          `json:"operation"`
-		Name      string          `json:"name"`
-		ID        string          `json:"id"`
-		Document  json.RawMessage `json:"document"`
-	}{"put", c.name, documentID, canonical})
-	digest := sha256.Sum256(request)
-	return c.store.Transact(transactionID, hex.EncodeToString(digest[:]), func(tx storage.ReadTx) ([]storage.Mutation, error) {
-		mutations := make([]storage.Mutation, 0, 1+len(c.indexes)*4)
-		if old, ok := tx.Get(documentKey(c.name, documentID)); ok {
-			oldFields, _, err := decodeObject(old)
-			if err != nil {
-				return nil, storage.ErrCorrupt
-			}
-			oldValues, err := c.indexValues(oldFields)
-			if err != nil {
-				return nil, storage.ErrCorrupt
-			}
-			mutations = append(mutations, c.removeIndexMutations(documentID, oldValues)...)
-		}
-		for field, value := range newValues {
-			index := c.byField[field]
-			if index.Unique {
-				owner, exists := tx.Get(uniqueKey(c.name, field, value))
-				if exists && string(owner) != documentID {
-					return nil, ErrDuplicateValue
-				}
-			}
-			mutations = append(mutations, c.addIndexMutations(documentID, field, value)...)
-		}
-		mutations = append(mutations, storage.Mutation{Key: documentKey(c.name, documentID), Value: canonical})
-		return mutations, nil
-	})
+	return c.Apply(transactionID, []Operation{{ID: documentID, Data: raw}})
 }
 
 // Delete removes a document and all index references in one durable commit.
 func (c *Collection) Delete(transactionID, documentID string) (storage.Receipt, error) {
-	if c == nil || !identifierPattern.MatchString(documentID) || transactionID == "" {
+	return c.Apply(transactionID, []Operation{{ID: documentID, Delete: true}})
+}
+
+// Apply atomically inserts, replaces, and deletes up to maxBatchOperations
+// documents. Unique indexes are validated against the final batch state,
+// allowing safe swaps of unique values within one commit.
+func (c *Collection) Apply(transactionID string, operations []Operation) (storage.Receipt, error) {
+	if c == nil || transactionID == "" || len(operations) == 0 || len(operations) > maxBatchOperations {
 		return storage.Receipt{}, ErrInvalidCollection
 	}
-	request, _ := json.Marshal(struct{ Operation, Name, ID string }{"delete", c.name, documentID})
+	owned := make([]Operation, len(operations))
+	seenIDs := make(map[string]struct{}, len(operations))
+	for i, operation := range operations {
+		if !identifierPattern.MatchString(operation.ID) || (operation.Delete && len(operation.Data) != 0) || (!operation.Delete && (len(operation.Data) == 0 || len(operation.Data) > 1<<20)) {
+			return storage.Receipt{}, ErrInvalidCollection
+		}
+		if _, duplicate := seenIDs[operation.ID]; duplicate {
+			return storage.Receipt{}, ErrInvalidCollection
+		}
+		seenIDs[operation.ID] = struct{}{}
+		owned[i] = operation
+		if !operation.Delete {
+			fields, canonical, err := decodeObject(operation.Data)
+			if err != nil {
+				return storage.Receipt{}, err
+			}
+			if _, err := c.indexValues(fields); err != nil {
+				return storage.Receipt{}, err
+			}
+			owned[i].Data = canonical
+		}
+	}
+	sort.Slice(owned, func(i, j int) bool { return owned[i].ID < owned[j].ID })
+	request, _ := json.Marshal(struct {
+		Operation string      `json:"operation"`
+		Name      string      `json:"name"`
+		Writes    []Operation `json:"writes"`
+	}{"apply", c.name, owned})
 	digest := sha256.Sum256(request)
 	return c.store.Transact(transactionID, hex.EncodeToString(digest[:]), func(tx storage.ReadTx) ([]storage.Mutation, error) {
-		old, ok := tx.Get(documentKey(c.name, documentID))
-		if !ok {
-			return nil, ErrDocumentNotFound
+		type staged struct {
+			operation Operation
+			oldValues map[string]string
+			newValues map[string]string
+			exists    bool
 		}
-		fields, _, err := decodeObject(old)
-		if err != nil {
-			return nil, storage.ErrCorrupt
+		stagedWrites := make([]staged, 0, len(owned))
+		affected := make(map[string]struct{}, len(owned))
+		newUnique := make(map[string]string)
+		for _, operation := range owned {
+			affected[operation.ID] = struct{}{}
+			item := staged{operation: operation}
+			if old, exists := tx.Get(documentKey(c.name, operation.ID)); exists {
+				item.exists = true
+				oldFields, _, err := decodeObject(old)
+				if err != nil {
+					return nil, storage.ErrCorrupt
+				}
+				item.oldValues, err = c.indexValues(oldFields)
+				if err != nil {
+					return nil, storage.ErrCorrupt
+				}
+			} else if operation.Delete {
+				return nil, ErrDocumentNotFound
+			}
+			if !operation.Delete {
+				fields, _, _ := decodeObject(operation.Data)
+				var err error
+				item.newValues, err = c.indexValues(fields)
+				if err != nil {
+					return nil, err
+				}
+				for field, value := range item.newValues {
+					if !c.byField[field].Unique {
+						continue
+					}
+					uniqueID := field + "/" + value
+					if owner, exists := newUnique[uniqueID]; exists && owner != operation.ID {
+						return nil, ErrDuplicateValue
+					}
+					newUnique[uniqueID] = operation.ID
+				}
+			}
+			stagedWrites = append(stagedWrites, item)
 		}
-		values, err := c.indexValues(fields)
-		if err != nil {
-			return nil, storage.ErrCorrupt
+		for _, item := range stagedWrites {
+			for field, value := range item.newValues {
+				if !c.byField[field].Unique {
+					continue
+				}
+				owner, exists := tx.Get(uniqueKey(c.name, field, value))
+				if !exists || string(owner) == item.operation.ID {
+					continue
+				}
+				if _, willChangeOwner := affected[string(owner)]; !willChangeOwner {
+					return nil, ErrDuplicateValue
+				}
+			}
 		}
-		mutations := c.removeIndexMutations(documentID, values)
-		mutations = append(mutations, storage.Mutation{Key: documentKey(c.name, documentID), Delete: true})
+		mutations := make([]storage.Mutation, 0, len(stagedWrites)*(1+len(c.indexes)*4))
+		for _, item := range stagedWrites {
+			if !item.exists {
+				continue
+			}
+			mutations = append(mutations, c.removeIndexMutations(item.operation.ID, item.oldValues)...)
+			mutations = append(mutations, storage.Mutation{Key: documentKey(c.name, item.operation.ID), Delete: true})
+		}
+		for _, item := range stagedWrites {
+			if item.operation.Delete {
+				continue
+			}
+			for field, value := range item.newValues {
+				mutations = append(mutations, c.addIndexMutations(item.operation.ID, field, value)...)
+			}
+			mutations = append(mutations, storage.Mutation{Key: documentKey(c.name, item.operation.ID), Value: item.operation.Data})
+		}
+		if len(mutations) > maxBatchOperations {
+			return nil, storage.ErrLimit
+		}
 		return mutations, nil
 	})
 }

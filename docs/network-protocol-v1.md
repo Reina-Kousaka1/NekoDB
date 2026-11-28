@@ -57,8 +57,8 @@ zero-downtime rotation.
 
 The server library and a daemon entry point exist, but there is no container
 package, TLS certificate provisioning tool, persistent policy store, audit
-stream, backup/restore operation, protocol fuzz campaign, or full cross-process
-WAL locking. The daemon defaults to loopback; non-loopback binding requires
+stream, backup/restore network operation, or protocol fuzz campaign. The daemon
+defaults to loopback; non-loopback binding requires
 explicit configuration opt-in and still requires valid mTLS certificates.
 The daemon has not been started as a configured service, and the protocol has
 not been connected to Neko-Tori yet.

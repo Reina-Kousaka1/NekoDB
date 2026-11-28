@@ -14,9 +14,10 @@
   zeroization of cryptographic library state.
 - The encrypted WAL fails closed on corruption and has no repair mode.
 - The WAL uses a cross-process OS lock on Windows and Unix. Do not rely on its
-  behavior over unvalidated network filesystems. Snapshots, backups, restore,
-  compaction, and master-key rotation are not implemented. Do not use
-  production data with this development version.
+  behavior over unvalidated network filesystems. Full-WAL encrypted standalone
+  backups and restore are implemented, but compact snapshots, retention,
+  compaction, and master-key rotation are not. Do not use production data with
+  this development version.
 - AES-GCM and HKDF come from Go's standard cryptography packages; NekoDB does
   not implement cryptographic primitives.
 

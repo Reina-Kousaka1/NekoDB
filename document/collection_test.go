@@ -134,6 +134,58 @@ func TestDeleteRemovesDocumentAndIndexes(t *testing.T) {
 	}
 }
 
+func TestApplySwapsUniqueValuesAtomicallyAndRejectsPartialBatch(t *testing.T) {
+	store, _ := openTestStore(t)
+	users, err := Open(store, "users", []Index{{Field: "username", Unique: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := users.Put("seed-a", "a", json.RawMessage(`{"username":"alice"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := users.Put("seed-b", "b", json.RawMessage(`{"username":"bob"}`)); err != nil {
+		t.Fatal(err)
+	}
+	before, err := store.Stats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := []Operation{
+		{ID: "a", Data: json.RawMessage(`{"username":"bob"}`)},
+		{ID: "b", Data: json.RawMessage(`{"username":"alice"}`)},
+	}
+	receipt, err := users.Apply("swap-accounts", ops)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := store.Stats()
+	if err != nil || after.Sequence != before.Sequence+1 || receipt.Sequence != after.Sequence {
+		t.Fatalf("batch stats before=%+v after=%+v receipt=%+v err=%v", before, after, receipt, err)
+	}
+	for _, expected := range []struct{ username, id string }{{"alice", "b"}, {"bob", "a"}} {
+		found, err := users.Find("username", expected.username)
+		if err != nil || len(found) != 1 || found[0].ID != expected.id {
+			t.Fatalf("username %q query=%+v err=%v", expected.username, found, err)
+		}
+	}
+	duplicate, err := users.Apply("swap-accounts", ops)
+	if err != nil || !duplicate.Duplicate || duplicate.Sequence != receipt.Sequence {
+		t.Fatalf("repeated batch receipt=%+v err=%v", duplicate, err)
+	}
+	before, _ = store.Stats()
+	_, err = users.Apply("conflicting-batch", []Operation{
+		{ID: "a", Data: json.RawMessage(`{"username":"same"}`)},
+		{ID: "b", Data: json.RawMessage(`{"username":"same"}`)},
+	})
+	if !errors.Is(err, ErrDuplicateValue) {
+		t.Fatalf("conflicting batch error=%v", err)
+	}
+	after, _ = store.Stats()
+	if after.Sequence != before.Sequence {
+		t.Fatalf("rejected batch partially committed: before=%d after=%d", before.Sequence, after.Sequence)
+	}
+}
+
 func TestRejectsInvalidDocumentsAndIndexValues(t *testing.T) {
 	store, _ := openTestStore(t)
 	items, err := Open(store, "items", []Index{{Field: "name", Unique: true}})

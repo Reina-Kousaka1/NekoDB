@@ -20,6 +20,13 @@ and compatibility references only.
   checks durable receipts before rerunning callbacks.
 - Bounded lexical prefix scans return copied values. Paging is not a stable
   snapshot across concurrent writes.
+- `document` implements versioned JSON collections with durable schema
+  metadata, scalar top-level secondary indexes, atomic unique-index enforcement,
+  consistent bounded index reads, and per-collection multi-document batches.
+  Each document and its indexes update in one storage transaction.
+- Standalone backup v1 authenticates the complete encrypted WAL artifact and
+  restores it to a new path after full normal recovery/replay. The format
+  preserves all transaction receipts and is independent of the source path.
 - The initial economy slice provides guild/user-scoped daily rewards,
   cooldowns, streaks, transaction history, and idempotency results in one
   storage transaction. Streaks reset after more than two configured cooldown
@@ -65,11 +72,12 @@ production claims.
 ## Not implemented
 
 There is no container/package release, certificate provisioning or live
-rotation, collections or JSON documents, secondary indexing, MVCC, snapshot
-isolation, checkpoints, standalone backup/restore, compaction, general command
-registry, or complete economy. The server/client packages have local
-synthetic-certificate integration coverage only. No production-readiness or
-performance claim is made.
+rotation, MVCC, range indexes, cross-collection transactions, compact
+snapshots/checkpoints, backup generations or retention, compaction, general
+command registry, or complete economy. Backup v1 copies the full WAL up to the
+256 MiB store cap. The server/client packages have local synthetic-certificate
+integration coverage only. No production-readiness or performance claim is
+made.
 
 ## Architecture self-review
 

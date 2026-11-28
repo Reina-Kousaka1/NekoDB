@@ -25,8 +25,8 @@ versioned authenticated standalone backup artifacts and restore into a new
 path, including transaction receipts and the encrypted WAL history. Cryptography
 uses AES-256-GCM and HKDF-SHA-256 from Go's standard packages.
 
-Not implemented yet: container packaging, MVCC, range indexes, multi-document
-collection transactions, compact snapshots/checkpoints, compaction, live
+Not implemented yet: container packaging, MVCC, range indexes, cross-collection
+transactions, compact snapshots/checkpoints, compaction, live
 certificate/key rotation, general command registry, and production deployment.
 Backups currently copy the full WAL (up to the existing 256 MiB store cap), so
 they are independently restorable but not compact. The current format fails
