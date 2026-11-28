@@ -12,6 +12,7 @@ import (
 	"io"
 	"regexp"
 	"sort"
+	"strconv"
 
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
@@ -21,6 +22,10 @@ var (
 	ErrSchemaMismatch    = errors.New("collection schema differs from the persisted schema")
 	ErrDuplicateValue    = errors.New("unique index value already exists")
 	ErrDocumentNotFound  = errors.New("document not found")
+	// ErrVersionConflict means the expected document version is stale.
+	ErrVersionConflict = errors.New("document version does not match")
+	// ErrVersionOverflow means a document version reached its maximum value.
+	ErrVersionOverflow = errors.New("document version limit exceeded")
 )
 
 const maxIndexes = 32
@@ -35,18 +40,23 @@ type Index struct {
 	Unique bool   `json:"unique,omitempty"`
 }
 
-// Document contains a JSON object and its caller-supplied stable identifier.
+// Document contains a JSON object, its stable identifier, and its durable
+// monotone version. A document predating version metadata is read as version 1.
 type Document struct {
-	ID   string
-	Data json.RawMessage
+	ID      string
+	Data    json.RawMessage
+	Version uint64
 }
 
 // Operation is one insert, replacement, or deletion in an atomic collection
-// batch. A deletion sets Delete and leaves Data empty.
+// batch. A deletion sets Delete and leaves Data empty. When ExpectedVersion is
+// non-nil, it must match the current document version; zero represents an ID
+// that has never existed.
 type Operation struct {
-	ID     string
-	Data   json.RawMessage
-	Delete bool
+	ID              string
+	Data            json.RawMessage
+	Delete          bool
+	ExpectedVersion *uint64
 }
 
 type schema struct {
@@ -146,6 +156,7 @@ func (c *Collection) Apply(transactionID string, operations []Operation) (storag
 			operation Operation
 			oldValues map[string]string
 			newValues map[string]string
+			version   uint64
 			exists    bool
 		}
 		stagedWrites := make([]staged, 0, len(owned))
@@ -156,6 +167,17 @@ func (c *Collection) Apply(transactionID string, operations []Operation) (storag
 			item := staged{operation: operation}
 			if old, exists := tx.Get(documentKey(c.name, operation.ID)); exists {
 				item.exists = true
+				version, err := readVersion(tx, c.name, operation.ID)
+				if err != nil {
+					return nil, err
+				}
+				if operation.ExpectedVersion != nil && *operation.ExpectedVersion != version {
+					return nil, ErrVersionConflict
+				}
+				if version == ^uint64(0) {
+					return nil, ErrVersionOverflow
+				}
+				item.version = version
 				oldFields, _, err := decodeObject(old)
 				if err != nil {
 					return nil, storage.ErrCorrupt
@@ -164,8 +186,21 @@ func (c *Collection) Apply(transactionID string, operations []Operation) (storag
 				if err != nil {
 					return nil, storage.ErrCorrupt
 				}
-			} else if operation.Delete {
-				return nil, ErrDocumentNotFound
+			} else {
+				version, err := readTombstoneVersion(tx, c.name, operation.ID)
+				if err != nil {
+					return nil, err
+				}
+				item.version = version
+				if operation.Delete {
+					return nil, ErrDocumentNotFound
+				}
+				if operation.ExpectedVersion != nil && *operation.ExpectedVersion != item.version {
+					return nil, ErrVersionConflict
+				}
+				if item.version == ^uint64(0) {
+					return nil, ErrVersionOverflow
+				}
 			}
 			if !operation.Delete {
 				fields, _, _ := decodeObject(operation.Data)
@@ -208,6 +243,7 @@ func (c *Collection) Apply(transactionID string, operations []Operation) (storag
 			}
 			mutations = append(mutations, c.removeIndexMutations(item.operation.ID, item.oldValues)...)
 			mutations = append(mutations, storage.Mutation{Key: documentKey(c.name, item.operation.ID), Delete: true})
+			mutations = append(mutations, storage.Mutation{Key: versionKey(c.name, item.operation.ID), Value: []byte(strconv.FormatUint(item.version+1, 10))})
 		}
 		for _, item := range stagedWrites {
 			if item.operation.Delete {
@@ -217,6 +253,8 @@ func (c *Collection) Apply(transactionID string, operations []Operation) (storag
 				mutations = append(mutations, c.addIndexMutations(item.operation.ID, field, value)...)
 			}
 			mutations = append(mutations, storage.Mutation{Key: documentKey(c.name, item.operation.ID), Value: item.operation.Data})
+			version := item.version + 1
+			mutations = append(mutations, storage.Mutation{Key: versionKey(c.name, item.operation.ID), Value: []byte(strconv.FormatUint(version, 10))})
 		}
 		if len(mutations) > maxBatchOperations {
 			return nil, storage.ErrLimit
@@ -230,8 +268,27 @@ func (c *Collection) Get(documentID string) (Document, bool, error) {
 	if c == nil || !identifierPattern.MatchString(documentID) {
 		return Document{}, false, ErrInvalidCollection
 	}
-	value, ok, err := c.store.Get(documentKey(c.name, documentID))
-	return Document{ID: documentID, Data: json.RawMessage(value)}, ok, err
+	var document Document
+	err := c.store.View(func(tx storage.ReadTx) error {
+		value, ok := tx.Get(documentKey(c.name, documentID))
+		if !ok {
+			return nil
+		}
+		version, err := readVersion(tx, c.name, documentID)
+		if err != nil {
+			return err
+		}
+		document = Document{ID: documentID, Data: json.RawMessage(value), Version: version}
+		return nil
+	})
+	return document, document.Data != nil, err
+}
+
+// CompareAndSwap replaces a document only when its current version equals
+// expectedVersion. Version zero means the document must not exist. The
+// document, version, and indexes share one durable transaction.
+func (c *Collection) CompareAndSwap(transactionID, documentID string, expectedVersion uint64, raw json.RawMessage) (storage.Receipt, error) {
+	return c.Apply(transactionID, []Operation{{ID: documentID, Data: raw, ExpectedVersion: &expectedVersion}})
 }
 
 // Find returns documents matching an indexed scalar field in one consistent
@@ -273,7 +330,11 @@ func (c *Collection) Find(field string, value any) ([]Document, error) {
 			if !exists {
 				return storage.ErrCorrupt
 			}
-			result = append(result, Document{ID: id, Data: json.RawMessage(data)})
+			version, err := readVersion(tx, c.name, id)
+			if err != nil {
+				return err
+			}
+			result = append(result, Document{ID: id, Data: json.RawMessage(data), Version: version})
 		}
 		return nil
 	})
@@ -428,4 +489,31 @@ func indexPrefix(name, field, value string) string {
 }
 func uniqueKey(name, field, value string) string {
 	return "_uniq/" + name + "/" + field + "/" + value
+}
+
+func versionKey(name, id string) string { return "_ver/" + name + "/" + id }
+
+func readVersion(tx storage.ReadTx, name, id string) (uint64, error) {
+	encoded, exists := tx.Get(versionKey(name, id))
+	if !exists {
+		// Documents written before version metadata was introduced read as v1.
+		return 1, nil
+	}
+	return parseVersion(encoded)
+}
+
+func readTombstoneVersion(tx storage.ReadTx, name, id string) (uint64, error) {
+	encoded, exists := tx.Get(versionKey(name, id))
+	if !exists {
+		return 0, nil
+	}
+	return parseVersion(encoded)
+}
+
+func parseVersion(encoded []byte) (uint64, error) {
+	version, err := strconv.ParseUint(string(encoded), 10, 64)
+	if err != nil || version == 0 {
+		return 0, storage.ErrCorrupt
+	}
+	return version, nil
 }

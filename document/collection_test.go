@@ -134,6 +134,97 @@ func TestDeleteRemovesDocumentAndIndexes(t *testing.T) {
 	}
 }
 
+func TestCompareAndSwapVersionsAndDeleteRecreateAvoidsABA(t *testing.T) {
+	store, path := openTestStore(t)
+	items, err := Open(store, "items", []Index{{Field: "code", Unique: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := items.CompareAndSwap("create", "item", 0, json.RawMessage(`{"code":"tea","count":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	document, found, err := items.Get("item")
+	if err != nil || !found || document.Version != 1 {
+		t.Fatalf("created document=%+v found=%v err=%v", document, found, err)
+	}
+	if _, err := items.CompareAndSwap("stale", "item", 0, json.RawMessage(`{"code":"tea","count":2}`)); !errors.Is(err, ErrVersionConflict) {
+		t.Fatalf("stale compare-and-swap error=%v", err)
+	}
+	if _, err := items.CompareAndSwap("update", "item", 1, json.RawMessage(`{"code":"tea","count":2}`)); err != nil {
+		t.Fatal(err)
+	}
+	updated, found, err := items.Get("item")
+	if err != nil || !found || updated.Version != 2 {
+		t.Fatalf("updated document=%+v found=%v err=%v", updated, found, err)
+	}
+	expected := uint64(2)
+	if _, err := items.Apply("delete", []Operation{{ID: "item", Delete: true, ExpectedVersion: &expected}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := items.CompareAndSwap("recreate", "item", 0, json.RawMessage(`{"code":"tea","count":3}`)); !errors.Is(err, ErrVersionConflict) {
+		t.Fatalf("recreate with stale absent version error=%v", err)
+	}
+	if _, err := items.Put("recreate-unconditional", "item", json.RawMessage(`{"code":"tea","count":3}`)); err != nil {
+		t.Fatal(err)
+	}
+	recreated, found, err := items.Get("item")
+	if err != nil || !found || recreated.Version != 4 {
+		t.Fatalf("recreated document=%+v found=%v err=%v", recreated, found, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := storage.Open(path, testDocumentKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	items, err = Open(reopened, "items", []Index{{Field: "code", Unique: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopenedDocument, found, err := items.Get("item")
+	if err != nil || !found || reopenedDocument.Version != recreated.Version {
+		t.Fatalf("reopened document=%+v found=%v err=%v", reopenedDocument, found, err)
+	}
+}
+
+func TestConcurrentCompareAndSwapHasOneWinner(t *testing.T) {
+	store, _ := openTestStore(t)
+	items, err := Open(store, "items", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := items.CompareAndSwap("create", "one", 0, json.RawMessage(`{"value":0}`)); err != nil {
+		t.Fatal(err)
+	}
+	const workers = 16
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	winners := 0
+	var unexpected []error
+	for i := range workers {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, err := items.CompareAndSwap(fmt.Sprintf("cas-%d", i), "one", 1, json.RawMessage(fmt.Sprintf(`{"value":%d}`, i+1)))
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil:
+				winners++
+			case errors.Is(err, ErrVersionConflict):
+			default:
+				unexpected = append(unexpected, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if winners != 1 || len(unexpected) != 0 {
+		t.Fatalf("CAS winners=%d unexpected=%v", winners, unexpected)
+	}
+}
+
 func TestApplySwapsUniqueValuesAtomicallyAndRejectsPartialBatch(t *testing.T) {
 	store, _ := openTestStore(t)
 	users, err := Open(store, "users", []Index{{Field: "username", Unique: true}})

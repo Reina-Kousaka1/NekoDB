@@ -29,6 +29,12 @@ matches, err := users.Find("guild_id", "7")
   storage key limit.
 - A unique index rejects a competing document atomically.
 - Updates remove old index entries and add new ones in one durable WAL commit.
+- Each document has a durable monotone version. `Get` and indexed `Find`
+  return that version, and `CompareAndSwap` commits only when the caller's
+  expected version matches. Version zero means an ID has never existed;
+  delete tombstones retain an incremented version so deleting and recreating a
+  document cannot make an old version token valid again. Legacy documents
+  without version metadata are read as version 1.
 - `Find` reads index entries and documents from one consistent read view and
   returns at most 1,000 results.
 - Collection schema is persisted on first open and must match on subsequent
