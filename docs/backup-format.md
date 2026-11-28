@@ -5,6 +5,13 @@ with `storage.RestoreBackup`. The backup has no dependency on the source
 directory after creation. It is a full copy of the store's encrypted WAL, not
 a compact snapshot.
 
+The `nekodb-admin` executable exposes offline `backup`, `verify`, and `restore`
+subcommands. It reads the raw 32-byte key from `NEKODB_MASTER_KEY_FILE`; key
+material is never accepted as an argument or printed. `backup` must be run
+while no daemon owns the source WAL, because the exclusive storage lock is
+intentional. It refuses a missing/non-regular source and never replaces an
+existing backup. `restore` publishes only to a new destination.
+
 ## Contents and authentication
 
 The binary artifact is:

@@ -28,6 +28,10 @@ also exposes the persistent daily reward engine and balance read through
 explicit `economy-daily` and `economy-balance` permissions. Account, history,
 and idempotency receipt are committed together in one WAL transaction.
 
+The offline `nekodb-admin` utility provides authenticated backup creation,
+artifact verification, and restore to a new store path. It reads the raw 32-byte
+key from `NEKODB_MASTER_KEY_FILE` and never accepts it as a command-line value.
+
 Not implemented yet: MVCC, range indexes, cross-collection transactions,
 compact snapshots/checkpoints, compaction, live certificate/key rotation,
 general command registry, and production deployment.

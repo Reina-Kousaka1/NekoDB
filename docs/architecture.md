@@ -27,6 +27,8 @@ and compatibility references only.
 - Standalone backup v1 authenticates the complete encrypted WAL artifact and
   restores it to a new path after full normal recovery/replay. The format
   preserves all transaction receipts and is independent of the source path.
+- `cmd/nekodb-admin` exposes offline backup, full restore-based verification,
+  and restore to a new path; it reads the 32-byte key only from a file.
 - The initial economy slice provides guild/user-scoped daily rewards,
   cooldowns, streaks, transaction history, and idempotency results in one
   storage transaction. Streaks reset after more than two configured cooldown
