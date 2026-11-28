@@ -52,6 +52,10 @@ and compatibility references only.
   operations through explicit principal grants. The guild ID is separate from
   the app policy namespace; each mutation atomically writes all affected
   balances, history, and its durable idempotency receipt.
+- Network economy state is isolated by both authenticated application identity
+  and authorized namespace. The server refuses to open a store containing the
+  earlier unscoped economy key layout; an explicit data-mapping migration is
+  required before serving such a store.
 - `cmd/nekodb-server` provides a daemon entry point with strict, size-limited
   principal-policy loading, absolute-path configuration, raw 32-byte key-file
   input, loopback binding by default, JSON structured logs, and bounded

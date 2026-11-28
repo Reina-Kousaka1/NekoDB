@@ -33,8 +33,10 @@ It is an early development protocol, not a stable compatibility promise.
 | `economy-transfer` | authorized application namespace, `guild_id`, `user_id`, `recipient_id`, positive `amount`, idempotency key | Atomically debits one wallet, credits another, and records transfer history and result. |
 
 The application namespace is checked against the principal policy; Discord
-guild and user identifiers are separate fields and remain strings. A repeated daily claim
-with the same idempotency key returns its original committed result; a
+guild and user identifiers are separate fields and remain strings. Economy
+records are isolated by both the authenticated application identity and the
+authorized namespace, as are ordinary key-value records. A repeated daily
+claim with the same idempotency key returns its original committed result; a
 different key during cooldown is rejected. The reward and cooldown are
 configured by `NEKODB_DAILY_REWARD` and `NEKODB_DAILY_COOLDOWN` (defaults: 100
 and 24 hours). Only application/admin principals explicitly granted these
@@ -49,6 +51,12 @@ applications granted the same namespace still have separate key spaces.
 Mutation retries with the same application, namespace, and idempotency key
 return the existing receipt only when the semantic request digest matches.
 Timeouts are never automatically retried by the Go client.
+
+The server detects the earlier unscoped economy key layout at startup and
+refuses service with `ErrLegacyEconomyRequiresMigration`. It does not guess
+which application or namespace owns those balances. A future migration must
+explicitly map each legacy economy dataset to its intended identity and
+namespace before this server version can open that store.
 
 ## Authorization
 

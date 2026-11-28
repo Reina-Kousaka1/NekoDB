@@ -271,3 +271,38 @@ func TestTransferOverflowLeavesBothWalletsUnchanged(t *testing.T) {
 		t.Fatalf("recipient balance=%d err=%v", balance, err)
 	}
 }
+
+func TestScopedEnginesIsolateGuildEconomyAndReceipts(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	store, _ := openTestEngine(t, filepath.Join(t.TempDir(), "nekodb.wal"), &now)
+	defer store.Close()
+	one, err := NewScoped(store, DailyConfig{Reward: 100, Cooldown: 24 * time.Hour}, "nekotori\x00primary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := NewScoped(store, DailyConfig{Reward: 100, Cooldown: 24 * time.Hour}, "nekotori\x00secondary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := one.ClaimDaily("guild", "user", "same-discord-request")
+	if err != nil || first.Balance != 100 || first.Duplicate {
+		t.Fatalf("first namespace claim=%+v err=%v", first, err)
+	}
+	second, err := two.ClaimDaily("guild", "user", "same-discord-request")
+	if err != nil || second.Balance != 100 || second.Duplicate {
+		t.Fatalf("second namespace claim=%+v err=%v", second, err)
+	}
+	if balance, err := one.Balance("guild", "user"); err != nil || balance != 100 {
+		t.Fatalf("first namespace balance=%d err=%v", balance, err)
+	}
+	if balance, err := two.Balance("guild", "user"); err != nil || balance != 100 {
+		t.Fatalf("second namespace balance=%d err=%v", balance, err)
+	}
+	transfer, err := one.Transfer("guild", "user", "recipient", 30, "transfer-request")
+	if err != nil || transfer.SenderBalance != 70 || transfer.RecipientBalance != 30 {
+		t.Fatalf("first namespace transfer=%+v err=%v", transfer, err)
+	}
+	if balance, err := two.Balance("guild", "user"); err != nil || balance != 100 {
+		t.Fatalf("second namespace changed after first namespace transfer: balance=%d err=%v", balance, err)
+	}
+}

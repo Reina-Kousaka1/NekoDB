@@ -76,13 +76,27 @@ type Engine struct {
 	store  *storage.Store
 	config DailyConfig
 	now    func() time.Time
+	scope  string
 }
 
 func New(store *storage.Store, config DailyConfig) (*Engine, error) {
+	return newEngine(store, config, "")
+}
+
+// NewScoped creates an economy engine isolated to one application namespace.
+// Existing callers of New retain the original unscoped storage-key layout.
+func NewScoped(store *storage.Store, config DailyConfig, scope string) (*Engine, error) {
+	if scope == "" || len(scope) > 256 {
+		return nil, ErrInvalidRequest
+	}
+	return newEngine(store, config, hashID(scope))
+}
+
+func newEngine(store *storage.Store, config DailyConfig, scope string) (*Engine, error) {
 	if store == nil || config.Reward <= 0 || config.Cooldown.Milliseconds() < 1 || config.Cooldown > maxCooldown {
 		return nil, ErrInvalidRequest
 	}
-	return &Engine{store: store, config: config, now: time.Now}, nil
+	return &Engine{store: store, config: config, now: time.Now, scope: scope}, nil
 }
 
 // ClaimDaily atomically credits a daily reward, updates the balance/streak,
@@ -93,19 +107,22 @@ func (e *Engine) ClaimDaily(guildID, userID, requestID string) (DailyResult, err
 		return DailyResult{}, ErrInvalidRequest
 	}
 	txID := "daily:" + guildID + ":" + userID + ":" + requestID
+	if e.scope != "" {
+		txID = "daily:" + hashID(e.scope+"\x00"+guildID+"\x00"+userID+"\x00"+requestID)
+	}
 	if len(txID) > 128 {
 		return DailyResult{}, ErrInvalidRequest
 	}
-	fingerprint := requestFingerprint(guildID, userID, "daily:v1")
-	resultKey := "economy:v1:receipt:" + hashID(txID)
-	accountKey := "economy:v1:account:" + guildID + ":" + userID
+	fingerprint := requestFingerprintScoped(e.scope, guildID, userID, "daily:v1")
+	resultKey := e.key("receipt:" + hashID(txID))
+	accountKey := e.key("account:" + guildID + ":" + userID)
 	now := e.now().UTC().Truncate(time.Millisecond)
 	if now.UnixMilli() <= 0 {
 		return DailyResult{}, ErrInvalidRequest
 	}
 	nowMS := now.UnixMilli()
 	cooldownMS := e.config.Cooldown.Milliseconds()
-	historyKey := "economy:v1:history:" + hashID(txID)
+	historyKey := e.key("history:" + hashID(txID))
 	var result DailyResult
 	receipt, err := e.store.Transact(txID, fingerprint, func(tx storage.ReadTx) ([]storage.Mutation, error) {
 		var current account
@@ -189,7 +206,7 @@ func (e *Engine) Balance(guildID, userID string) (int64, error) {
 	if e == nil || e.store == nil || !safeID.MatchString(guildID) || !safeID.MatchString(userID) {
 		return 0, ErrInvalidRequest
 	}
-	key := "economy:v1:account:" + guildID + ":" + userID
+	key := e.key("account:" + guildID + ":" + userID)
 	encoded, ok, err := e.store.Get(key)
 	if err != nil || !ok {
 		return 0, err
@@ -210,11 +227,14 @@ func (e *Engine) Transfer(guildID, senderID, recipientID string, amount int64, r
 		return TransferResult{}, ErrInvalidRequest
 	}
 	txID := "transfer:" + hashID(guildID+"\x00"+senderID+"\x00"+requestID)
-	fingerprint := transferFingerprint(guildID, senderID, recipientID, amount)
-	receiptKey := "economy:v1:transfer-receipt:" + hashID(txID)
-	historyKey := "economy:v1:transfer-history:" + hashID(txID)
-	senderKey := "economy:v1:account:" + guildID + ":" + senderID
-	recipientKey := "economy:v1:account:" + guildID + ":" + recipientID
+	if e.scope != "" {
+		txID = "transfer:" + hashID(e.scope+"\x00"+guildID+"\x00"+senderID+"\x00"+requestID)
+	}
+	fingerprint := transferFingerprintScoped(e.scope, guildID, senderID, recipientID, amount)
+	receiptKey := e.key("transfer-receipt:" + hashID(txID))
+	historyKey := e.key("transfer-history:" + hashID(txID))
+	senderKey := e.key("account:" + guildID + ":" + senderID)
+	recipientKey := e.key("account:" + guildID + ":" + recipientID)
 	now := e.now().UTC().Truncate(time.Millisecond)
 	if now.UnixMilli() <= 0 {
 		return TransferResult{}, ErrInvalidRequest
@@ -316,6 +336,37 @@ func transferFingerprint(guild, sender, recipient string, amount int64) string {
 func requestFingerprint(guild, user, operation string) string {
 	sum := sha256.Sum256([]byte(operation + "\x00" + guild + "\x00" + user))
 	return hex.EncodeToString(sum[:])
+}
+
+func requestFingerprintScoped(scope, guild, user, operation string) string {
+	if scope == "" {
+		return requestFingerprint(guild, user, operation)
+	}
+	sum := sha256.Sum256([]byte(operation + "\x00" + scope + "\x00" + guild + "\x00" + user))
+	return hex.EncodeToString(sum[:])
+}
+
+func transferFingerprintScoped(scope, guild, sender, recipient string, amount int64) string {
+	if scope == "" {
+		return transferFingerprint(guild, sender, recipient, amount)
+	}
+	encoded, _ := json.Marshal(struct {
+		Operation string `json:"operation"`
+		Scope     string `json:"scope"`
+		Guild     string `json:"guild"`
+		Sender    string `json:"sender"`
+		Recipient string `json:"recipient"`
+		Amount    int64  `json:"amount"`
+	}{"economy-transfer:v1", scope, guild, sender, recipient, amount})
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
+}
+
+func (e *Engine) key(suffix string) string {
+	if e.scope == "" {
+		return "economy:v1:" + suffix
+	}
+	return "economy:v1:scope:" + e.scope + ":" + suffix
 }
 
 func hashID(id string) string {

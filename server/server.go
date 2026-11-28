@@ -32,6 +32,8 @@ const (
 	RoleReadOnly    = "read-only"
 )
 
+var ErrLegacyEconomyRequiresMigration = errors.New("unscoped economy records require an explicit application-namespace migration")
+
 var appIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 var namespacePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 var keyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}$`)
@@ -67,7 +69,6 @@ func DefaultConfig() Config {
 
 type Server struct {
 	store      *storage.Store
-	economy    *economy.Engine
 	tlsConfig  *tls.Config
 	config     Config
 	principals map[string]Principal
@@ -95,8 +96,14 @@ func New(cfg Config, store *storage.Store) (*Server, error) {
 		cfg.WriteTimeout <= 0 || cfg.ReadTimeout > 2*time.Minute || cfg.WriteTimeout > 2*time.Minute {
 		return nil, errors.New("invalid NekoDB server configuration")
 	}
-	economyEngine, err := economy.New(store, economy.DailyConfig{Reward: cfg.DailyReward, Cooldown: cfg.DailyCooldown})
+	legacyEconomy, err := hasLegacyEconomyState(store)
 	if err != nil {
+		return nil, errors.New("unable to verify economy storage scope")
+	}
+	if legacyEconomy {
+		return nil, ErrLegacyEconomyRequiresMigration
+	}
+	if _, err := economy.New(store, economy.DailyConfig{Reward: cfg.DailyReward, Cooldown: cfg.DailyCooldown}); err != nil {
 		return nil, errors.New("invalid NekoDB economy configuration")
 	}
 	if err := validateAddress(cfg.Address, cfg.AllowNonLoopback); err != nil {
@@ -169,9 +176,25 @@ func New(cfg Config, store *storage.Store) (*Server, error) {
 			return nil
 		},
 	}
-	return &Server{store: store, economy: economyEngine, tlsConfig: tlsConfig, config: cfg, principals: principals,
+	return &Server{store: store, tlsConfig: tlsConfig, config: cfg, principals: principals,
 		semaphore: make(chan struct{}, cfg.MaxConnections), buckets: make(map[string]bucket),
 		active: make(map[net.Conn]struct{})}, nil
+}
+
+func hasLegacyEconomyState(store *storage.Store) (bool, error) {
+	for _, prefix := range []string{
+		"economy:v1:account:", "economy:v1:receipt:", "economy:v1:history:",
+		"economy:v1:transfer-receipt:", "economy:v1:transfer-history:",
+	} {
+		entries, _, _, err := store.Scan(prefix, "", 1)
+		if err != nil {
+			return false, err
+		}
+		if len(entries) != 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // Serve accepts a listener supplied by the caller and always wraps it in
@@ -349,7 +372,12 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 			return response
 		}
-		balance, err := s.economy.Balance(req.GuildID, req.UserID)
+		economyEngine, err := s.economyFor(appID, req.Namespace)
+		if err != nil {
+			response.Code, response.Message = "UNAVAILABLE", "economy balance is unavailable"
+			return response
+		}
+		balance, err := economyEngine.Balance(req.GuildID, req.UserID)
 		if err != nil {
 			response.Code, response.Message = "UNAVAILABLE", "economy balance is unavailable"
 			return response
@@ -361,7 +389,12 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 			return response
 		}
-		result, err := s.economy.ClaimDaily(req.GuildID, req.UserID, req.IdempotencyKey)
+		economyEngine, err := s.economyFor(appID, req.Namespace)
+		if err != nil {
+			response.Code, response.Message = "UNAVAILABLE", "economy operation is unavailable"
+			return response
+		}
+		result, err := economyEngine.ClaimDaily(req.GuildID, req.UserID, req.IdempotencyKey)
 		if err != nil {
 			switch {
 			case errors.Is(err, economy.ErrCooldown):
@@ -388,7 +421,12 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 			return response
 		}
-		result, err := s.economy.Transfer(req.GuildID, req.UserID, req.RecipientID, req.Amount, req.IdempotencyKey)
+		economyEngine, err := s.economyFor(appID, req.Namespace)
+		if err != nil {
+			response.Code, response.Message = "UNAVAILABLE", "economy transfer is unavailable"
+			return response
+		}
+		result, err := economyEngine.Transfer(req.GuildID, req.UserID, req.RecipientID, req.Amount, req.IdempotencyKey)
 		if err != nil {
 			switch {
 			case errors.Is(err, economy.ErrInsufficient):
@@ -422,6 +460,10 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		response.Code, response.Message = "UNSUPPORTED", "operation is not supported"
 		return response
 	}
+}
+
+func (s *Server) economyFor(appID, namespace string) (*economy.Engine, error) {
+	return economy.NewScoped(s.store, economy.DailyConfig{Reward: s.config.DailyReward, Cooldown: s.config.DailyCooldown}, appID+"\x00"+namespace)
 }
 
 func (s *Server) mutate(appID string, req v1.Request, response v1.Response) v1.Response {
