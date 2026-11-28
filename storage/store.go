@@ -112,6 +112,34 @@ func (tx ReadTx) Get(key string) ([]byte, bool) {
 	return append([]byte(nil), value...), ok
 }
 
+// Scan returns a sorted, bounded page from a transaction's immutable view.
+// Pass the last returned key as after to continue through the same view.
+func (tx ReadTx) Scan(prefix, after string, limit int) ([]Entry, string, bool, error) {
+	if limit < 1 || limit > maxScanPage || len(prefix) > maxKeyBytes || len(after) > maxKeyBytes {
+		return nil, "", false, ErrLimit
+	}
+	keys := make([]string, 0)
+	for key := range tx.values {
+		if strings.HasPrefix(key, prefix) && key > after {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	more := len(keys) > limit
+	if more {
+		keys = keys[:limit]
+	}
+	entries := make([]Entry, len(keys))
+	for i, key := range keys {
+		entries[i] = Entry{Key: key, Value: append([]byte(nil), tx.values[key]...)}
+	}
+	next := ""
+	if len(entries) != 0 {
+		next = entries[len(entries)-1].Key
+	}
+	return entries, next, more, nil
+}
+
 // Store serializes local transactions with a mutex. Until cross-process file
 // locking is implemented, callers must ensure only one process opens a path.
 type Store struct {
@@ -392,6 +420,20 @@ func (s *Store) Transact(id, requestDigest string, build func(ReadTx) ([]Mutatio
 		return Receipt{}, ErrInvalidMutation
 	}
 	return s.commitLocked(id, owned, digest, requestDigest)
+}
+
+// View runs read-only work against one consistent in-memory store version.
+// The callback must not block on external work or call back into Store.
+func (s *Store) View(read func(ReadTx) error) error {
+	if s == nil || read == nil {
+		return ErrClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return ErrClosed
+	}
+	return read(ReadTx{values: s.values})
 }
 
 func (s *Store) commitLocked(id string, owned []Mutation, digest, requestDigest string) (Receipt, error) {

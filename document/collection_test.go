@@ -1,0 +1,151 @@
+package document
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sync"
+	"testing"
+
+	"github.com/Reina-Kousaka1/NekoDB/storage"
+)
+
+func openTestStore(t *testing.T) (*storage.Store, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "documents.wal")
+	store, err := storage.Open(path, testDocumentKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	return store, path
+}
+
+func testDocumentKey() []byte { return []byte("0123456789abcdef0123456789abcdef") }
+
+func TestCollectionPersistsDocumentsAndAtomicIndexes(t *testing.T) {
+	store, path := openTestStore(t)
+	indexes := []Index{{Field: "username", Unique: true}, {Field: "color"}}
+	users, err := Open(store, "users", indexes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []struct{ id, json string }{
+		{"u1", `{"username":"alice","color":"purple","score":7}`},
+		{"u2", `{"username":"bob","color":"purple","score":9}`},
+	} {
+		if _, err := users.Put("put-"+item.id, item.id, json.RawMessage(item.json)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := users.Put("put-duplicate", "u3", json.RawMessage(`{"username":"alice","color":"gold"}`)); !errors.Is(err, ErrDuplicateValue) {
+		t.Fatalf("duplicate unique value error=%v", err)
+	}
+	found, err := users.Find("color", "purple")
+	if err != nil || len(found) != 2 || found[0].ID != "u1" || found[1].ID != "u2" {
+		t.Fatalf("color query=%+v err=%v", found, err)
+	}
+	if _, err := users.Put("update-u1", "u1", json.RawMessage(`{"username":"alice","color":"rose"}`)); err != nil {
+		t.Fatal(err)
+	}
+	found, err = users.Find("color", "purple")
+	if err != nil || len(found) != 1 || found[0].ID != "u2" {
+		t.Fatalf("updated old index query=%+v err=%v", found, err)
+	}
+	found, err = users.Find("color", "rose")
+	if err != nil || len(found) != 1 || found[0].ID != "u1" {
+		t.Fatalf("updated new index query=%+v err=%v", found, err)
+	}
+	if _, err := Open(store, "users", []Index{{Field: "username"}}); !errors.Is(err, ErrSchemaMismatch) {
+		t.Fatalf("schema mismatch error=%v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := storage.Open(path, testDocumentKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	users, err = Open(reopened, "users", indexes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err = users.Find("username", "alice")
+	if err != nil || len(found) != 1 || found[0].ID != "u1" || string(found[0].Data) != `{"color":"rose","username":"alice"}` {
+		t.Fatalf("reopened query=%+v err=%v", found, err)
+	}
+}
+
+func TestConcurrentUniqueIndexClaimsHaveOneWinner(t *testing.T) {
+	store, _ := openTestStore(t)
+	users, err := Open(store, "users", []Index{{Field: "username", Unique: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const workers = 16
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	winners := 0
+	var unexpected []error
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, err := users.Put(fmt.Sprintf("claim-%d", i), fmt.Sprintf("u%d", i), json.RawMessage(`{"username":"same"}`))
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil:
+				winners++
+			case errors.Is(err, ErrDuplicateValue):
+			default:
+				unexpected = append(unexpected, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if winners != 1 || len(unexpected) != 0 {
+		t.Fatalf("winners=%d unexpected=%v", winners, unexpected)
+	}
+}
+
+func TestDeleteRemovesDocumentAndIndexes(t *testing.T) {
+	store, _ := openTestStore(t)
+	items, err := Open(store, "items", []Index{{Field: "code", Unique: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := items.Put("create", "item-1", json.RawMessage(`{"code":"tea"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := items.Delete("delete", "item-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := items.Get("item-1"); err != nil || ok {
+		t.Fatalf("deleted document ok=%v err=%v", ok, err)
+	}
+	if _, err := items.Put("reuse", "item-2", json.RawMessage(`{"code":"tea"}`)); err != nil {
+		t.Fatalf("unique value was not released by delete: %v", err)
+	}
+	if _, err := items.Delete("delete-missing", "item-1"); !errors.Is(err, ErrDocumentNotFound) {
+		t.Fatalf("missing delete error=%v", err)
+	}
+}
+
+func TestRejectsInvalidDocumentsAndIndexValues(t *testing.T) {
+	store, _ := openTestStore(t)
+	items, err := Open(store, "items", []Index{{Field: "name", Unique: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{`[]`, `null`, `{"name":{}}`, `{"name":"too-long"} trailing`, `{"name":"first","name":"second"}`, `{"name":"ok","nested":{"x":1,"x":2}}`} {
+		if _, err := items.Put("bad-"+fmt.Sprint(len(raw)), "item", json.RawMessage(raw)); err == nil {
+			t.Fatalf("accepted invalid document %s", raw)
+		}
+	}
+	if _, err := items.Find("not-indexed", "x"); !errors.Is(err, ErrInvalidCollection) {
+		t.Fatalf("unknown index error=%v", err)
+	}
+}
