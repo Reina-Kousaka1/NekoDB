@@ -210,6 +210,82 @@ func TestTransferIsAtomicGuildScopedAndIdempotent(t *testing.T) {
 	}
 }
 
+func TestCooldownRewardsAreScopedAtomicAndIdempotentAcrossRestart(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "rewards.wal")
+	store, engine := openTestEngine(t, path, &now)
+	weeklyConfig := RewardConfig{Amount: 500, Cooldown: 7 * 24 * time.Hour, DefinitionVersion: 3}
+	weekly, err := engine.ClaimReward("weekly", "guild-1", "user-1", "weekly-1", weeklyConfig)
+	if err != nil || weekly.Balance != 500 || weekly.Amount != 500 || weekly.Duplicate || weekly.DefinitionVersion != 3 {
+		t.Fatalf("weekly reward=%+v err=%v", weekly, err)
+	}
+	if _, err := engine.ClaimReward("weekly", "guild-1", "user-1", "weekly-2", weeklyConfig); !errors.Is(err, ErrCooldown) {
+		t.Fatalf("weekly cooldown error=%v", err)
+	}
+	work, err := engine.ClaimReward("work", "guild-1", "user-1", "work-1", RewardConfig{Amount: 25, Cooldown: time.Hour, DefinitionVersion: 1})
+	if err != nil || work.Balance != 525 || work.Duplicate {
+		t.Fatalf("independent work reward=%+v err=%v", work, err)
+	}
+	otherGuild, err := engine.ClaimReward("weekly", "guild-2", "user-1", "weekly-1", weeklyConfig)
+	if err != nil || otherGuild.Balance != 500 {
+		t.Fatalf("guild-isolated weekly reward=%+v err=%v", otherGuild, err)
+	}
+	changedConfig := weeklyConfig
+	changedConfig.Amount, changedConfig.DefinitionVersion = 900, 4
+	replay, err := engine.ClaimReward("weekly", "guild-1", "user-1", "weekly-1", changedConfig)
+	if err != nil || !replay.Duplicate || replay.Amount != 500 || replay.Balance != 500 || replay.DefinitionVersion != 3 {
+		t.Fatalf("weekly replay changed committed result=%+v err=%v", replay, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, engine = openTestEngine(t, path, &now)
+	defer store.Close()
+	replay, err = engine.ClaimReward("weekly", "guild-1", "user-1", "weekly-1", changedConfig)
+	if err != nil || !replay.Duplicate || replay.Amount != 500 || replay.DefinitionVersion != 3 {
+		t.Fatalf("post-restart weekly replay=%+v err=%v", replay, err)
+	}
+	if balance, err := engine.Balance("guild-1", "user-1"); err != nil || balance != 525 {
+		t.Fatalf("post-restart balance=%d err=%v", balance, err)
+	}
+}
+
+func TestCooldownRewardConcurrentClaimsCreditOnce(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "parallel-rewards.wal"), &now)
+	defer store.Close()
+	const workers = 24
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	successes, cooldowns := 0, 0
+	var unexpected []error
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, err := engine.ClaimReward("work", "guild", "user", fmt.Sprintf("work-%d", i),
+				RewardConfig{Amount: 25, Cooldown: time.Hour})
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil:
+				successes++
+			case errors.Is(err, ErrCooldown):
+				cooldowns++
+			default:
+				unexpected = append(unexpected, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if successes != 1 || cooldowns != workers-1 || len(unexpected) != 0 {
+		t.Fatalf("successes=%d cooldowns=%d unexpected=%v", successes, cooldowns, unexpected)
+	}
+	if balance, err := engine.Balance("guild", "user"); err != nil || balance != 25 {
+		t.Fatalf("concurrent reward balance=%d err=%v", balance, err)
+	}
+}
+
 func TestConcurrentTransfersCannotOverdrawWallet(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "nekodb.wal"), &now)

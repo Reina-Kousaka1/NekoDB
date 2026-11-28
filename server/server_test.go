@@ -183,11 +183,20 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	}
 	balanceDefinition := v1.CommandDefinition{Name: "balance", Version: 1, Kind: "economy.balance.v1", Enabled: true}
 	transferDefinition := v1.CommandDefinition{Name: "pay", Version: 1, Kind: "economy.transfer.v1", Enabled: true}
+	weeklyDefinition := v1.CommandDefinition{Name: "weekly", Version: 1, Kind: "economy.weekly.v1", Enabled: true,
+		RewardAmount: 500, CooldownMS: int64(7 * 24 * time.Hour / time.Millisecond)}
+	workDefinition := v1.CommandDefinition{Name: "work", Version: 1, Kind: "economy.work.v1", Enabled: true,
+		RewardAmount: 25, CooldownMS: int64(time.Hour / time.Millisecond)}
 	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", balanceDefinition); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", transferDefinition); err != nil {
 		t.Fatal(err)
+	}
+	for _, definition := range []v1.CommandDefinition{weeklyDefinition, workDefinition} {
+		if _, err := admin.RegisterCommand(ctx, "nekotori", "test", definition); err != nil {
+			t.Fatalf("register %s: %v", definition.Name, err)
+		}
 	}
 	commandDaily, err := db.ExecuteCommand(ctx, "test", "daily", "guild-command", "user-command", "", 0,
 		"command-daily-1", "command-daily-1")
@@ -226,6 +235,20 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		"command-balance-1", "")
 	if err != nil || commandBalance.Balance == nil || *commandBalance.Balance != 40 {
 		t.Fatalf("command balance=%+v err=%v", commandBalance, err)
+	}
+	weekly, err := db.ExecuteCommand(ctx, "test", "weekly", "guild-command", "weekly-user", "", 0,
+		"weekly-command-1", "weekly-command-1")
+	if err != nil || weekly.Reward == nil || weekly.Reward.Amount != 500 || weekly.Reward.Balance != 500 || weekly.DefinitionVersion != 1 {
+		t.Fatalf("weekly command=%+v err=%v", weekly, err)
+	}
+	work, err := db.ExecuteCommand(ctx, "test", "work", "guild-command", "weekly-user", "", 0,
+		"work-command-1", "work-command-1")
+	if err != nil || work.Reward == nil || work.Reward.Amount != 25 || work.Reward.Balance != 525 {
+		t.Fatalf("independent work command=%+v err=%v", work, err)
+	}
+	if _, err := db.ExecuteCommand(ctx, "test", "weekly", "guild-command", "weekly-user", "", 0,
+		"weekly-command-2", "weekly-command-2"); err == nil || !strings.Contains(err.Error(), "COOLDOWN") {
+		t.Fatalf("second weekly claim ignored cooldown: %v", err)
 	}
 	health, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "r1", Operation: "health"})
 	if err != nil || !health.OK {

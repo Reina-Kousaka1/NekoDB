@@ -407,7 +407,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		}
 		duplicate, err := s.commands.PutDefinition(req.TargetApplicationID, req.Namespace, command.Definition{
 			Name: definition.Name, Version: definition.Version, Kind: definition.Kind, Enabled: definition.Enabled,
-			DailyReward: definition.DailyReward, CooldownMS: definition.CooldownMS,
+			DailyReward: definition.DailyReward, RewardAmount: definition.RewardAmount, CooldownMS: definition.CooldownMS,
 		})
 		if err != nil {
 			switch {
@@ -437,7 +437,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			case errors.Is(err, command.ErrDisabled):
 				response.Code, response.Message = "DISABLED", "command is disabled"
 			case errors.Is(err, economy.ErrCooldown):
-				response.Code, response.Message = "COOLDOWN", "daily reward is on cooldown"
+				response.Code, response.Message = "COOLDOWN", "economy reward is on cooldown"
 			case errors.Is(err, economy.ErrInsufficient):
 				response.Code, response.Message = "INSUFFICIENT_FUNDS", "sender balance is insufficient"
 			case errors.Is(err, economy.ErrOverflow), errors.Is(err, storage.ErrLimit):
@@ -466,6 +466,11 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 				SenderID: result.Transfer.SenderID, RecipientID: result.Transfer.RecipientID, Amount: result.Transfer.Amount,
 				SenderBalance: result.Transfer.SenderBalance, RecipientBalance: result.Transfer.RecipientBalance,
 				TransferredAt: result.Transfer.TransferredAt, DefinitionVersion: result.Transfer.DefinitionVersion}
+		}
+		if result.Reward != nil {
+			response.CommandResult.Reward = &v1.RewardResult{Kind: result.Reward.Kind, GuildID: result.Reward.GuildID,
+				UserID: result.Reward.UserID, Amount: result.Reward.Amount, Balance: result.Reward.Balance,
+				ClaimedAt: result.Reward.ClaimedAt, DefinitionVersion: result.Reward.DefinitionVersion}
 		}
 		return response
 	case "economy-balance":
@@ -499,7 +504,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		if err != nil {
 			switch {
 			case errors.Is(err, economy.ErrCooldown):
-				response.Code, response.Message = "COOLDOWN", "daily reward is on cooldown"
+				response.Code, response.Message = "COOLDOWN", "economy reward is on cooldown"
 			case errors.Is(err, economy.ErrOverflow):
 				response.Code, response.Message = "LIMIT_REACHED", "economy balance limit reached"
 			case errors.Is(err, economy.ErrIdempotency), errors.Is(err, storage.ErrIdempotencyConflict):

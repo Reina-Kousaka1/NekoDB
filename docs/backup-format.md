@@ -19,13 +19,22 @@ process must be stopped; a running process causes registration to fail with
 the same lock protection used by other opens. Repeating the same application,
 namespace, command name, version, and content is idempotent. A content change
 requires a higher version. Only the compiled `economy.daily.v1`,
-`economy.balance.v1`, and `economy.transfer.v1` kinds are accepted. For example:
+`economy.weekly.v1`, `economy.work.v1`, `economy.balance.v1`, and
+`economy.transfer.v1` kinds are accepted. For example:
 
 ```sh
 nekodb-admin command --store ./data/nekodb.wal --application nekotori-local \
   --namespace nekotori --name daily --version 1 --kind economy.daily.v1 \
   --daily-reward 100 --cooldown-ms 86400000
+
+nekodb-admin command --store ./data/nekodb.wal --application nekotori-local \
+  --namespace nekotori --name weekly --version 1 --kind economy.weekly.v1 \
+  --reward-amount 500 --cooldown-ms 604800000
 ```
+
+Weekly and work are fixed-amount rewards with independently configured rolling
+cooldowns. The example values above are operator choices; neither reward kind
+has an implicit amount or calendar-based reset.
 
 Run this from a trusted maintenance environment with the appropriate
 `NEKODB_MASTER_KEY_FILE`. The offline utility uses the storage key as local

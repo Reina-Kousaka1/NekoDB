@@ -23,6 +23,8 @@ func openCommandStore(t *testing.T, path string) *storage.Store {
 func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 	valid := []Definition{
 		{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 100, CooldownMS: int64(24 * time.Hour / time.Millisecond)},
+		{Name: "weekly", Version: 1, Kind: KindWeekly, Enabled: true, RewardAmount: 500, CooldownMS: int64(7 * 24 * time.Hour / time.Millisecond)},
+		{Name: "work", Version: 1, Kind: KindWork, Enabled: true, RewardAmount: 25, CooldownMS: int64(time.Hour / time.Millisecond)},
 		{Name: "balance", Version: 1, Kind: KindBalance, Enabled: true},
 		{Name: "pay", Version: 1, Kind: KindTransfer, Enabled: true},
 	}
@@ -38,6 +40,7 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 0, CooldownMS: 1},
 		{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 1, CooldownMS: 0},
 		{Name: "balance", Version: 1, Kind: KindBalance, Enabled: true, DailyReward: 1},
+		{Name: "weekly", Version: 1, Kind: KindWeekly, Enabled: true, RewardAmount: 0, CooldownMS: 1000},
 	}
 	for _, definition := range invalid {
 		if err := ValidateDefinition(definition); !errors.Is(err, ErrInvalid) {
@@ -208,5 +211,47 @@ func TestConcurrentCommandTransferWithOneIdempotencyKeyCreditsOnce(t *testing.T)
 		if balance, err := balanceEngine.Balance("guild", user); err != nil || balance != expected {
 			t.Fatalf("balance for %s=%d expected=%d err=%v", user, balance, expected, err)
 		}
+	}
+}
+
+func TestVersionedWeeklyAndWorkCommandsKeepSeparateCooldowns(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "reward-commands.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definitions := []Definition{
+		{Name: "weekly", Version: 1, Kind: KindWeekly, Enabled: true, RewardAmount: 500, CooldownMS: int64(7 * 24 * time.Hour / time.Millisecond)},
+		{Name: "work", Version: 1, Kind: KindWork, Enabled: true, RewardAmount: 25, CooldownMS: int64(time.Hour / time.Millisecond)},
+	}
+	for _, definition := range definitions {
+		if _, err := engine.PutDefinition("nekotori", "economy", definition); err != nil {
+			t.Fatal(err)
+		}
+	}
+	weekly, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "weekly",
+		GuildID: "guild", UserID: "member", IdempotencyKey: "weekly-claim-1"})
+	if err != nil || weekly.Reward == nil || weekly.Reward.Amount != 500 || weekly.Reward.Balance != 500 || weekly.DefinitionVersion != 1 {
+		t.Fatalf("weekly result=%+v err=%v", weekly, err)
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "weekly",
+		GuildID: "guild", UserID: "member", IdempotencyKey: "weekly-claim-2"}); !errors.Is(err, economy.ErrCooldown) {
+		t.Fatalf("weekly cooldown error=%v", err)
+	}
+	work, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "work",
+		GuildID: "guild", UserID: "member", IdempotencyKey: "work-claim-1"})
+	if err != nil || work.Reward == nil || work.Reward.Amount != 25 || work.Reward.Balance != 525 {
+		t.Fatalf("independent work result=%+v err=%v", work, err)
+	}
+	updated := definitions[0]
+	updated.Version, updated.RewardAmount = 2, 700
+	if _, err := engine.PutDefinition("nekotori", "economy", updated); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "weekly",
+		GuildID: "guild", UserID: "member", IdempotencyKey: "weekly-claim-1"})
+	if err != nil || !replay.Duplicate || replay.Reward == nil || replay.Reward.Amount != 500 || replay.DefinitionVersion != 1 {
+		t.Fatalf("weekly replay after update=%+v err=%v", replay, err)
 	}
 }

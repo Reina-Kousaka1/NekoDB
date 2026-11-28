@@ -58,12 +58,13 @@ type Response struct {
 // CommandDefinition is the bounded, data-only command schema accepted by the
 // native command engine. Its Kind must match a compiled operation.
 type CommandDefinition struct {
-	Name        string `json:"name"`
-	Version     uint64 `json:"version"`
-	Kind        string `json:"kind"`
-	Enabled     bool   `json:"enabled"`
-	DailyReward int64  `json:"daily_reward,omitempty"`
-	CooldownMS  int64  `json:"cooldown_ms,omitempty"`
+	Name         string `json:"name"`
+	Version      uint64 `json:"version"`
+	Kind         string `json:"kind"`
+	Enabled      bool   `json:"enabled"`
+	DailyReward  int64  `json:"daily_reward,omitempty"`
+	RewardAmount int64  `json:"reward_amount,omitempty"`
+	CooldownMS   int64  `json:"cooldown_ms,omitempty"`
 }
 
 // CommandResult is the typed result of executing one stored command definition.
@@ -75,6 +76,18 @@ type CommandResult struct {
 	Daily             *DailyResult    `json:"daily,omitempty"`
 	Balance           *int64          `json:"balance,omitempty"`
 	Transfer          *TransferResult `json:"transfer,omitempty"`
+	Reward            *RewardResult   `json:"reward,omitempty"`
+}
+
+// RewardResult is a committed non-daily reward claim returned by the command engine.
+type RewardResult struct {
+	Kind              string    `json:"kind"`
+	GuildID           string    `json:"guild_id"`
+	UserID            string    `json:"user_id"`
+	Amount            int64     `json:"amount"`
+	Balance           int64     `json:"balance"`
+	ClaimedAt         time.Time `json:"claimed_at"`
+	DefinitionVersion uint64    `json:"definition_version,omitempty"`
 }
 
 // DailyResult is the committed response to an economy daily-claim request.

@@ -16,7 +16,7 @@ import (
 
 var (
 	ErrInvalidRequest = errors.New("invalid economy request")
-	ErrCooldown       = errors.New("daily reward is on cooldown")
+	ErrCooldown       = errors.New("economy reward is on cooldown")
 	ErrIdempotency    = errors.New("idempotency key was reused for another request")
 	ErrOverflow       = errors.New("economy balance limit exceeded")
 	ErrInsufficient   = errors.New("economy balance is insufficient")
@@ -25,6 +25,7 @@ var (
 const maxCooldown = 365 * 24 * time.Hour
 
 var safeID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
+var rewardKindPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
 type DailyConfig struct {
 	Reward            int64
@@ -38,6 +39,25 @@ type DailyResult struct {
 	Reward            int64     `json:"reward"`
 	Balance           int64     `json:"balance"`
 	Streak            uint64    `json:"streak"`
+	ClaimedAt         time.Time `json:"claimed_at"`
+	DefinitionVersion uint64    `json:"definition_version,omitempty"`
+	Duplicate         bool      `json:"-"`
+}
+
+// RewardConfig defines a fixed-amount reward with a rolling cooldown.
+type RewardConfig struct {
+	Amount            int64
+	Cooldown          time.Duration
+	DefinitionVersion uint64
+}
+
+// RewardResult records one committed reward claim other than a daily claim.
+type RewardResult struct {
+	Kind              string    `json:"kind"`
+	GuildID           string    `json:"guild_id"`
+	UserID            string    `json:"user_id"`
+	Amount            int64     `json:"amount"`
+	Balance           int64     `json:"balance"`
 	ClaimedAt         time.Time `json:"claimed_at"`
 	DefinitionVersion uint64    `json:"definition_version,omitempty"`
 	Duplicate         bool      `json:"-"`
@@ -70,6 +90,11 @@ type persistedResult struct {
 type persistedTransfer struct {
 	Fingerprint string         `json:"fingerprint"`
 	Result      TransferResult `json:"result"`
+}
+
+type persistedReward struct {
+	Fingerprint string       `json:"fingerprint"`
+	Result      RewardResult `json:"result"`
 }
 
 // Engine serializes economy operations within this process. NekoDB itself
@@ -203,6 +228,100 @@ func (e *Engine) loadDuplicate(resultKey, fingerprint string) (DailyResult, erro
 	}
 	prior.Result.Duplicate = true
 	return prior.Result, nil
+}
+
+// ClaimReward atomically credits a fixed reward with a separate rolling
+// cooldown for each kind, guild, and user. The account, cooldown, history, and
+// idempotency receipt are committed together.
+func (e *Engine) ClaimReward(kind, guildID, userID, requestID string, config RewardConfig) (RewardResult, error) {
+	if e == nil || e.store == nil || !rewardKindPattern.MatchString(kind) || !safeID.MatchString(guildID) ||
+		!safeID.MatchString(userID) || !safeID.MatchString(requestID) || config.Amount <= 0 ||
+		config.Cooldown.Milliseconds() < 1 || config.Cooldown > maxCooldown {
+		return RewardResult{}, ErrInvalidRequest
+	}
+	txID := "reward:" + hashID(e.scope+"\x00"+kind+"\x00"+guildID+"\x00"+userID+"\x00"+requestID)
+	fingerprint := requestFingerprintScoped(e.scope, guildID, userID, "reward:v1:"+kind)
+	receiptKey := e.key("reward-receipt:" + hashID(txID))
+	historyKey := e.key("reward-history:" + hashID(txID))
+	accountKey := e.key("account:" + guildID + ":" + userID)
+	cooldownKey := e.key("reward-cooldown:" + kind + ":" + guildID + ":" + userID)
+	now := e.now().UTC().Truncate(time.Millisecond)
+	if now.UnixMilli() <= 0 {
+		return RewardResult{}, ErrInvalidRequest
+	}
+	nowMS := now.UnixMilli()
+	var result RewardResult
+	receipt, err := e.store.Transact(txID, fingerprint, func(tx storage.ReadTx) ([]storage.Mutation, error) {
+		var current account
+		if encoded, ok := tx.Get(accountKey); ok && json.Unmarshal(encoded, &current) != nil {
+			return nil, storage.ErrCorrupt
+		}
+		if invalidAccount(current) {
+			return nil, storage.ErrCorrupt
+		}
+		var cooldown struct {
+			LastClaimMS int64 `json:"last_claim_ms"`
+		}
+		if encoded, ok := tx.Get(cooldownKey); ok {
+			if json.Unmarshal(encoded, &cooldown) != nil || cooldown.LastClaimMS <= 0 {
+				return nil, storage.ErrCorrupt
+			}
+			if nowMS-cooldown.LastClaimMS < config.Cooldown.Milliseconds() {
+				return nil, ErrCooldown
+			}
+		}
+		if current.Balance > math.MaxInt64-config.Amount {
+			return nil, ErrOverflow
+		}
+		current.Balance += config.Amount
+		cooldown.LastClaimMS = nowMS
+		result = RewardResult{Kind: kind, GuildID: guildID, UserID: userID, Amount: config.Amount,
+			Balance: current.Balance, ClaimedAt: now, DefinitionVersion: config.DefinitionVersion}
+		accountBytes, err := json.Marshal(current)
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		cooldownBytes, err := json.Marshal(cooldown)
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		receiptBytes, err := json.Marshal(persistedReward{Fingerprint: fingerprint, Result: result})
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		historyBytes, err := json.Marshal(result)
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		return []storage.Mutation{
+			{Key: accountKey, Value: accountBytes},
+			{Key: cooldownKey, Value: cooldownBytes},
+			{Key: receiptKey, Value: receiptBytes},
+			{Key: historyKey, Value: historyBytes},
+		}, nil
+	})
+	if errors.Is(err, storage.ErrIdempotencyConflict) {
+		return RewardResult{}, ErrIdempotency
+	}
+	if err != nil {
+		return RewardResult{}, err
+	}
+	if receipt.Duplicate {
+		encoded, ok, err := e.store.Get(receiptKey)
+		if err != nil {
+			return RewardResult{}, err
+		}
+		if !ok {
+			return RewardResult{}, storage.ErrCorrupt
+		}
+		var prior persistedReward
+		if json.Unmarshal(encoded, &prior) != nil || prior.Fingerprint != fingerprint {
+			return RewardResult{}, storage.ErrCorrupt
+		}
+		prior.Result.Duplicate = true
+		return prior.Result, nil
+	}
+	return result, nil
 }
 
 // Balance returns the guild-scoped current balance.

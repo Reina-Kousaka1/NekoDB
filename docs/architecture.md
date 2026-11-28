@@ -30,9 +30,10 @@ and compatibility references only.
 - `cmd/nekodb-admin` exposes offline backup, full restore-based verification,
   and restore to a new path; it reads the 32-byte key only from a file.
 - The initial economy slice provides guild/user-scoped daily rewards,
-  cooldowns, streaks, transaction history, and idempotency results in one
-  storage transaction. Streaks reset after more than two configured cooldown
-  periods without a claim.
+  fixed-amount rolling-cooldown rewards, transaction history, and idempotency
+  results in one storage transaction. Daily streaks reset after more than two
+  configured cooldown periods without a claim. Weekly and work rewards use
+  separate explicitly configured cooldowns; no calendar reset is implied.
 - Guild-scoped wallet transfers atomically debit and credit both accounts and
   persist a transfer-history record and idempotency receipt. Concurrent sends
   serialize through the storage transaction boundary and cannot overdraw a
@@ -57,8 +58,8 @@ and compatibility references only.
   earlier unscoped economy key layout; an explicit data-mapping migration is
   required before serving such a store.
 - The native command engine stores versioned, application-and-namespace-scoped
-  data-only definitions. Its initial compiled allowlist contains daily reward,
-  balance, and wallet transfer rules; arbitrary scripts and expression
+  data-only definitions. Its initial compiled allowlist contains daily,
+  weekly, and work rewards, balance reads, and wallet transfers; arbitrary scripts and expression
   evaluation are not supported. A separately authorized admin principal can
   register definitions only for explicitly allowlisted application IDs.
   Executions return the definition version used, and economy idempotency
@@ -99,7 +100,7 @@ CI image build, but no published package or local Docker runtime verification.
 There is no certificate provisioning or live rotation, MVCC, range indexes, cross-collection transactions, compact
 snapshots/checkpoints, backup generations or retention, compaction, a general
 purpose command registry, or complete economy. Command definitions currently
-support only the three built-in economy kinds; moderation and arbitrary
+  support only the five built-in economy kinds; moderation and arbitrary
 user-defined logic are not implemented. Backup v1 copies the full WAL up to the
 256 MiB store cap. The server/client packages have local synthetic-certificate
 integration coverage only. No production-readiness or performance claim is

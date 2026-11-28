@@ -20,6 +20,10 @@ import (
 const (
 	// KindDaily identifies the compiled daily-reward operation.
 	KindDaily = "economy.daily.v1"
+	// KindWeekly identifies the compiled weekly-reward operation.
+	KindWeekly = "economy.weekly.v1"
+	// KindWork identifies the compiled work-reward operation.
+	KindWork = "economy.work.v1"
 	// KindBalance identifies the compiled balance-read operation.
 	KindBalance = "economy.balance.v1"
 	// KindTransfer identifies the compiled wallet-transfer operation.
@@ -45,12 +49,13 @@ var commandName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 // Definition describes a supported business operation without executable code.
 // Version must increase whenever a stored definition changes.
 type Definition struct {
-	Name        string `json:"name"`
-	Version     uint64 `json:"version"`
-	Kind        string `json:"kind"`
-	Enabled     bool   `json:"enabled"`
-	DailyReward int64  `json:"daily_reward,omitempty"`
-	CooldownMS  int64  `json:"cooldown_ms,omitempty"`
+	Name         string `json:"name"`
+	Version      uint64 `json:"version"`
+	Kind         string `json:"kind"`
+	Enabled      bool   `json:"enabled"`
+	DailyReward  int64  `json:"daily_reward,omitempty"`
+	RewardAmount int64  `json:"reward_amount,omitempty"`
+	CooldownMS   int64  `json:"cooldown_ms,omitempty"`
 }
 
 // Invocation contains identifiers already authenticated and authorized by the
@@ -75,6 +80,7 @@ type Result struct {
 	Daily             *economy.DailyResult    `json:"daily,omitempty"`
 	Balance           *int64                  `json:"balance,omitempty"`
 	Transfer          *economy.TransferResult `json:"transfer,omitempty"`
+	Reward            *economy.RewardResult   `json:"reward,omitempty"`
 }
 
 // Engine stores command definitions and delegates execution only to its
@@ -98,12 +104,17 @@ func ValidateDefinition(definition Definition) error {
 	}
 	switch definition.Kind {
 	case KindDaily:
-		if definition.DailyReward <= 0 || definition.CooldownMS < 1 ||
+		if definition.DailyReward <= 0 || definition.RewardAmount != 0 || definition.CooldownMS < 1 ||
+			definition.CooldownMS > int64((365*24*time.Hour)/time.Millisecond) {
+			return ErrInvalid
+		}
+	case KindWeekly, KindWork:
+		if definition.DailyReward != 0 || definition.RewardAmount <= 0 || definition.CooldownMS < 1 ||
 			definition.CooldownMS > int64((365*24*time.Hour)/time.Millisecond) {
 			return ErrInvalid
 		}
 	case KindBalance, KindTransfer:
-		if definition.DailyReward != 0 || definition.CooldownMS != 0 {
+		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 {
 			return ErrInvalid
 		}
 	default:
@@ -237,6 +248,22 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		result.DefinitionVersion = transfer.DefinitionVersion
 		result.Duplicate, result.Transfer = transfer.Duplicate, &transfer
+	case KindWeekly, KindWork:
+		if invocation.RecipientID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
+			return Result{}, ErrInvalid
+		}
+		rewardKind := "weekly"
+		if definition.Kind == KindWork {
+			rewardKind = "work"
+		}
+		reward, err := economyEngine.ClaimReward(rewardKind, invocation.GuildID, invocation.UserID, invocation.IdempotencyKey,
+			economy.RewardConfig{Amount: definition.RewardAmount, Cooldown: time.Duration(definition.CooldownMS) * time.Millisecond,
+				DefinitionVersion: definition.Version})
+		if err != nil {
+			return Result{}, err
+		}
+		result.DefinitionVersion = reward.DefinitionVersion
+		result.Duplicate, result.Reward = reward.Duplicate, &reward
 	default:
 		return Result{}, storage.ErrCorrupt
 	}

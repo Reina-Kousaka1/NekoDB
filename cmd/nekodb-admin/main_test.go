@@ -150,6 +150,9 @@ func TestOfflineCommandDefinitionRegistrationIsVersionedAndDurable(t *testing.T)
 	if err != nil || !found || definition.Version != 1 || definition.DailyReward != 100 || definition.CooldownMS != 86400000 {
 		t.Fatalf("persisted definition=%+v found=%v err=%v", definition, found, err)
 	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
 	changed := append([]string(nil), args...)
 	for i := range changed {
 		if changed[i] == "100" {
@@ -159,5 +162,25 @@ func TestOfflineCommandDefinitionRegistrationIsVersionedAndDurable(t *testing.T)
 	}
 	if err := run(changed, &bytes.Buffer{}); err == nil {
 		t.Fatal("changed content reused a committed definition version")
+	}
+
+	weeklyArgs := []string{"command", "--store", storePath, "--application", "nekotori-local", "--namespace", "nekotori",
+		"--name", "weekly", "--version", "1", "--kind", command.KindWeekly, "--reward-amount", "500", "--cooldown-ms", "604800000"}
+	output.Reset()
+	if err := run(weeklyArgs, &output); err != nil || !strings.Contains(output.String(), "duplicate=false") {
+		t.Fatalf("weekly registration output=%q err=%v", output.String(), err)
+	}
+	store, err = storage.Open(storePath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	engine, err = command.New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, found, err = engine.Definition("nekotori-local", "nekotori", "weekly")
+	if err != nil || !found || definition.Version != 1 || definition.RewardAmount != 500 || definition.CooldownMS != 604800000 {
+		t.Fatalf("persisted weekly definition=%+v found=%v err=%v", definition, found, err)
 	}
 }

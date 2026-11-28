@@ -16,18 +16,19 @@ GPL-3.0 license and original branding asset.
 Implemented: an encrypted, bounded append-only WAL storage slice with atomic
 batch commits, serialized read/modify/write transactions, authenticated
 recovery, bounded prefix scans, operational counters, and durable idempotency
-receipts. A small guild-scoped virtual-economy slice supports daily rewards,
-cooldowns, streaks, history, overflow protection, and idempotent retries. The
+receipts. A small guild-scoped virtual-economy slice supports daily, weekly,
+and work rewards with independent configured cooldowns, daily streaks, history,
+overflow protection, and idempotent retries. The
 repository also contains a development protocol v1 library, a TLS 1.3/mTLS
 server library, an official Go client, and a daemon entry point with explicit
 namespace/operation grants and no automatic mutation retries. Storage supports
 versioned authenticated standalone backup artifacts and restore into a new
 path, including transaction receipts and the encrypted WAL history. Cryptography
 uses AES-256-GCM and HKDF-SHA-256 from Go's standard packages. The protocol
-also exposes a native, versioned data-only command engine for daily rewards,
-balance reads, and guild-scoped wallet transfers. An explicit admin identity
-registers allowlisted definitions; application identities can execute them
-only with `command-execute`. A transfer commits both wallets, history, the
+also exposes a native, versioned data-only command engine for daily, weekly,
+and work rewards, balance reads, and guild-scoped wallet transfers. An explicit
+admin identity registers allowlisted definitions; application identities can
+execute them only with `command-execute`. A transfer commits both wallets, history, the
 idempotency result, and the rule version in one WAL transaction.
 
 The offline `nekodb-admin` utility provides authenticated backup creation,
