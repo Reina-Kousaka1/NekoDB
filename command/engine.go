@@ -18,16 +18,23 @@ import (
 )
 
 const (
-	KindDaily          = "economy.daily.v1"
-	KindBalance        = "economy.balance.v1"
+	// KindDaily identifies the compiled daily-reward operation.
+	KindDaily = "economy.daily.v1"
+	// KindBalance identifies the compiled balance-read operation.
+	KindBalance = "economy.balance.v1"
+	// KindTransfer identifies the compiled wallet-transfer operation.
 	KindTransfer       = "economy.transfer.v1"
 	maxDefinitionBytes = 8 << 10
 )
 
 var (
-	ErrInvalid         = errors.New("invalid command definition or invocation")
-	ErrNotFound        = errors.New("command definition not found")
-	ErrDisabled        = errors.New("command is disabled")
+	// ErrInvalid reports a malformed or unsupported command definition or invocation.
+	ErrInvalid = errors.New("invalid command definition or invocation")
+	// ErrNotFound reports that no definition exists for an application command scope.
+	ErrNotFound = errors.New("command definition not found")
+	// ErrDisabled reports that the stored command definition is disabled.
+	ErrDisabled = errors.New("command is disabled")
+	// ErrVersionConflict reports a non-increasing or conflicting definition update.
 	ErrVersionConflict = errors.New("command definition version conflicts with stored definition")
 )
 

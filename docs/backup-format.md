@@ -5,12 +5,31 @@ with `storage.RestoreBackup`. The backup has no dependency on the source
 directory after creation. It is a full copy of the store's encrypted WAL, not
 a compact snapshot.
 
-The `nekodb-admin` executable exposes offline `backup`, `verify`, and `restore`
-subcommands. It reads the raw 32-byte key from `NEKODB_MASTER_KEY_FILE`; key
+The `nekodb-admin` executable exposes offline `backup`, `verify`, `restore`,
+and `command` subcommands. It reads the raw 32-byte key from
+`NEKODB_MASTER_KEY_FILE`; key
 material is never accepted as an argument or printed. `backup` must be run
 while no daemon owns the source WAL, because the exclusive storage lock is
 intentional. It refuses a missing/non-regular source and never replaces an
 existing backup. `restore` publishes only to a new destination.
+
+The `command` subcommand writes one versioned built-in command definition to an
+existing store while holding its normal exclusive file lock. The database
+process must be stopped; a running process causes registration to fail with
+the same lock protection used by other opens. Repeating the same application,
+namespace, command name, version, and content is idempotent. A content change
+requires a higher version. Only the compiled `economy.daily.v1`,
+`economy.balance.v1`, and `economy.transfer.v1` kinds are accepted. For example:
+
+```sh
+nekodb-admin command --store ./data/nekodb.wal --application nekotori-local \
+  --namespace nekotori --name daily --version 1 --kind economy.daily.v1 \
+  --daily-reward 100 --cooldown-ms 86400000
+```
+
+Run this from a trusted maintenance environment with the appropriate
+`NEKODB_MASTER_KEY_FILE`. The offline utility uses the storage key as local
+administrative authority and does not apply network principal policies.
 
 ## Contents and authentication
 

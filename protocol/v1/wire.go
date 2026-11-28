@@ -55,6 +55,8 @@ type Response struct {
 	CommandResult *CommandResult  `json:"command_result,omitempty"`
 }
 
+// CommandDefinition is the bounded, data-only command schema accepted by the
+// native command engine. Its Kind must match a compiled operation.
 type CommandDefinition struct {
 	Name        string `json:"name"`
 	Version     uint64 `json:"version"`
@@ -64,6 +66,7 @@ type CommandDefinition struct {
 	CooldownMS  int64  `json:"cooldown_ms,omitempty"`
 }
 
+// CommandResult is the typed result of executing one stored command definition.
 type CommandResult struct {
 	Name              string          `json:"name"`
 	DefinitionVersion uint64          `json:"definition_version"`

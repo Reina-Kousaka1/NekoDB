@@ -3,6 +3,7 @@ package command
 import (
 	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -151,5 +152,61 @@ func TestDisabledAndMissingCommandsFailClosed(t *testing.T) {
 	invocation.Namespace = "economy"
 	if _, err := engine.Execute(invocation); !errors.Is(err, ErrDisabled) {
 		t.Fatalf("disabled command error=%v", err)
+	}
+}
+
+func TestConcurrentCommandTransferWithOneIdempotencyKeyCreditsOnce(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "concurrent.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	daily := Definition{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true,
+		DailyReward: 100, CooldownMS: int64(time.Hour / time.Millisecond)}
+	transfer := Definition{Name: "pay", Version: 1, Kind: KindTransfer, Enabled: true}
+	for _, definition := range []Definition{daily, transfer} {
+		if _, err := engine.PutDefinition("nekotori", "economy", definition); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "daily",
+		GuildID: "guild", UserID: "sender", IdempotencyKey: "daily-seed"}); err != nil {
+		t.Fatal(err)
+	}
+	const workers = 20
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	duplicates, failures := 0, 0
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			result, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "pay",
+				GuildID: "guild", UserID: "sender", RecipientID: "recipient", Amount: 40,
+				IdempotencyKey: "shared-transfer"})
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil || result.Transfer == nil {
+				failures++
+				return
+			}
+			if result.Duplicate {
+				duplicates++
+			}
+		}()
+	}
+	wg.Wait()
+	if failures != 0 || duplicates != workers-1 {
+		t.Fatalf("concurrent transfer failures=%d duplicates=%d", failures, duplicates)
+	}
+	balanceEngine, err := economy.NewScoped(store, economy.DailyConfig{Reward: 1, Cooldown: time.Millisecond}, "nekotori\x00economy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for user, expected := range map[string]int64{"sender": 60, "recipient": 40} {
+		if balance, err := balanceEngine.Balance("guild", user); err != nil || balance != expected {
+			t.Fatalf("balance for %s=%d expected=%d err=%v", user, balance, expected, err)
+		}
 	}
 }
