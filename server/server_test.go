@@ -130,7 +130,8 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	cfg.Principals["nekotori"] = Principal{Role: RoleApplication, Namespaces: []string{"test"},
 		Operations: []string{"health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance"}}
 	cfg.Principals["otherapp"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"get"}}
-	cfg.Principals["observer"] = Principal{Role: RoleReadOnly, Namespaces: []string{"test"}, Operations: []string{"get", "put"}}
+	cfg.Principals["observer"] = Principal{Role: RoleReadOnly, Namespaces: []string{"test"},
+		Operations: []string{"get", "put", "economy-balance", "economy-daily"}}
 	server, err := New(cfg, store)
 	if err != nil {
 		t.Fatal(err)
@@ -225,6 +226,16 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	writeDenied, err := observer.Do(ctx, v1.Request{Version: v1.Version, RequestID: "observer-1", Operation: "put", Namespace: "test", Key: "profile/u2", Value: []byte("x"), IdempotencyKey: "id"})
 	if err != nil || writeDenied.OK || writeDenied.Code != "FORBIDDEN" {
 		t.Fatalf("read-only role write response=%+v err=%v", writeDenied, err)
+	}
+	observerBalance, err := observer.Do(ctx, v1.Request{Version: v1.Version, RequestID: "observer-balance",
+		Operation: "economy-balance", Namespace: "test", GuildID: "guild-1", UserID: "user-1"})
+	if err != nil || !observerBalance.OK || observerBalance.Balance == nil || *observerBalance.Balance != 100 {
+		t.Fatalf("read-only role balance response=%+v err=%v", observerBalance, err)
+	}
+	observerClaim, err := observer.Do(ctx, v1.Request{Version: v1.Version, RequestID: "observer-claim",
+		Operation: "economy-daily", Namespace: "test", GuildID: "guild-1", UserID: "user-1", IdempotencyKey: "observer-claim"})
+	if err != nil || observerClaim.OK || observerClaim.Code != "FORBIDDEN" {
+		t.Fatalf("read-only role daily response=%+v err=%v", observerClaim, err)
 	}
 
 	unknownCert, unknownKey := makeClientCertificate(t, certs, "unregistered")
