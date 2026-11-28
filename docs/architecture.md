@@ -49,19 +49,22 @@ and compatibility references only.
 - The official Go client validates the server CA/name and presents an
   individual client certificate. It performs one request per connection and
   never retries a mutation automatically.
-- Protocol v1 offers daily reward, balance, and guild-scoped transfer
-  operations through explicit principal grants. The guild ID is separate from
-  the app policy namespace; each mutation atomically writes all affected
-  balances, history, and its durable idempotency receipt.
+- Protocol v1 offers direct daily-reward, balance, and guild-scoped transfer
+  operations through explicit principal grants. Versioned command execution
+  also supports configured daily, weekly, and work rewards, profile reads,
+  balance reads, and transfers. The guild ID is separate from the app policy
+  namespace; each mutation atomically writes all affected balances, history,
+  and its durable idempotency receipt.
 - Network economy state is isolated by both authenticated application identity
   and authorized namespace. The server refuses to open a store containing the
   earlier unscoped economy key layout; an explicit data-mapping migration is
   required before serving such a store.
 - The native command engine stores versioned, application-and-namespace-scoped
   data-only definitions. Its initial compiled allowlist contains daily,
-  weekly, and work rewards, balance reads, and wallet transfers; arbitrary scripts and expression
-  evaluation are not supported. A separately authorized admin principal can
-  register definitions only for explicitly allowlisted application IDs.
+  weekly, and work rewards, profile and balance reads, and wallet transfers;
+  arbitrary scripts and expression evaluation are not supported. A separately
+  authorized admin principal can register definitions only for explicitly
+  allowlisted application IDs.
   Executions return the definition version used, and economy idempotency
   receipts preserve that version across retries and restarts.
 - `cmd/nekodb-server` provides a daemon entry point with strict, size-limited
@@ -100,7 +103,7 @@ CI image build, but no published package or local Docker runtime verification.
 There is no certificate provisioning or live rotation, MVCC, range indexes, cross-collection transactions, compact
 snapshots/checkpoints, backup generations or retention, compaction, a general
 purpose command registry, or complete economy. Command definitions currently
-  support only the five built-in economy kinds; moderation and arbitrary
+  support only the six built-in economy kinds; moderation and arbitrary
 user-defined logic are not implemented. Backup v1 copies the full WAL up to the
 256 MiB store cap. The server/client packages have local synthetic-certificate
 integration coverage only. No production-readiness or performance claim is

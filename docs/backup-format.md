@@ -19,8 +19,8 @@ process must be stopped; a running process causes registration to fail with
 the same lock protection used by other opens. Repeating the same application,
 namespace, command name, version, and content is idempotent. A content change
 requires a higher version. Only the compiled `economy.daily.v1`,
-`economy.weekly.v1`, `economy.work.v1`, `economy.balance.v1`, and
-`economy.transfer.v1` kinds are accepted. For example:
+`economy.weekly.v1`, `economy.work.v1`, `economy.profile.v1`,
+`economy.balance.v1`, and `economy.transfer.v1` kinds are accepted. For example:
 
 ```sh
 nekodb-admin command --store ./data/nekodb.wal --application nekotori-local \

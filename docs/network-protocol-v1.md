@@ -32,7 +32,7 @@ It is an early development protocol, not a stable compatibility promise.
 | `economy-daily` | authorized application namespace, `guild_id`, `user_id`, idempotency key | Atomically updates balance, daily history and durable claim result. |
 | `economy-transfer` | authorized application namespace, `guild_id`, `user_id`, `recipient_id`, positive `amount`, idempotency key | Atomically debits one wallet, credits another, and records transfer history and result. |
 | `command-register` | admin-granted namespace, target application ID, command name, versioned definition JSON | Atomically installs or updates one allowlisted data-only command definition. Definition version and content form its idempotency identity. |
-| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; mutating kinds also require an idempotency key | Executes a configured `economy.daily.v1`, `economy.weekly.v1`, `economy.work.v1`, `economy.balance.v1`, or `economy.transfer.v1` rule and returns its definition version and structured result. |
+| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; mutating kinds also require an idempotency key | Executes a configured `economy.daily.v1`, `economy.weekly.v1`, `economy.work.v1`, `economy.profile.v1`, `economy.balance.v1`, or `economy.transfer.v1` rule and returns its definition version and structured result. |
 
 The application namespace is checked against the principal policy; Discord
 guild and user identifiers are separate fields and remain strings. Economy

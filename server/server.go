@@ -472,6 +472,11 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 				UserID: result.Reward.UserID, Amount: result.Reward.Amount, Balance: result.Reward.Balance,
 				ClaimedAt: result.Reward.ClaimedAt, DefinitionVersion: result.Reward.DefinitionVersion}
 		}
+		if result.Profile != nil {
+			response.CommandResult.Profile = &v1.ProfileResult{GuildID: result.Profile.GuildID, UserID: result.Profile.UserID,
+				Balance: result.Profile.Balance, DailyStreak: result.Profile.DailyStreak,
+				LastDailyClaim: result.Profile.LastDailyClaim}
+		}
 		return response
 	case "economy-balance":
 		if !validEconomyRequest(req) || len(req.Value) != 0 || req.IdempotencyKey != "" {

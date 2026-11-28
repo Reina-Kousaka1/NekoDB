@@ -26,8 +26,8 @@ versioned authenticated standalone backup artifacts and restore into a new
 path, including transaction receipts and the encrypted WAL history. Cryptography
 uses AES-256-GCM and HKDF-SHA-256 from Go's standard packages. The protocol
 also exposes a native, versioned data-only command engine for daily, weekly,
-and work rewards, balance reads, and guild-scoped wallet transfers. An explicit
-admin identity registers allowlisted definitions; application identities can
+and work rewards, profile and balance reads, and guild-scoped wallet transfers.
+An explicit admin identity registers allowlisted definitions; application identities can
 execute them only with `command-execute`. A transfer commits both wallets, history, the
 idempotency result, and the rule version in one WAL transaction.
 

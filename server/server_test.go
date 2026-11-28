@@ -182,13 +182,16 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		t.Fatalf("admin registered an unlisted command target: %v", err)
 	}
 	balanceDefinition := v1.CommandDefinition{Name: "balance", Version: 1, Kind: "economy.balance.v1", Enabled: true}
+	profileDefinition := v1.CommandDefinition{Name: "profile", Version: 1, Kind: "economy.profile.v1", Enabled: true}
 	transferDefinition := v1.CommandDefinition{Name: "pay", Version: 1, Kind: "economy.transfer.v1", Enabled: true}
 	weeklyDefinition := v1.CommandDefinition{Name: "weekly", Version: 1, Kind: "economy.weekly.v1", Enabled: true,
 		RewardAmount: 500, CooldownMS: int64(7 * 24 * time.Hour / time.Millisecond)}
 	workDefinition := v1.CommandDefinition{Name: "work", Version: 1, Kind: "economy.work.v1", Enabled: true,
 		RewardAmount: 25, CooldownMS: int64(time.Hour / time.Millisecond)}
-	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", balanceDefinition); err != nil {
-		t.Fatal(err)
+	for _, definition := range []v1.CommandDefinition{balanceDefinition, profileDefinition} {
+		if _, err := admin.RegisterCommand(ctx, "nekotori", "test", definition); err != nil {
+			t.Fatalf("register %s: %v", definition.Name, err)
+		}
 	}
 	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", transferDefinition); err != nil {
 		t.Fatal(err)
@@ -235,6 +238,12 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		"command-balance-1", "")
 	if err != nil || commandBalance.Balance == nil || *commandBalance.Balance != 40 {
 		t.Fatalf("command balance=%+v err=%v", commandBalance, err)
+	}
+	commandProfile, err := db.ExecuteCommand(ctx, "test", "profile", "guild-command", "recipient-command", "", 0,
+		"command-profile-1", "")
+	if err != nil || commandProfile.Profile == nil || commandProfile.Profile.GuildID != "guild-command" ||
+		commandProfile.Profile.UserID != "recipient-command" || commandProfile.Profile.Balance != 40 {
+		t.Fatalf("command profile=%+v err=%v", commandProfile, err)
 	}
 	weekly, err := db.ExecuteCommand(ctx, "test", "weekly", "guild-command", "weekly-user", "", 0,
 		"weekly-command-1", "weekly-command-1")

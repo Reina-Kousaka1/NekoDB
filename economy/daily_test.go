@@ -286,6 +286,32 @@ func TestCooldownRewardConcurrentClaimsCreditOnce(t *testing.T) {
 	}
 }
 
+func TestProfileReadsWalletAndDailyStreakFromOneGuildScopedView(t *testing.T) {
+	now := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
+	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "profile.wal"), &now)
+	defer store.Close()
+	profile, err := engine.GetProfile("guild-1", "user-1")
+	if err != nil || profile.GuildID != "guild-1" || profile.UserID != "user-1" || profile.Balance != 0 ||
+		profile.DailyStreak != 0 || !profile.LastDailyClaim.IsZero() {
+		t.Fatalf("empty profile=%+v err=%v", profile, err)
+	}
+	claim, err := engine.ClaimDaily("guild-1", "user-1", "daily-profile-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.ClaimReward("work", "guild-1", "user-1", "work-profile-1", RewardConfig{Amount: 25, Cooldown: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	profile, err = engine.GetProfile("guild-1", "user-1")
+	if err != nil || profile.Balance != 125 || profile.DailyStreak != 1 || !profile.LastDailyClaim.Equal(claim.ClaimedAt) {
+		t.Fatalf("claimed profile=%+v err=%v", profile, err)
+	}
+	otherGuild, err := engine.GetProfile("guild-2", "user-1")
+	if err != nil || otherGuild.Balance != 0 || otherGuild.DailyStreak != 0 || !otherGuild.LastDailyClaim.IsZero() {
+		t.Fatalf("other guild profile=%+v err=%v", otherGuild, err)
+	}
+}
+
 func TestConcurrentTransfersCannotOverdrawWallet(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "nekodb.wal"), &now)

@@ -26,6 +26,7 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "weekly", Version: 1, Kind: KindWeekly, Enabled: true, RewardAmount: 500, CooldownMS: int64(7 * 24 * time.Hour / time.Millisecond)},
 		{Name: "work", Version: 1, Kind: KindWork, Enabled: true, RewardAmount: 25, CooldownMS: int64(time.Hour / time.Millisecond)},
 		{Name: "balance", Version: 1, Kind: KindBalance, Enabled: true},
+		{Name: "profile", Version: 1, Kind: KindProfile, Enabled: true},
 		{Name: "pay", Version: 1, Kind: KindTransfer, Enabled: true},
 	}
 	for _, definition := range valid {
@@ -40,6 +41,7 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 0, CooldownMS: 1},
 		{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 1, CooldownMS: 0},
 		{Name: "balance", Version: 1, Kind: KindBalance, Enabled: true, DailyReward: 1},
+		{Name: "profile", Version: 1, Kind: KindProfile, Enabled: true, RewardAmount: 1},
 		{Name: "weekly", Version: 1, Kind: KindWeekly, Enabled: true, RewardAmount: 0, CooldownMS: 1000},
 	}
 	for _, definition := range invalid {
@@ -224,6 +226,7 @@ func TestVersionedWeeklyAndWorkCommandsKeepSeparateCooldowns(t *testing.T) {
 	definitions := []Definition{
 		{Name: "weekly", Version: 1, Kind: KindWeekly, Enabled: true, RewardAmount: 500, CooldownMS: int64(7 * 24 * time.Hour / time.Millisecond)},
 		{Name: "work", Version: 1, Kind: KindWork, Enabled: true, RewardAmount: 25, CooldownMS: int64(time.Hour / time.Millisecond)},
+		{Name: "profile", Version: 1, Kind: KindProfile, Enabled: true},
 	}
 	for _, definition := range definitions {
 		if _, err := engine.PutDefinition("nekotori", "economy", definition); err != nil {
@@ -253,5 +256,10 @@ func TestVersionedWeeklyAndWorkCommandsKeepSeparateCooldowns(t *testing.T) {
 		GuildID: "guild", UserID: "member", IdempotencyKey: "weekly-claim-1"})
 	if err != nil || !replay.Duplicate || replay.Reward == nil || replay.Reward.Amount != 500 || replay.DefinitionVersion != 1 {
 		t.Fatalf("weekly replay after update=%+v err=%v", replay, err)
+	}
+	profile, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "profile",
+		GuildID: "guild", UserID: "member"})
+	if err != nil || profile.Profile == nil || profile.Profile.Balance != 525 || profile.Profile.DailyStreak != 0 {
+		t.Fatalf("profile command=%+v err=%v", profile, err)
 	}
 }

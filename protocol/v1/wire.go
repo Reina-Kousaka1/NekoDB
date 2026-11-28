@@ -77,6 +77,7 @@ type CommandResult struct {
 	Balance           *int64          `json:"balance,omitempty"`
 	Transfer          *TransferResult `json:"transfer,omitempty"`
 	Reward            *RewardResult   `json:"reward,omitempty"`
+	Profile           *ProfileResult  `json:"profile,omitempty"`
 }
 
 // RewardResult is a committed non-daily reward claim returned by the command engine.
@@ -88,6 +89,15 @@ type RewardResult struct {
 	Balance           int64     `json:"balance"`
 	ClaimedAt         time.Time `json:"claimed_at"`
 	DefinitionVersion uint64    `json:"definition_version,omitempty"`
+}
+
+// ProfileResult is a consistent guild-scoped wallet and daily-streak view.
+type ProfileResult struct {
+	GuildID        string    `json:"guild_id"`
+	UserID         string    `json:"user_id"`
+	Balance        int64     `json:"balance"`
+	DailyStreak    uint64    `json:"daily_streak"`
+	LastDailyClaim time.Time `json:"last_daily_claim,omitempty"`
 }
 
 // DailyResult is the committed response to an economy daily-claim request.

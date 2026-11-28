@@ -26,6 +26,8 @@ const (
 	KindWork = "economy.work.v1"
 	// KindBalance identifies the compiled balance-read operation.
 	KindBalance = "economy.balance.v1"
+	// KindProfile identifies the compiled guild-scoped economy profile read.
+	KindProfile = "economy.profile.v1"
 	// KindTransfer identifies the compiled wallet-transfer operation.
 	KindTransfer       = "economy.transfer.v1"
 	maxDefinitionBytes = 8 << 10
@@ -81,6 +83,7 @@ type Result struct {
 	Balance           *int64                  `json:"balance,omitempty"`
 	Transfer          *economy.TransferResult `json:"transfer,omitempty"`
 	Reward            *economy.RewardResult   `json:"reward,omitempty"`
+	Profile           *economy.Profile        `json:"profile,omitempty"`
 }
 
 // Engine stores command definitions and delegates execution only to its
@@ -113,7 +116,7 @@ func ValidateDefinition(definition Definition) error {
 			definition.CooldownMS > int64((365*24*time.Hour)/time.Millisecond) {
 			return ErrInvalid
 		}
-	case KindBalance, KindTransfer:
+	case KindBalance, KindProfile, KindTransfer:
 		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 {
 			return ErrInvalid
 		}
@@ -237,6 +240,15 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 			return Result{}, err
 		}
 		result.Balance = &balance
+	case KindProfile:
+		if invocation.RecipientID != "" || invocation.Amount != 0 || invocation.IdempotencyKey != "" {
+			return Result{}, ErrInvalid
+		}
+		profile, err := economyEngine.GetProfile(invocation.GuildID, invocation.UserID)
+		if err != nil {
+			return Result{}, err
+		}
+		result.Profile = &profile
 	case KindTransfer:
 		if !entityID.MatchString(invocation.RecipientID) || invocation.Amount <= 0 || invocation.IdempotencyKey == "" {
 			return Result{}, ErrInvalid

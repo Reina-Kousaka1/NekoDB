@@ -102,7 +102,7 @@ func run(args []string, out io.Writer) error {
 		cooldownMS := flags.Int64("cooldown-ms", 0, "rolling reward cooldown in milliseconds")
 		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *storePath == "" || *applicationID == "" ||
 			*namespace == "" || *name == "" || *version == 0 || *kind == "" {
-			return errors.New("usage: nekodb-admin command --store <existing-wal> --application <id> --namespace <name> --name <command> --version <n> --kind <economy.daily.v1|economy.weekly.v1|economy.work.v1|economy.balance.v1|economy.transfer.v1> [--enabled=true] [--daily-reward <n>|--reward-amount <n> --cooldown-ms <n>]")
+			return errors.New("usage: nekodb-admin command --store <existing-wal> --application <id> --namespace <name> --name <command> --version <n> --kind <economy.daily.v1|economy.weekly.v1|economy.work.v1|economy.balance.v1|economy.profile.v1|economy.transfer.v1> [--enabled=true] [--daily-reward <n>|--reward-amount <n> --cooldown-ms <n>]")
 		}
 		storeInfo, err := os.Lstat(*storePath)
 		if err != nil || !storeInfo.Mode().IsRegular() || storeInfo.Mode()&os.ModeSymlink != 0 {

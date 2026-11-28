@@ -76,6 +76,15 @@ type TransferResult struct {
 	Duplicate         bool      `json:"-"`
 }
 
+// Profile is a consistent guild-scoped view of a wallet and its daily streak.
+type Profile struct {
+	GuildID        string    `json:"guild_id"`
+	UserID         string    `json:"user_id"`
+	Balance        int64     `json:"balance"`
+	DailyStreak    uint64    `json:"daily_streak"`
+	LastDailyClaim time.Time `json:"last_daily_claim,omitempty"`
+}
+
 type account struct {
 	Balance     int64  `json:"balance"`
 	LastDailyMS int64  `json:"last_daily_ms"`
@@ -339,6 +348,37 @@ func (e *Engine) Balance(guildID, userID string) (int64, error) {
 		return 0, storage.ErrCorrupt
 	}
 	return current.Balance, nil
+}
+
+// GetProfile reads the balance and daily streak from one consistent store view.
+func (e *Engine) GetProfile(guildID, userID string) (Profile, error) {
+	if e == nil || e.store == nil || !safeID.MatchString(guildID) || !safeID.MatchString(userID) {
+		return Profile{}, ErrInvalidRequest
+	}
+	profile := Profile{GuildID: guildID, UserID: userID}
+	key := e.key("account:" + guildID + ":" + userID)
+	err := e.store.View(func(tx storage.ReadTx) error {
+		encoded, ok := tx.Get(key)
+		if !ok {
+			return nil
+		}
+		var current account
+		if json.Unmarshal(encoded, &current) != nil || current.Balance < 0 || current.LastDailyMS < 0 ||
+			(current.LastDailyMS == 0 && current.DailyStreak != 0) ||
+			(current.LastDailyMS > 0 && current.DailyStreak == 0) {
+			return storage.ErrCorrupt
+		}
+		profile.Balance = current.Balance
+		profile.DailyStreak = current.DailyStreak
+		if current.LastDailyMS > 0 {
+			profile.LastDailyClaim = time.UnixMilli(current.LastDailyMS).UTC()
+		}
+		return nil
+	})
+	if err != nil {
+		return Profile{}, err
+	}
+	return profile, nil
 }
 
 // Transfer moves a positive integer amount between two wallets in the same
