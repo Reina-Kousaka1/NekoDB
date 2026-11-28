@@ -188,6 +188,8 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		RewardAmount: 500, CooldownMS: int64(7 * 24 * time.Hour / time.Millisecond)}
 	workDefinition := v1.CommandDefinition{Name: "work", Version: 1, Kind: "economy.work.v1", Enabled: true,
 		RewardAmount: 25, CooldownMS: int64(time.Hour / time.Millisecond)}
+	experienceDefinition := v1.CommandDefinition{Name: "experience", Version: 1, Kind: "economy.experience.v1", Enabled: true,
+		RewardAmount: 10, CooldownMS: int64(time.Minute / time.Millisecond)}
 	purchaseDefinition := v1.CommandDefinition{Name: "buy", Version: 1, Kind: "economy.purchase.v1", Enabled: true,
 		Products: []v1.CatalogProduct{{ID: "tea-cup", Name: "Royal Tea Cup", Price: 30}}}
 	inventoryDefinition := v1.CommandDefinition{Name: "inventory", Version: 1, Kind: "economy.inventory.v1", Enabled: true}
@@ -199,7 +201,7 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", transferDefinition); err != nil {
 		t.Fatal(err)
 	}
-	for _, definition := range []v1.CommandDefinition{weeklyDefinition, workDefinition} {
+	for _, definition := range []v1.CommandDefinition{weeklyDefinition, workDefinition, experienceDefinition} {
 		if _, err := admin.RegisterCommand(ctx, "nekotori", "test", definition); err != nil {
 			t.Fatalf("register %s: %v", definition.Name, err)
 		}
@@ -236,6 +238,16 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil || !replayedCommandTransfer.Duplicate || replayedCommandTransfer.Transfer == nil ||
 		replayedCommandTransfer.Transfer.SenderBalance != 110 {
 		t.Fatalf("replayed command transfer=%+v err=%v", replayedCommandTransfer, err)
+	}
+	experience, err := db.ExecuteCommand(ctx, "test", "experience", "guild-command", "user-command", "", 0,
+		"experience-1", "experience-1")
+	if err != nil || experience.Experience == nil || experience.Experience.Total != 10 || experience.Experience.Level != 1 {
+		t.Fatalf("experience command=%+v err=%v", experience, err)
+	}
+	replayedExperience, err := db.ExecuteCommand(ctx, "test", "experience", "guild-command", "user-command", "", 0,
+		"experience-replay", "experience-1")
+	if err != nil || !replayedExperience.Duplicate || replayedExperience.Experience == nil || replayedExperience.Experience.Total != 10 {
+		t.Fatalf("experience replay=%+v err=%v", replayedExperience, err)
 	}
 	commandBalance, err := db.ExecuteCommand(ctx, "test", "balance", "guild-command", "recipient-command", "", 0,
 		"command-balance-1", "")

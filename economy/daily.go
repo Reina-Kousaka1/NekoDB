@@ -87,7 +87,21 @@ type Profile struct {
 	UserID         string    `json:"user_id"`
 	Balance        int64     `json:"balance"`
 	DailyStreak    uint64    `json:"daily_streak"`
+	Experience     int64     `json:"experience"`
+	Level          uint64    `json:"level"`
 	LastDailyClaim time.Time `json:"last_daily_claim,omitempty"`
+}
+
+// ExperienceResult records one committed guild-scoped experience award.
+type ExperienceResult struct {
+	GuildID           string    `json:"guild_id"`
+	UserID            string    `json:"user_id"`
+	Amount            int64     `json:"amount"`
+	Total             int64     `json:"total"`
+	Level             uint64    `json:"level"`
+	AwardedAt         time.Time `json:"awarded_at"`
+	DefinitionVersion uint64    `json:"definition_version,omitempty"`
+	Duplicate         bool      `json:"-"`
 }
 
 // PurchaseConfig defines one catalog item and the version that authorizes it.
@@ -119,9 +133,11 @@ type InventoryEntry struct {
 }
 
 type account struct {
-	Balance     int64  `json:"balance"`
-	LastDailyMS int64  `json:"last_daily_ms"`
-	DailyStreak uint64 `json:"daily_streak"`
+	Balance          int64  `json:"balance"`
+	LastDailyMS      int64  `json:"last_daily_ms"`
+	DailyStreak      uint64 `json:"daily_streak"`
+	Experience       int64  `json:"experience,omitempty"`
+	LastExperienceMS int64  `json:"last_experience_ms,omitempty"`
 }
 
 type persistedResult struct {
@@ -142,6 +158,11 @@ type persistedReward struct {
 type persistedPurchase struct {
 	Fingerprint string         `json:"fingerprint"`
 	Result      PurchaseResult `json:"result"`
+}
+
+type persistedExperience struct {
+	Fingerprint string           `json:"fingerprint"`
+	Result      ExperienceResult `json:"result"`
 }
 
 type inventoryRecord struct {
@@ -209,9 +230,7 @@ func (e *Engine) ClaimDaily(guildID, userID, requestID string) (DailyResult, err
 		if encoded, ok := tx.Get(accountKey); ok && json.Unmarshal(encoded, &current) != nil {
 			return nil, storage.ErrCorrupt
 		}
-		if current.Balance < 0 || current.LastDailyMS < 0 ||
-			(current.LastDailyMS == 0 && current.DailyStreak != 0) ||
-			(current.LastDailyMS > 0 && current.DailyStreak == 0) {
+		if invalidAccount(current) {
 			return nil, storage.ErrCorrupt
 		}
 		if current.LastDailyMS > 0 && nowMS-current.LastDailyMS < cooldownMS {
@@ -376,6 +395,104 @@ func (e *Engine) ClaimReward(kind, guildID, userID, requestID string, config Rew
 	return result, nil
 }
 
+// AwardExperience adds a fixed XP amount after a guild/user rolling cooldown.
+// The profile, history, and stable receipt commit in one WAL transaction.
+func (e *Engine) AwardExperience(guildID, userID, requestID string, config RewardConfig) (ExperienceResult, error) {
+	if e == nil || e.store == nil || !safeID.MatchString(guildID) || !safeID.MatchString(userID) ||
+		!safeID.MatchString(requestID) || config.Amount <= 0 || config.Cooldown.Milliseconds() < 1 ||
+		config.Cooldown > maxCooldown || config.DefinitionVersion == 0 {
+		return ExperienceResult{}, ErrInvalidRequest
+	}
+	txID := "experience:" + hashID(e.scope+"\x00"+guildID+"\x00"+userID+"\x00"+requestID)
+	fingerprint := requestFingerprintScoped(e.scope, guildID, userID, "experience:v1")
+	accountKey := e.key("account:" + guildID + ":" + userID)
+	receiptKey := e.key("experience-receipt:" + hashID(txID))
+	historyKey := e.key("experience-history:" + hashID(txID))
+	now := e.now().UTC().Truncate(time.Millisecond)
+	if now.UnixMilli() <= 0 {
+		return ExperienceResult{}, ErrInvalidRequest
+	}
+	nowMS := now.UnixMilli()
+	var result ExperienceResult
+	receipt, err := e.store.Transact(txID, fingerprint, func(tx storage.ReadTx) ([]storage.Mutation, error) {
+		var current account
+		if encoded, ok := tx.Get(accountKey); ok && json.Unmarshal(encoded, &current) != nil {
+			return nil, storage.ErrCorrupt
+		}
+		if invalidAccount(current) {
+			return nil, storage.ErrCorrupt
+		}
+		if current.LastExperienceMS > 0 && nowMS-current.LastExperienceMS < config.Cooldown.Milliseconds() {
+			return nil, ErrCooldown
+		}
+		if current.Experience > math.MaxInt64-config.Amount {
+			return nil, ErrOverflow
+		}
+		current.Experience += config.Amount
+		current.LastExperienceMS = nowMS
+		result = ExperienceResult{GuildID: guildID, UserID: userID, Amount: config.Amount,
+			Total: current.Experience, Level: ExperienceLevel(current.Experience), AwardedAt: now,
+			DefinitionVersion: config.DefinitionVersion}
+		accountBytes, err := json.Marshal(current)
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		receiptBytes, err := json.Marshal(persistedExperience{Fingerprint: fingerprint, Result: result})
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		historyBytes, err := json.Marshal(result)
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		return []storage.Mutation{{Key: accountKey, Value: accountBytes}, {Key: receiptKey, Value: receiptBytes},
+			{Key: historyKey, Value: historyBytes}}, nil
+	})
+	if errors.Is(err, storage.ErrIdempotencyConflict) {
+		return ExperienceResult{}, ErrIdempotency
+	}
+	if errors.Is(err, ErrCooldown) {
+		return ExperienceResult{}, ErrCooldown
+	}
+	if err != nil {
+		return ExperienceResult{}, err
+	}
+	if receipt.Duplicate {
+		encoded, ok, err := e.store.Get(receiptKey)
+		if err != nil {
+			return ExperienceResult{}, err
+		}
+		if !ok {
+			return ExperienceResult{}, storage.ErrCorrupt
+		}
+		var prior persistedExperience
+		if json.Unmarshal(encoded, &prior) != nil || prior.Fingerprint != fingerprint {
+			return ExperienceResult{}, storage.ErrCorrupt
+		}
+		prior.Result.Duplicate = true
+		return prior.Result, nil
+	}
+	return result, nil
+}
+
+// ExperienceLevel returns level one at zero XP and requires 100*level² XP for
+// the next level. Integer arithmetic keeps thresholds deterministic.
+func ExperienceLevel(total int64) uint64 {
+	if total <= 0 {
+		return 1
+	}
+	low, high := uint64(0), uint64(1)<<32
+	for low < high {
+		mid := low + (high-low+1)/2
+		if mid > uint64(math.MaxInt64)/mid || mid*mid > uint64(total)/100 {
+			high = mid - 1
+		} else {
+			low = mid
+		}
+	}
+	return low + 1
+}
+
 // Balance returns the guild-scoped current balance.
 func (e *Engine) Balance(guildID, userID string) (int64, error) {
 	if e == nil || e.store == nil || !safeID.MatchString(guildID) || !safeID.MatchString(userID) {
@@ -387,7 +504,7 @@ func (e *Engine) Balance(guildID, userID string) (int64, error) {
 		return 0, err
 	}
 	var current account
-	if json.Unmarshal(encoded, &current) != nil || current.Balance < 0 {
+	if json.Unmarshal(encoded, &current) != nil || invalidAccount(current) {
 		return 0, storage.ErrCorrupt
 	}
 	return current.Balance, nil
@@ -398,7 +515,7 @@ func (e *Engine) GetProfile(guildID, userID string) (Profile, error) {
 	if e == nil || e.store == nil || !safeID.MatchString(guildID) || !safeID.MatchString(userID) {
 		return Profile{}, ErrInvalidRequest
 	}
-	profile := Profile{GuildID: guildID, UserID: userID}
+	profile := Profile{GuildID: guildID, UserID: userID, Level: 1}
 	key := e.key("account:" + guildID + ":" + userID)
 	err := e.store.View(func(tx storage.ReadTx) error {
 		encoded, ok := tx.Get(key)
@@ -406,13 +523,13 @@ func (e *Engine) GetProfile(guildID, userID string) (Profile, error) {
 			return nil
 		}
 		var current account
-		if json.Unmarshal(encoded, &current) != nil || current.Balance < 0 || current.LastDailyMS < 0 ||
-			(current.LastDailyMS == 0 && current.DailyStreak != 0) ||
-			(current.LastDailyMS > 0 && current.DailyStreak == 0) {
+		if json.Unmarshal(encoded, &current) != nil || invalidAccount(current) {
 			return storage.ErrCorrupt
 		}
 		profile.Balance = current.Balance
 		profile.DailyStreak = current.DailyStreak
+		profile.Experience = current.Experience
+		profile.Level = ExperienceLevel(current.Experience)
 		if current.LastDailyMS > 0 {
 			profile.LastDailyClaim = time.UnixMilli(current.LastDailyMS).UTC()
 		}
@@ -450,9 +567,7 @@ func (e *Engine) Purchase(guildID, userID, requestID string, config PurchaseConf
 		if encoded, ok := tx.Get(accountKey); ok && json.Unmarshal(encoded, &current) != nil {
 			return nil, storage.ErrCorrupt
 		}
-		if current.Balance < 0 || current.LastDailyMS < 0 ||
-			(current.LastDailyMS == 0 && current.DailyStreak != 0) ||
-			(current.LastDailyMS > 0 && current.DailyStreak == 0) {
+		if invalidAccount(current) {
 			return nil, storage.ErrCorrupt
 		}
 		if current.Balance < config.Price {
@@ -681,9 +796,11 @@ func (e *Engine) loadDuplicateTransfer(receiptKey, fingerprint string) (Transfer
 }
 
 func invalidAccount(value account) bool {
-	return value.Balance < 0 || value.LastDailyMS < 0 ||
+	return value.Balance < 0 || value.LastDailyMS < 0 || value.Experience < 0 || value.LastExperienceMS < 0 ||
 		(value.LastDailyMS == 0 && value.DailyStreak != 0) ||
-		(value.LastDailyMS > 0 && value.DailyStreak == 0)
+		(value.LastDailyMS > 0 && value.DailyStreak == 0) ||
+		(value.LastExperienceMS == 0 && value.Experience > 0) ||
+		(value.LastExperienceMS > 0 && value.Experience == 0)
 }
 
 func transferFingerprint(guild, sender, recipient string, amount int64) string {

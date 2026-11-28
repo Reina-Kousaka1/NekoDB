@@ -78,17 +78,18 @@ type CatalogProduct struct {
 
 // CommandResult is the typed result of executing one stored command definition.
 type CommandResult struct {
-	Name              string          `json:"name"`
-	DefinitionVersion uint64          `json:"definition_version"`
-	Kind              string          `json:"kind"`
-	Duplicate         bool            `json:"duplicate,omitempty"`
-	Daily             *DailyResult    `json:"daily,omitempty"`
-	Balance           *int64          `json:"balance,omitempty"`
-	Transfer          *TransferResult `json:"transfer,omitempty"`
-	Reward            *RewardResult   `json:"reward,omitempty"`
-	Profile           *ProfileResult  `json:"profile,omitempty"`
-	Purchase          *PurchaseResult `json:"purchase,omitempty"`
-	Inventory         []InventoryItem `json:"inventory,omitempty"`
+	Name              string            `json:"name"`
+	DefinitionVersion uint64            `json:"definition_version"`
+	Kind              string            `json:"kind"`
+	Duplicate         bool              `json:"duplicate,omitempty"`
+	Daily             *DailyResult      `json:"daily,omitempty"`
+	Balance           *int64            `json:"balance,omitempty"`
+	Transfer          *TransferResult   `json:"transfer,omitempty"`
+	Reward            *RewardResult     `json:"reward,omitempty"`
+	Profile           *ProfileResult    `json:"profile,omitempty"`
+	Purchase          *PurchaseResult   `json:"purchase,omitempty"`
+	Inventory         []InventoryItem   `json:"inventory,omitempty"`
+	Experience        *ExperienceResult `json:"experience,omitempty"`
 }
 
 // RewardResult is a committed non-daily reward claim returned by the command engine.
@@ -108,7 +109,20 @@ type ProfileResult struct {
 	UserID         string    `json:"user_id"`
 	Balance        int64     `json:"balance"`
 	DailyStreak    uint64    `json:"daily_streak"`
+	Experience     int64     `json:"experience"`
+	Level          uint64    `json:"level"`
 	LastDailyClaim time.Time `json:"last_daily_claim,omitempty"`
+}
+
+// ExperienceResult is one committed guild-scoped XP award.
+type ExperienceResult struct {
+	GuildID           string    `json:"guild_id"`
+	UserID            string    `json:"user_id"`
+	Amount            int64     `json:"amount"`
+	Total             int64     `json:"total"`
+	Level             uint64    `json:"level"`
+	AwardedAt         time.Time `json:"awarded_at"`
+	DefinitionVersion uint64    `json:"definition_version,omitempty"`
 }
 
 // PurchaseResult is the durable result returned for one committed purchase.

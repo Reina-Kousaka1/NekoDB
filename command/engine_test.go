@@ -29,6 +29,7 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "profile", Version: 1, Kind: KindProfile, Enabled: true},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "tea-cup", Name: "Tea Cup", Price: 25}}},
 		{Name: "inventory", Version: 1, Kind: KindInventory, Enabled: true},
+		{Name: "experience", Version: 1, Kind: KindExperience, Enabled: true, RewardAmount: 10, CooldownMS: 60000},
 		{Name: "pay", Version: 1, Kind: KindTransfer, Enabled: true},
 	}
 	for _, definition := range valid {
@@ -49,11 +50,53 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		}},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "tea-cup", Name: "@everyone", Price: 1}}},
 		{Name: "weekly", Version: 1, Kind: KindWeekly, Enabled: true, RewardAmount: 0, CooldownMS: 1000},
+		{Name: "experience", Version: 1, Kind: KindExperience, Enabled: true, RewardAmount: 0, CooldownMS: 60000},
+		{Name: "experience", Version: 1, Kind: KindExperience, Enabled: true, RewardAmount: 10, CooldownMS: 59999},
 	}
 	for _, definition := range invalid {
 		if err := ValidateDefinition(definition); !errors.Is(err, ErrInvalid) {
 			t.Errorf("invalid definition %+v error=%v", definition, err)
 		}
+	}
+}
+
+func TestConfiguredExperienceCommandAwardsIdempotentlyAndReportsProfile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "experience-command.wal")
+	store, err := storage.Open(path, []byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.PutDefinition("nekotori", "economy", Definition{Name: "experience", Version: 1,
+		Kind: KindExperience, Enabled: true, RewardAmount: 10, CooldownMS: 60000}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.PutDefinition("nekotori", "economy", Definition{Name: "profile", Version: 1,
+		Kind: KindProfile, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	invocation := Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "experience", GuildID: "guild",
+		UserID: "member", IdempotencyKey: "message-1"}
+	first, err := engine.Execute(invocation)
+	if err != nil || first.Experience == nil || first.Experience.Total != 10 || first.Experience.Level != 1 {
+		t.Fatalf("experience command=%+v err=%v", first, err)
+	}
+	replay, err := engine.Execute(invocation)
+	if err != nil || !replay.Duplicate || replay.Experience == nil || replay.Experience.Total != 10 {
+		t.Fatalf("experience replay=%+v err=%v", replay, err)
+	}
+	invocation.IdempotencyKey = "message-2"
+	if _, err := engine.Execute(invocation); !errors.Is(err, economy.ErrCooldown) {
+		t.Fatalf("experience cooldown=%v", err)
+	}
+	profile, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "profile",
+		GuildID: "guild", UserID: "member"})
+	if err != nil || profile.Profile == nil || profile.Profile.Experience != 10 || profile.Profile.Level != 1 {
+		t.Fatalf("XP profile command=%+v err=%v", profile, err)
 	}
 }
 

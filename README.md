@@ -18,7 +18,8 @@ batch commits, serialized read/modify/write transactions, authenticated
 recovery, bounded prefix scans, operational counters, and durable idempotency
 receipts. A small guild-scoped virtual-economy slice supports daily, weekly,
 and work rewards with independent configured cooldowns, daily streaks, history,
-overflow protection, and idempotent retries. Fixed-price catalog purchases
+overflow protection, and idempotent retries. Versioned experience awards add
+guild-scoped XP and levels with a server-enforced cooldown. Fixed-price catalog purchases
 atomically debit wallets, update per-guild inventories, and preserve purchase
 history and idempotency receipts; catalog and inventory sizes are bounded. The
 repository also contains a development protocol v1 library, a TLS 1.3/mTLS
@@ -28,8 +29,8 @@ versioned authenticated standalone backup artifacts and restore into a new
 path, including transaction receipts and the encrypted WAL history. Cryptography
 uses AES-256-GCM and HKDF-SHA-256 from Go's standard packages. The protocol
 also exposes a native, versioned data-only command engine for daily, weekly,
-and work rewards, profile and balance reads, wallet transfers, catalog purchases,
-and inventory reads.
+and work rewards, experience awards, profile and balance reads, wallet transfers,
+catalog purchases, and inventory reads.
 An explicit admin identity registers allowlisted definitions; application identities can
 execute them only with `command-execute`. A transfer commits both wallets, history, the
 idempotency result, and the rule version in one WAL transaction.

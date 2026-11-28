@@ -21,7 +21,7 @@ namespace, command name, version, and content is idempotent. A content change
 requires a higher version. Only the compiled `economy.daily.v1`,
 `economy.weekly.v1`, `economy.work.v1`, `economy.profile.v1`,
 `economy.balance.v1`, `economy.transfer.v1`, `economy.purchase.v1`, and
-`economy.inventory.v1` kinds are accepted. Purchase catalogs are supplied as
+`economy.inventory.v1`, and `economy.experience.v1` kinds are accepted. Purchase catalogs are supplied as
 strict JSON through `--products-file` and are limited to 8 KiB. For example:
 
 ```sh
@@ -36,12 +36,19 @@ nekodb-admin command --store ./data/nekodb.wal --application nekotori-local \
 nekodb-admin command --store ./data/nekodb.wal --application nekotori-local \
   --namespace nekotori --name buy --version 1 --kind economy.purchase.v1 \
   --products-file ./config/products.json
+
+nekodb-admin command --store ./data/nekodb.wal --application nekotori-local \
+  --namespace nekotori --name experience --version 1 --kind economy.experience.v1 \
+  --reward-amount 10 --cooldown-ms 60000
 ```
 
 The purchase catalog is a JSON array such as
 `[{"id":"tea-cup","name":"Royal Tea Cup","price":35}]`. Names are
 restricted plain text and prices are positive integer Royal Ribbons. Register
 an `economy.inventory.v1` definition separately to enable inventory reads.
+Experience definitions award fixed integer XP and require a cooldown of at
+least 60,000 milliseconds. The Neko-Tori local throttle is one minute; choose
+a matching or longer NekoDB cooldown for predictable message-award behavior.
 
 Weekly and work are fixed-amount rewards with independently configured rolling
 cooldowns. The example values above are operator choices; neither reward kind

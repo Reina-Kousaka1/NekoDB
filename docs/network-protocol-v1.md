@@ -32,7 +32,7 @@ It is an early development protocol, not a stable compatibility promise.
 | `economy-daily` | authorized application namespace, `guild_id`, `user_id`, idempotency key | Atomically updates balance, daily history and durable claim result. |
 | `economy-transfer` | authorized application namespace, `guild_id`, `user_id`, `recipient_id`, positive `amount`, idempotency key | Atomically debits one wallet, credits another, and records transfer history and result. |
 | `command-register` | admin-granted namespace, target application ID, command name, versioned definition JSON | Atomically installs or updates one allowlisted data-only command definition. Definition version and content form its idempotency identity. |
-| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases also require `item_id`; mutating kinds require an idempotency key | Executes configured rewards, profile/balance reads, transfers, catalog purchases, or inventory reads. |
+| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases also require `item_id`; mutating kinds require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog purchases, or inventory reads. |
 
 The application namespace is checked against the principal policy; Discord
 guild and user identifiers are separate fields and remain strings. Economy
@@ -63,6 +63,15 @@ The `economy.inventory.v1` command reads a consistent, sorted inventory with
 at most 64 distinct item IDs. Reaching that bound fails closed; entries are
 never silently truncated. Purchases and inventory are isolated by application,
 namespace, guild, and user.
+
+The `economy.experience.v1` definition awards one fixed integer XP amount and
+enforces a per-user rolling cooldown of at least 60 seconds in each guild. The
+award, updated total, history entry, and idempotency result commit atomically.
+Replaying an event key returns its original result; a different key during
+cooldown is rejected. Levels start at 1 and follow
+`level = 1 + floor(sqrt(total_xp / 100))`; the next level begins at
+`100 * current_level²` XP. Profiles read XP and level consistently with the
+wallet and daily streak.
 
 Command definitions are stored separately for each application identity and
 namespace. Only `admin` principals with the explicit `command-register`

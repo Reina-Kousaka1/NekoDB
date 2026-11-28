@@ -396,6 +396,104 @@ func TestConcurrentPurchaseWithSameKeyDebitsOnce(t *testing.T) {
 	}
 }
 
+func TestExperienceAwardIsGuildScopedCooldownSafeAndIdempotentAcrossRestart(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "experience.wal")
+	store, engine := openTestEngine(t, path, &now)
+	config := RewardConfig{Amount: 25, Cooldown: time.Minute, DefinitionVersion: 1}
+	first, err := engine.AwardExperience("guild-1", "user-1", "message-1", config)
+	if err != nil || first.Total != 25 || first.Level != 1 || first.Duplicate {
+		t.Fatalf("first XP award=%+v err=%v", first, err)
+	}
+	replay, err := engine.AwardExperience("guild-1", "user-1", "message-1", config)
+	if err != nil || !replay.Duplicate || replay.Total != 25 || replay.AwardedAt != first.AwardedAt {
+		t.Fatalf("XP replay=%+v err=%v", replay, err)
+	}
+	if _, err := engine.AwardExperience("guild-1", "user-1", "message-2", config); !errors.Is(err, ErrCooldown) {
+		t.Fatalf("XP cooldown error=%v", err)
+	}
+	otherGuild, err := engine.AwardExperience("guild-2", "user-1", "message-1", config)
+	if err != nil || otherGuild.Total != 25 || otherGuild.Duplicate {
+		t.Fatalf("other guild XP=%+v err=%v", otherGuild, err)
+	}
+	now = now.Add(time.Minute)
+	second, err := engine.AwardExperience("guild-1", "user-1", "message-3", RewardConfig{Amount: 75, Cooldown: time.Minute, DefinitionVersion: 2})
+	if err != nil || second.Total != 100 || second.Level != 2 {
+		t.Fatalf("level-up XP award=%+v err=%v", second, err)
+	}
+	profile, err := engine.GetProfile("guild-1", "user-1")
+	if err != nil || profile.Experience != 100 || profile.Level != 2 || profile.Balance != 0 {
+		t.Fatalf("XP profile=%+v err=%v", profile, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, engine = openTestEngine(t, path, &now)
+	defer store.Close()
+	replay, err = engine.AwardExperience("guild-1", "user-1", "message-1", config)
+	if err != nil || !replay.Duplicate || replay.Total != 25 {
+		t.Fatalf("XP replay after restart=%+v err=%v", replay, err)
+	}
+	profile, err = engine.GetProfile("guild-1", "user-1")
+	if err != nil || profile.Experience != 100 || profile.Level != 2 {
+		t.Fatalf("persisted XP profile=%+v err=%v", profile, err)
+	}
+}
+
+func TestExperienceLevelUsesStableThresholds(t *testing.T) {
+	for _, test := range []struct {
+		xp   int64
+		want uint64
+	}{{0, 1}, {99, 1}, {100, 2}, {399, 2}, {400, 3}, {900, 4}, {math.MaxInt64, 303700050}} {
+		if got := ExperienceLevel(test.xp); got != test.want {
+			t.Errorf("ExperienceLevel(%d)=%d want %d", test.xp, got, test.want)
+		}
+	}
+}
+
+func TestConcurrentExperienceRetryCommitsOnce(t *testing.T) {
+	now := time.Date(2026, 11, 28, 13, 0, 0, 0, time.UTC)
+	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "experience-concurrent.wal"), &now)
+	defer store.Close()
+	const workers = 20
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var failures, duplicates int
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			result, err := engine.AwardExperience("guild", "user", "same-message", RewardConfig{
+				Amount: 15, Cooldown: time.Minute, DefinitionVersion: 1})
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil || result.Total != 15 {
+				failures++
+			} else if result.Duplicate {
+				duplicates++
+			}
+		}()
+	}
+	wg.Wait()
+	profile, err := engine.GetProfile("guild", "user")
+	if failures != 0 || duplicates != workers-1 || err != nil || profile.Experience != 15 {
+		t.Fatalf("failures=%d duplicates=%d profile=%+v err=%v", failures, duplicates, profile, err)
+	}
+}
+
+func TestExperienceAwardRejectsOverflow(t *testing.T) {
+	now := time.Date(2026, 11, 28, 14, 0, 0, 0, time.UTC)
+	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "experience-overflow.wal"), &now)
+	defer store.Close()
+	seed, _ := json.Marshal(account{Experience: math.MaxInt64, LastExperienceMS: now.Add(-time.Minute).UnixMilli()})
+	if _, err := store.Commit("seed-experience-overflow", []storage.Mutation{{Key: "economy:v1:account:g:u", Value: seed}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.AwardExperience("g", "u", "award", RewardConfig{Amount: 1, Cooldown: time.Minute, DefinitionVersion: 1}); !errors.Is(err, ErrOverflow) {
+		t.Fatalf("XP overflow error=%v", err)
+	}
+}
+
 func TestConcurrentTransfersCannotOverdrawWallet(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "nekodb.wal"), &now)

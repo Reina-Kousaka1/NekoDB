@@ -32,6 +32,8 @@ const (
 	KindPurchase = "economy.purchase.v1"
 	// KindInventory identifies a bounded guild-scoped inventory read.
 	KindInventory = "economy.inventory.v1"
+	// KindExperience identifies an idempotent guild-scoped XP award.
+	KindExperience = "economy.experience.v1"
 	// KindTransfer identifies the compiled wallet-transfer operation.
 	KindTransfer       = "economy.transfer.v1"
 	maxDefinitionBytes = 8 << 10
@@ -90,17 +92,18 @@ type Invocation struct {
 
 // Result is a typed result for one executed command definition.
 type Result struct {
-	Name              string                   `json:"name"`
-	DefinitionVersion uint64                   `json:"definition_version"`
-	Kind              string                   `json:"kind"`
-	Duplicate         bool                     `json:"duplicate,omitempty"`
-	Daily             *economy.DailyResult     `json:"daily,omitempty"`
-	Balance           *int64                   `json:"balance,omitempty"`
-	Transfer          *economy.TransferResult  `json:"transfer,omitempty"`
-	Reward            *economy.RewardResult    `json:"reward,omitempty"`
-	Profile           *economy.Profile         `json:"profile,omitempty"`
-	Purchase          *economy.PurchaseResult  `json:"purchase,omitempty"`
-	Inventory         []economy.InventoryEntry `json:"inventory,omitempty"`
+	Name              string                    `json:"name"`
+	DefinitionVersion uint64                    `json:"definition_version"`
+	Kind              string                    `json:"kind"`
+	Duplicate         bool                      `json:"duplicate,omitempty"`
+	Daily             *economy.DailyResult      `json:"daily,omitempty"`
+	Balance           *int64                    `json:"balance,omitempty"`
+	Transfer          *economy.TransferResult   `json:"transfer,omitempty"`
+	Reward            *economy.RewardResult     `json:"reward,omitempty"`
+	Profile           *economy.Profile          `json:"profile,omitempty"`
+	Purchase          *economy.PurchaseResult   `json:"purchase,omitempty"`
+	Inventory         []economy.InventoryEntry  `json:"inventory,omitempty"`
+	Experience        *economy.ExperienceResult `json:"experience,omitempty"`
 }
 
 // Engine stores command definitions and delegates execution only to its
@@ -130,6 +133,11 @@ func ValidateDefinition(definition Definition) error {
 		}
 	case KindWeekly, KindWork:
 		if definition.DailyReward != 0 || definition.RewardAmount <= 0 || len(definition.Products) != 0 || definition.CooldownMS < 1 ||
+			definition.CooldownMS > int64((365*24*time.Hour)/time.Millisecond) {
+			return ErrInvalid
+		}
+	case KindExperience:
+		if definition.DailyReward != 0 || definition.RewardAmount <= 0 || len(definition.Products) != 0 || definition.CooldownMS < int64(time.Minute/time.Millisecond) ||
 			definition.CooldownMS > int64((365*24*time.Hour)/time.Millisecond) {
 			return ErrInvalid
 		}
@@ -298,6 +306,19 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 			return Result{}, err
 		}
 		result.Inventory = inventory
+	case KindExperience:
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
+			return Result{}, ErrInvalid
+		}
+		award, err := economyEngine.AwardExperience(invocation.GuildID, invocation.UserID, invocation.IdempotencyKey,
+			economy.RewardConfig{Amount: definition.RewardAmount,
+				Cooldown:          time.Duration(definition.CooldownMS) * time.Millisecond,
+				DefinitionVersion: definition.Version})
+		if err != nil {
+			return Result{}, err
+		}
+		result.DefinitionVersion = award.DefinitionVersion
+		result.Duplicate, result.Experience = award.Duplicate, &award
 	case KindPurchase:
 		if invocation.RecipientID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" ||
 			!productID.MatchString(invocation.ItemID) {

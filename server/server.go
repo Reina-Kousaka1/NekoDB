@@ -479,6 +479,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		if result.Profile != nil {
 			response.CommandResult.Profile = &v1.ProfileResult{GuildID: result.Profile.GuildID, UserID: result.Profile.UserID,
 				Balance: result.Profile.Balance, DailyStreak: result.Profile.DailyStreak,
+				Experience: result.Profile.Experience, Level: result.Profile.Level,
 				LastDailyClaim: result.Profile.LastDailyClaim}
 		}
 		if result.Purchase != nil {
@@ -492,6 +493,12 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			for i, item := range result.Inventory {
 				response.CommandResult.Inventory[i] = v1.InventoryItem{ItemID: item.ItemID, Quantity: item.Quantity}
 			}
+		}
+		if result.Experience != nil {
+			response.CommandResult.Experience = &v1.ExperienceResult{GuildID: result.Experience.GuildID,
+				UserID: result.Experience.UserID, Amount: result.Experience.Amount, Total: result.Experience.Total,
+				Level: result.Experience.Level, AwardedAt: result.Experience.AwardedAt,
+				DefinitionVersion: result.Experience.DefinitionVersion}
 		}
 		return response
 	case "economy-balance":

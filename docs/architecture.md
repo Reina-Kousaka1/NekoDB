@@ -42,6 +42,11 @@ and compatibility references only.
   per-user inventory, append purchase history, and persist a stable
   idempotency result. Inventory reads are consistent, sorted, and fail closed
   above the fixed 64-item bound. Product labels are validated plain text.
+- Experience awards atomically update the guild-scoped account, award history,
+  and durable idempotency receipt. The configured award is fixed per event,
+  and command definitions enforce at least a 60-second per-user cooldown.
+  Profile level is `1 + floor(sqrt(total_xp / 100))`; level `L+1` begins at
+  `100 * L²` total XP. Existing account records default to zero XP and level 1.
 - Storage status reports sequence, live key count, receipt count, WAL bytes,
   and readiness without exposing stored values.
 - A versioned JSON protocol library provides length-prefixed, bounded frames.
@@ -56,7 +61,8 @@ and compatibility references only.
 - Protocol v1 offers direct daily-reward, balance, and guild-scoped transfer
   operations through explicit principal grants. Versioned command execution
   also supports configured daily, weekly, and work rewards, profile reads,
-  balance reads, transfers, fixed-price purchases, and inventory reads. The
+  balance reads, transfers, fixed-price purchases, inventory reads, and XP
+  awards. The
   guild ID is separate from the app policy
   namespace; each mutation atomically writes all affected balances, history,
   and its durable idempotency receipt.
@@ -66,8 +72,8 @@ and compatibility references only.
   required before serving such a store.
 - The native command engine stores versioned, application-and-namespace-scoped
   data-only definitions. Its compiled allowlist contains daily, weekly, and
-  work rewards, profile and balance reads, wallet transfers, catalog purchases,
-  and inventory reads;
+  work rewards, XP awards, profile and balance reads, wallet transfers, catalog
+  purchases, and inventory reads;
   arbitrary scripts and expression evaluation are not supported. A separately
   authorized admin principal can register definitions only for explicitly
   allowlisted application IDs.
@@ -109,7 +115,7 @@ CI image build, but no published package or local Docker runtime verification.
 There is no certificate provisioning or live rotation, MVCC, range indexes,
 cross-collection transactions, compact snapshots/checkpoints, backup generations
 or retention, compaction, or complete
-economy. Command definitions currently support eight compiled economy kinds;
+economy. Command definitions currently support nine compiled economy kinds;
 moderation and arbitrary
 user-defined logic are not implemented. Backup v1 copies the full WAL up to the
 256 MiB store cap. The server/client packages have local synthetic-certificate
@@ -128,6 +134,7 @@ file permissions, storage compaction, live certificate rotation, protocol
 fuzzing, server lifecycle packaging, and recovery qualification under hardware
 failures. Purchase-specific checks considered transaction atomicity across
 wallet/history/inventory/receipt, stable replay semantics, item-key scoping,
-nonnegative balances, integer overflow, restricted product labels, and bounded
-catalog/inventory sizes. The offline catalog loader rejects symlinks,
+nonnegative balances and XP, integer overflow, level threshold boundaries,
+restricted product labels, bounded XP cooldowns, and bounded catalog/inventory
+sizes. The offline catalog loader rejects symlinks,
 non-regular files, unknown JSON fields, trailing data, and files over 8 KiB.
