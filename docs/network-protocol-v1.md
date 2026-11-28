@@ -39,9 +39,11 @@ guild and user identifiers are separate fields and remain strings. Economy
 records are isolated by both the authenticated application identity and the
 authorized namespace, as are ordinary key-value records. A repeated daily
 claim with the same idempotency key returns its original committed result; a
-different key during cooldown is rejected. The reward and cooldown are
-configured by `NEKODB_DAILY_REWARD` and `NEKODB_DAILY_COOLDOWN` (defaults: 100
-and 24 hours). Only application/admin principals explicitly granted these
+different key during cooldown is rejected. For the legacy `economy-daily`
+operation, reward and cooldown are configured by `NEKODB_DAILY_REWARD` and
+`NEKODB_DAILY_COOLDOWN` (defaults: 100 and 24 hours). For `command-execute`, the
+stored versioned definition controls those values. Only application/admin
+principals explicitly granted these
 operations can claim or transfer; read-only/controller roles may be granted
 the balance read but cannot mutate wallets. Transfers require distinct users,
 reject insufficient funds and overflow, and cannot cross guild boundaries.
