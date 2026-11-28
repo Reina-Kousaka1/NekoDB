@@ -56,7 +56,8 @@ and compatibility references only.
 - Protocol v1 offers direct daily-reward, balance, and guild-scoped transfer
   operations through explicit principal grants. Versioned command execution
   also supports configured daily, weekly, and work rewards, profile reads,
-  balance reads, and transfers. The guild ID is separate from the app policy
+  balance reads, transfers, fixed-price purchases, and inventory reads. The
+  guild ID is separate from the app policy
   namespace; each mutation atomically writes all affected balances, history,
   and its durable idempotency receipt.
 - Network economy state is isolated by both authenticated application identity
@@ -105,10 +106,11 @@ production claims.
 
 There is a multi-architecture Dockerfile, local Neko-Tori Compose stack, and
 CI image build, but no published package or local Docker runtime verification.
-There is no certificate provisioning or live rotation, MVCC, range indexes, cross-collection transactions, compact
-snapshots/checkpoints, backup generations or retention, compaction, a general
-purpose command registry, or complete economy. Command definitions currently
-  support only the six built-in economy kinds; moderation and arbitrary
+There is no certificate provisioning or live rotation, MVCC, range indexes,
+cross-collection transactions, compact snapshots/checkpoints, backup generations
+or retention, compaction, or complete
+economy. Command definitions currently support eight compiled economy kinds;
+moderation and arbitrary
 user-defined logic are not implemented. Backup v1 copies the full WAL up to the
 256 MiB store cap. The server/client packages have local synthetic-certificate
 integration coverage only. No production-readiness or performance claim is
