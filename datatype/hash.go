@@ -13,9 +13,12 @@ import (
 )
 
 var (
+	// ErrInvalidHashField indicates that a hash name or field is invalid.
 	ErrInvalidHashField = errors.New("NekoDB hash field is invalid")
-	ErrHashCorrupt      = errors.New("NekoDB hash value is corrupt")
-	ErrHashLimit        = errors.New("NekoDB hash size limit exceeded")
+	// ErrHashCorrupt indicates that a persisted hash record is malformed.
+	ErrHashCorrupt = errors.New("NekoDB hash value is corrupt")
+	// ErrHashLimit indicates that a hash exceeds its configured field or byte bound.
+	ErrHashLimit = errors.New("NekoDB hash size limit exceeded")
 )
 
 const (
