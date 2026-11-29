@@ -16,8 +16,11 @@ import (
 )
 
 var (
-	ErrInvalidName     = errors.New("NekoDB counter name is invalid")
-	ErrCounterCorrupt  = errors.New("NekoDB counter value is corrupt")
+	// ErrInvalidName indicates that a persistent data type name is invalid.
+	ErrInvalidName = errors.New("NekoDB data type name is invalid")
+	// ErrCounterCorrupt indicates that a persisted counter has an invalid encoding.
+	ErrCounterCorrupt = errors.New("NekoDB counter value is corrupt")
+	// ErrCounterOverflow indicates that an increment exceeds the signed 64-bit range.
 	ErrCounterOverflow = errors.New("NekoDB counter would overflow")
 )
 

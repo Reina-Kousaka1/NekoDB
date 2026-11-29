@@ -58,9 +58,22 @@ Names should include application and guild scopes, for example
 `app/nekotori/guild/456/profile`. Applications must not write directly to the
 reserved `_datatype/hash/` or `_datatype/hash-result/` key prefixes.
 
+## Sets
+
+`datatype.NewSets(store)` creates a bounded persistent set view.
+`Sets.Add` and `Sets.Remove` return whether membership changed, and
+`Sets.Members` returns a sorted copy. Each mutation stores its boolean result
+with its idempotency receipt, so a replay reports the result at the original
+commit even if membership later changes. A set holds at most 256 UTF-8 members;
+member strings are limited to 192 bytes and must not contain control
+characters. Empty sets are represented by an absent key. Duplicate and
+unsorted persisted members are treated as corruption. Callers should include
+application and guild identifiers in set names. Do not write directly to the
+reserved `_datatype/set/` or `_datatype/set-result/` key prefixes.
+
 ## Remaining data types
 
-Persistent lists, sets, and sorted sets are not implemented yet. They must use
+Persistent lists and sorted sets are not implemented yet. They must use
 transactional bounded operations and restart-recovery tests before being
 described as supported. NekoDB currently does not provide a general query
 planner or MVCC snapshots. Counters and hashes are local Go storage primitives
