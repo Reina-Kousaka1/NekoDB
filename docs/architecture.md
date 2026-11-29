@@ -188,9 +188,10 @@ unauthenticated, or malformed records rather than silently truncating data.
 
 The initial store is capped at 256 MiB, individual transaction frames at 8
 MiB, live keys at 250,000, and retained idempotency receipts at 100,000. When a
-limit is reached, new writes fail closed. Safe compaction and receipt pruning
-are not implemented, so these bounds require planned maintenance before
-sustained use.
+limit is reached, new writes fail closed. Offline compaction can publish a
+verified compact generation to a new path, and compact backups are supported.
+Active-WAL replacement and receipt pruning are not implemented; operators must
+plan maintenance before any of these bounds are reached.
 
 The local `Store.Stats` API and offline `nekodb-admin stats` report the
 authenticated header/checkpoint base separately from appended WAL frames and
@@ -245,15 +246,16 @@ fuzzing or recovery qualification under hardware failures.
 There is a multi-architecture Dockerfile, local Neko-Tori Compose stack, and
 CI image build, but no published package or local Docker runtime verification.
 There is no certificate provisioning or live rotation, MVCC,
-automatic or in-place active-WAL compaction, WAL pruning, external rollback trust anchor, or
-scheduled backup service. Backup generation retention is available only as an
+automatic active-WAL compaction or in-place generation activation, WAL or
+receipt pruning, external rollback trust anchor, or scheduled backup service.
+Backup generation retention is available only as an
 explicit operator action. The implemented economy is a bounded set of documented, compiled
 operations; arbitrary user-defined rules and additional economy features are
 not implemented. Moderation case storage records an already-authorized outcome,
 but Discord authorization/actions and automated case reconciliation are not
 part of NekoDB. Full-WAL backup mode copies up to the 256 MiB store cap;
-compact backups preserve current state and receipts while omitting superseded frames. The
-server/client packages have local synthetic-certificate integration coverage
+compact backups preserve current state and receipts while omitting superseded
+frames. The server/client packages have local synthetic-certificate integration coverage
 only. No production-readiness or performance claim is made.
 
 ## Architecture self-review
@@ -264,9 +266,10 @@ header and frames; strict replay; sync before acknowledgment; unknown commit
 outcomes poison the handle; bounded record/file/key/receipt sizes; read-set
 validation for successful and rejected transactions; and no plaintext
 fallback. Remaining high-risk gaps include network-filesystem lock semantics,
-key provisioning and file permissions, storage compaction, live certificate
-rotation, sustained protocol and WAL-recovery fuzzing, server lifecycle packaging, and recovery
-qualification under hardware failures. The local review also checked
+key provisioning and file permissions, active-WAL activation and receipt
+retention, live certificate rotation, sustained protocol and WAL-recovery
+fuzzing, server lifecycle packaging, and recovery qualification under hardware
+failures. The local review also checked
 no-follow store/config opens, bounded configuration reads, and Unix store-mode
 enforcement; Windows ACLs and Unix parent-directory trust remain external
 operator responsibilities. Purchase-specific checks considered

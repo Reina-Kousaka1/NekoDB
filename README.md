@@ -115,7 +115,8 @@ require explicit per-operation grants and durable idempotency keys; protocol
 reads remain bounded and scoped by application identity, namespace, and guild.
 
 Not implemented yet: MVCC,
-automatic or in-place active-WAL compaction and WAL pruning, live certificate/key rotation,
+automatic active-WAL compaction, in-place generation activation, WAL pruning,
+live certificate/key rotation,
 Discord moderation actions, Discord-side moderation permission checks,
 automated case reconciliation, business command kinds beyond the current
 economy and case-recording allowlist, and production deployment. NekoDB records
@@ -123,7 +124,8 @@ an already-authorized moderation outcome; it does not perform Discord actions.
 Compact checkpoint and backup creation are explicit offline operations; they
 preserve current state and all idempotency receipts but not superseded raw WAL
 frames. Full-WAL backups remain available for operators who need the original
-frame history. The current format fails closed when recovery encounters corruption. Its configured lifecycle has been
+frame history. The current format fails closed when recovery encounters
+corruption. Its configured lifecycle has been
 exercised locally with synthetic certificates, a temporary store, and no
 external service. This is not a production-ready database.
 
