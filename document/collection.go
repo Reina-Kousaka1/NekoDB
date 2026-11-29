@@ -162,15 +162,15 @@ func (c *Collection) deleteExpiredAt(transactionID string, now time.Time, limit 
 				if !identifierPattern.MatchString(rest) {
 					return storage.ErrCorrupt
 				}
+				if _, exists := tx.Get(documentKey(c.name, rest)); !exists {
+					return storage.ErrCorrupt
+				}
 				expiresAt, err := parseExpiration(entry.Value)
 				if err != nil {
 					return err
 				}
 				if expiresAt.After(now) {
 					continue
-				}
-				if _, exists := tx.Get(documentKey(c.name, rest)); !exists {
-					return storage.ErrCorrupt
 				}
 				version, err := readVersion(tx, c.name, rest)
 				if err != nil {
@@ -466,16 +466,16 @@ func (c *Collection) Find(field string, value any) ([]Document, error) {
 		}
 		result = make([]Document, 0, len(ids))
 		for _, id := range ids {
+			data, exists := tx.Get(documentKey(c.name, id))
+			if !exists {
+				return storage.ErrCorrupt
+			}
 			expiresAt, hasExpiration, err := readExpiration(tx, c.name, id)
 			if err != nil {
 				return err
 			}
 			if hasExpiration && !expiresAt.After(now) {
 				continue
-			}
-			data, exists := tx.Get(documentKey(c.name, id))
-			if !exists {
-				return storage.ErrCorrupt
 			}
 			version, err := readVersion(tx, c.name, id)
 			if err != nil {
@@ -546,16 +546,16 @@ func (c *Collection) FindRange(field string, lower, upper *RangeBound) ([]Docume
 				if upper != nil && (valueKey > upperKey || (!upper.Inclusive && valueKey == upperKey)) {
 					continue
 				}
+				data, exists := tx.Get(documentKey(c.name, id))
+				if !exists {
+					return storage.ErrCorrupt
+				}
 				expiresAt, hasExpiration, err := readExpiration(tx, c.name, id)
 				if err != nil {
 					return err
 				}
 				if hasExpiration && !expiresAt.After(now) {
 					continue
-				}
-				data, exists := tx.Get(documentKey(c.name, id))
-				if !exists {
-					return storage.ErrCorrupt
 				}
 				fields, _, err := decodeObject(data)
 				if err != nil {

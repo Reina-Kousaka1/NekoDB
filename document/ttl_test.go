@@ -104,3 +104,29 @@ func TestTTLValidationAndCorruptMetadataFailClosed(t *testing.T) {
 		t.Fatalf("corrupt TTL metadata Get error=%v", err)
 	}
 }
+
+func TestExpiredOrphanIndexAndTTLMetadataFailClosed(t *testing.T) {
+	store, _ := openTestStore(t)
+	items, err := Open(store, "sessions", []Index{{Field: "token"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := scalarValue("orphan-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expired := time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano)
+	_, err = store.Commit("inject-orphan-records", []storage.Mutation{
+		{Key: indexPrefix("sessions", "token", value) + "missing-session", Value: []byte("missing-session")},
+		{Key: expirationKey("sessions", "missing-session"), Value: []byte(expired)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := items.Find("token", "orphan-token"); !errors.Is(err, storage.ErrCorrupt) {
+		t.Fatalf("Find error for expired orphan=%v", err)
+	}
+	if _, err := items.deleteExpiredAt("cleanup-orphan", time.Now().UTC(), 1); !errors.Is(err, storage.ErrCorrupt) {
+		t.Fatalf("cleanup error for expired orphan=%v", err)
+	}
+}
