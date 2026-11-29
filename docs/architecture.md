@@ -66,10 +66,6 @@ and compatibility references only.
   amount, decrements the purchased item, and stores refund history, replay
   receipt, and a permanent refunded marker. The reference is the original
   purchase idempotency key; another refund key cannot apply a second credit.
-- A purchase can be refunded once. Refund atomically credits its original
-  amount, decrements the purchased item, and stores refund history, replay
-  receipt, and a permanent refunded marker. The reference is the original
-  purchase idempotency key; another refund key cannot apply a second credit.
 - Experience awards atomically update the guild-scoped account, award history,
   and durable idempotency receipt. The configured award is fixed per event,
   and command definitions enforce at least a 60-second per-user cooldown.
@@ -176,14 +172,14 @@ material, or preserve raw WAL frames; see `docs/key-migration.md`.
 There is a multi-architecture Dockerfile, local Neko-Tori Compose stack, and
 CI image build, but no published package or local Docker runtime verification.
 There is no certificate provisioning or live rotation, MVCC,
-in-place/automatic compaction, WAL pruning,
-backup generations or retention, or complete
-economy. Command definitions currently support ten compiled economy kinds;
-moderation and arbitrary
-user-defined logic are not implemented. Backup v1 copies the full WAL up to the
-256 MiB store cap. The server/client packages have local synthetic-certificate
-integration coverage only. No production-readiness or performance claim is
-made.
+in-place/automatic compaction, WAL pruning, backup generations, or retention
+policy. The implemented economy is a bounded set of documented, compiled
+operations; arbitrary user-defined rules and additional economy features are
+not implemented. Moderation case storage records an already-authorized outcome,
+but Discord authorization/actions and case-history queries are not part of
+NekoDB. Backup v1 copies the full WAL up to the 256 MiB store cap. The
+server/client packages have local synthetic-certificate integration coverage
+only. No production-readiness or performance claim is made.
 
 ## Architecture self-review
 
