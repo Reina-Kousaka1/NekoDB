@@ -20,8 +20,11 @@ and compatibility references only.
   state before the serialized WAL append. Conflicts are retried internally up
   to a fixed bound of 64 attempts; exhausted conflicts return a distinct error
   without a commit. Callbacks must be deterministic and free of external
-  side-effects because they may run repeatedly. Durable receipts are checked
-  before running a callback for an already committed request.
+  side-effects because they may run repeatedly. Read sets are validated before
+  returning callback errors as well as before committing, and a concurrent
+  matching receipt takes precedence over a stale callback error. Durable
+  receipts are checked before running a callback for an already committed
+  request.
 - Bounded lexical prefix scans return copied values. Paging is not a stable
   snapshot across concurrent writes.
 - `document` implements versioned JSON collections with durable schema
@@ -138,14 +141,15 @@ made.
 No separate Architect tool is available here. This is a documented
 self-review, not an independent review. Checks considered: authenticated
 header and frames; strict replay; sync before acknowledgment; unknown commit
-outcomes poison the handle; bounded record/file/key/receipt sizes; read/write
-callbacks execute under the store lock; and no plaintext fallback. Remaining
-high-risk gaps include network-filesystem lock semantics, key provisioning and
-file permissions, storage compaction, live certificate rotation, protocol
-fuzzing, server lifecycle packaging, and recovery qualification under hardware
-failures. Purchase-specific checks considered transaction atomicity across
-wallet/history/inventory/receipt, stable replay semantics, item-key scoping,
-nonnegative balances and XP, integer overflow, level threshold boundaries,
-restricted product labels, bounded XP cooldowns, and bounded catalog/inventory
-sizes. The offline catalog loader rejects symlinks,
-non-regular files, unknown JSON fields, trailing data, and files over 8 KiB.
+outcomes poison the handle; bounded record/file/key/receipt sizes; read-set
+validation for successful and rejected transactions; and no plaintext
+fallback. Remaining high-risk gaps include network-filesystem lock semantics,
+key provisioning and file permissions, storage compaction, live certificate
+rotation, protocol fuzzing, server lifecycle packaging, and recovery
+qualification under hardware failures. Purchase-specific checks considered
+transaction atomicity across wallet/history/inventory/receipt, stable replay
+semantics, item-key scoping, nonnegative balances and XP, integer overflow,
+level threshold boundaries, restricted product labels, bounded XP cooldowns,
+and bounded catalog/inventory sizes. The offline catalog loader rejects
+symlinks, non-regular files, unknown JSON fields, trailing data, and files
+over 8 KiB.

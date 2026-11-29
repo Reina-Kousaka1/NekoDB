@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -444,6 +445,100 @@ func TestTransactDetectsReadWriteAndScanPhantomConflicts(t *testing.T) {
 			t.Fatalf("scan phantom summary=%q ok=%v err=%v", count, ok, err)
 		}
 	})
+}
+
+func TestTransactValidatesReadSetBeforeReturningCallbackError(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "store.wal"), testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.Commit("seed-gate", []Mutation{{Key: "gate", Value: []byte("closed")}}); err != nil {
+		t.Fatal(err)
+	}
+
+	ready := make(chan struct{})
+	release := make(chan struct{})
+	result := make(chan error, 1)
+	var attempts atomic.Int32
+	go func() {
+		_, err := s.Transact("gate-operation", fmt.Sprintf("%064x", 31), func(tx ReadTx) ([]Mutation, error) {
+			attempt := attempts.Add(1)
+			value, ok := tx.Get("gate")
+			if !ok {
+				return nil, ErrCorrupt
+			}
+			if attempt == 1 {
+				close(ready)
+				<-release
+			}
+			if string(value) == "closed" {
+				return nil, errors.New("gate is closed")
+			}
+			return []Mutation{{Key: "result", Value: []byte("opened")}}, nil
+		})
+		result <- err
+	}()
+	<-ready
+	if _, err := s.Commit("open-gate", []Mutation{{Key: "gate", Value: []byte("open")}}); err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-result; err != nil {
+		t.Fatalf("transaction did not retry from a stale callback error: %v", err)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("callback attempts=%d, want 2", got)
+	}
+	if value, ok, err := s.Get("result"); err != nil || !ok || string(value) != "opened" {
+		t.Fatalf("result=%q ok=%v err=%v", value, ok, err)
+	}
+}
+
+func TestTransactCallbackErrorReturnsPriorConcurrentReceipt(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "store.wal"), testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.Commit("seed-duplicate", []Mutation{{Key: "state", Value: []byte("before")}}); err != nil {
+		t.Fatal(err)
+	}
+
+	ready := make(chan struct{})
+	release := make(chan struct{})
+	result := make(chan struct {
+		receipt Receipt
+		err     error
+	}, 1)
+	go func() {
+		receipt, err := s.Transact("concurrent-id", fmt.Sprintf("%064x", 32), func(tx ReadTx) ([]Mutation, error) {
+			if _, ok := tx.Get("state"); !ok {
+				return nil, ErrCorrupt
+			}
+			close(ready)
+			<-release
+			return nil, errors.New("business precondition failed")
+		})
+		result <- struct {
+			receipt Receipt
+			err     error
+		}{receipt, err}
+	}()
+	<-ready
+	committed, err := s.Transact("concurrent-id", fmt.Sprintf("%064x", 32), func(ReadTx) ([]Mutation, error) {
+		return []Mutation{{Key: "state", Value: []byte("after")}}, nil
+	})
+	if err != nil || committed.Duplicate {
+		close(release)
+		t.Fatalf("initial commit receipt=%+v err=%v", committed, err)
+	}
+	close(release)
+	duplicate := <-result
+	if duplicate.err != nil || !duplicate.receipt.Duplicate || duplicate.receipt.Sequence != committed.Sequence {
+		t.Fatalf("concurrent retry receipt=%+v err=%v; want committed duplicate", duplicate.receipt, duplicate.err)
+	}
 }
 
 func TestTransactBoundsTrackedReadsAndScans(t *testing.T) {

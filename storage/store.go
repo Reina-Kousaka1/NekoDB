@@ -594,12 +594,31 @@ func (s *Store) transactAttempt(id, requestDigest string, build func(ReadTx) ([]
 	}
 	s.mu.RUnlock()
 	tracker := &readTracker{reads: make(map[string]readObservation)}
-	mutations, err := build(ReadTx{store: s, tracker: tracker})
-	if err != nil {
-		return Receipt{}, err
-	}
+	mutations, buildErr := build(ReadTx{store: s, tracker: tracker})
 	if err := tracker.failure(); err != nil {
 		return Receipt{}, err
+	}
+	if buildErr != nil {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		if s.closed {
+			return Receipt{}, ErrClosed
+		}
+		if s.poisoned {
+			return Receipt{}, ErrOutcomeUnknown
+		}
+		if prior, ok := s.receipts[id]; ok {
+			if prior.requestDigest != requestDigest {
+				return Receipt{}, ErrIdempotencyConflict
+			}
+			receipt := prior.receipt
+			receipt.Duplicate = true
+			return receipt, nil
+		}
+		if err := tracker.validate(s.values); err != nil {
+			return Receipt{}, err
+		}
+		return Receipt{}, buildErr
 	}
 	if err := validateMutationRequest(id, mutations); err != nil {
 		return Receipt{}, err
