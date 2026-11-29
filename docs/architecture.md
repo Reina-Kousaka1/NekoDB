@@ -81,6 +81,10 @@ and compatibility references only.
   validates every item against the current allowlist and owned inventory, then
   replaces all equipped slots with one idempotent WAL transaction. Preset
   listing, saving, applying, and deletion never cross guild or user boundaries.
+- Purchase catalog definitions may carry validated, versioned nail design
+  metadata (colors, shape, length, design, finish, rarity, and optional season).
+  Catalog reads expose this data to clients; inventory ownership, purchase
+  receipts, and wardrobe equipment continue through the existing atomic paths.
 - Experience awards atomically update the guild-scoped account, award history,
   and durable idempotency receipt. The configured award is fixed per event,
   and command definitions enforce at least a 60-second per-user cooldown.

@@ -9,6 +9,7 @@ import (
 
 	"github.com/Reina-Kousaka1/NekoDB/economy"
 	"github.com/Reina-Kousaka1/NekoDB/moderation"
+	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
 
@@ -29,6 +30,9 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "balance", Version: 1, Kind: KindBalance, Enabled: true},
 		{Name: "profile", Version: 1, Kind: KindProfile, Enabled: true},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "tea-cup", Name: "Tea Cup", Price: 25}}},
+		{Name: "nails", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "moonlit", Name: "Moonlit Nails", Price: 35,
+			Category: "nails", NailDesign: &v1.NailDesign{Colors: []string{"#AABBCC"}, Shape: "almond", Length: "short",
+				Design: "Moonlit shimmer", Finish: "chrome", Rarity: "rare", Season: "winter"}}}},
 		{Name: "inventory", Version: 1, Kind: KindInventory, Enabled: true},
 		{Name: "wardrobe", Version: 1, Kind: KindWardrobe, Enabled: true,
 			Products: []Product{{ID: "moon-bow", Name: "Moon Bow", Slot: "head"}}},
@@ -61,11 +65,43 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "limited", Name: "Limited Item", Price: 1, StockLimit: -1}}},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true,
 			Products: []Product{{ID: "limited", Name: "Limited Item", Price: 1, StockLimit: economy.MaxCatalogStockLimit + 1}}},
+		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "nail", Name: "Nail", Price: 1, Category: "nails"}}},
+		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "nail", Name: "Nail", Price: 1,
+			Category: "nails", NailDesign: &v1.NailDesign{Colors: []string{"red"}, Shape: "almond", Length: "short", Design: "Bright", Finish: "glossy", Rarity: "common"}}}},
+		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "nail", Name: "Nail", Price: 1,
+			Category: "nails", NailDesign: &v1.NailDesign{Colors: []string{"#AABBCC"}, Shape: "unknown", Length: "short", Design: "Bright", Finish: "glossy", Rarity: "common"}}}},
+		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "nail", Name: "Nail", Price: 1,
+			Category: "nails", NailDesign: &v1.NailDesign{Colors: []string{"#AABBCC"}, Shape: "almond", Length: "short", Design: "Bright", Finish: "glossy", Rarity: "common", Season: "monsoon"}}}},
 	}
 	for _, definition := range invalid {
 		if err := ValidateDefinition(definition); !errors.Is(err, ErrInvalid) {
 			t.Errorf("invalid definition %+v error=%v", definition, err)
 		}
+	}
+}
+
+func TestNailCatalogReturnsValidatedMetadataWithoutChangingPurchaseState(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "nail-catalog.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	design := &v1.NailDesign{Colors: []string{"#B7D6F2", "#F3E8FF"}, Shape: "almond", Length: "short",
+		Design: "Ribbon shimmer", Finish: "pearl", Rarity: "rare", Season: "winter"}
+	definition := Definition{Name: "buy", Version: 3, Kind: KindPurchase, Enabled: true,
+		Products: []Product{{ID: "ribbon-nails", Name: "Ribbon Nails", Price: 40, Category: "nails", NailDesign: design}}}
+	if _, err := engine.PutDefinition("nekotori", "shop", definition); err != nil {
+		t.Fatal(err)
+	}
+	result, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "shop", Name: "buy", GuildID: "guild-1", UserID: "user-1"})
+	if err != nil || len(result.Catalog) != 1 || result.Catalog[0].Category != "nails" || result.Catalog[0].NailDesign == nil ||
+		result.Catalog[0].NailDesign.Design != design.Design || len(result.Catalog[0].NailDesign.Colors) != 2 {
+		t.Fatalf("nail catalog=%+v err=%v", result.Catalog, err)
+	}
+	result.Catalog[0].NailDesign.Colors[0] = "#000000"
+	if design.Colors[0] != "#B7D6F2" {
+		t.Fatal("catalog result shares mutable color storage with the registered definition")
 	}
 }
 

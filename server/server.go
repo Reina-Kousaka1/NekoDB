@@ -562,7 +562,8 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			response.CommandResult.Catalog = make([]v1.CatalogProduct, len(result.Catalog))
 			for i, product := range result.Catalog {
 				response.CommandResult.Catalog[i] = v1.CatalogProduct{ID: product.ID, Name: product.Name, Price: product.Price,
-					StockLimit: product.StockLimit, RemainingStock: product.RemainingStock}
+					StockLimit: product.StockLimit, RemainingStock: product.RemainingStock,
+					Category: product.Category, NailDesign: product.NailDesign}
 			}
 		}
 		if result.Inventory != nil {
@@ -904,7 +905,8 @@ func commandProducts(products []v1.CatalogProduct) []command.Product {
 	}
 	result := make([]command.Product, len(products))
 	for i, product := range products {
-		result[i] = command.Product{ID: product.ID, Name: product.Name, Price: product.Price, StockLimit: product.StockLimit, Slot: product.Slot}
+		result[i] = command.Product{ID: product.ID, Name: product.Name, Price: product.Price, StockLimit: product.StockLimit,
+			Slot: product.Slot, Category: product.Category, NailDesign: product.NailDesign}
 	}
 	return result
 }

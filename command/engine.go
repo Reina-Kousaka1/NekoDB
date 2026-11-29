@@ -16,6 +16,7 @@ import (
 
 	"github.com/Reina-Kousaka1/NekoDB/economy"
 	"github.com/Reina-Kousaka1/NekoDB/moderation"
+	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
 
@@ -65,6 +66,7 @@ var entityID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
 var commandName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 var productID = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 var productName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.'!?+-]{0,63}$`)
+var nailColor = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
 
 // Definition describes a supported business operation without executable code.
 // Version must increase whenever a stored definition changes.
@@ -81,22 +83,26 @@ type Definition struct {
 
 // Product defines a fixed-price catalog entry accepted by a purchase command.
 type Product struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Price      int64  `json:"price"`
-	StockLimit int64  `json:"stock_limit,omitempty"`
-	Slot       string `json:"slot,omitempty"`
+	ID         string         `json:"id"`
+	Name       string         `json:"name"`
+	Price      int64          `json:"price"`
+	StockLimit int64          `json:"stock_limit,omitempty"`
+	Slot       string         `json:"slot,omitempty"`
+	Category   string         `json:"category,omitempty"`
+	NailDesign *v1.NailDesign `json:"nail_design,omitempty"`
 }
 
 // CatalogEntry is a configured product with stock availability from one
 // consistent guild-scoped store view.
 type CatalogEntry struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	Price          int64  `json:"price"`
-	StockLimit     int64  `json:"stock_limit,omitempty"`
-	RemainingStock int64  `json:"remaining_stock,omitempty"`
-	Slot           string `json:"slot,omitempty"`
+	ID             string         `json:"id"`
+	Name           string         `json:"name"`
+	Price          int64          `json:"price"`
+	StockLimit     int64          `json:"stock_limit,omitempty"`
+	RemainingStock int64          `json:"remaining_stock,omitempty"`
+	Slot           string         `json:"slot,omitempty"`
+	Category       string         `json:"category,omitempty"`
+	NailDesign     *v1.NailDesign `json:"nail_design,omitempty"`
 }
 
 // Invocation contains identifiers already authenticated and authorized by the
@@ -191,7 +197,8 @@ func ValidateDefinition(definition Definition) error {
 		seen := make(map[string]struct{}, len(definition.Products))
 		for _, product := range definition.Products {
 			if !productID.MatchString(product.ID) || !validProductName(product.Name) || product.Price <= 0 ||
-				product.StockLimit < 0 || product.StockLimit > economy.MaxCatalogStockLimit || product.Slot != "" {
+				product.StockLimit < 0 || product.StockLimit > economy.MaxCatalogStockLimit || product.Slot != "" ||
+				!validProductCategory(product.Category, product.NailDesign) {
 				return ErrInvalid
 			}
 			if _, exists := seen[product.ID]; exists {
@@ -207,7 +214,7 @@ func ValidateDefinition(definition Definition) error {
 		seen := make(map[string]struct{}, len(definition.Products))
 		for _, product := range definition.Products {
 			if !productID.MatchString(product.ID) || !validProductName(product.Name) || product.Price != 0 ||
-				product.StockLimit != 0 || !economy.ValidWardrobeSlot(product.Slot) {
+				product.StockLimit != 0 || !economy.ValidWardrobeSlot(product.Slot) || product.Category != "" || product.NailDesign != nil {
 				return ErrInvalid
 			}
 			if _, exists := seen[product.ID]; exists {
@@ -231,6 +238,35 @@ func ValidateDefinition(definition Definition) error {
 		return ErrInvalid
 	}
 	return nil
+}
+
+func validProductCategory(category string, nails *v1.NailDesign) bool {
+	if category == "" {
+		return nails == nil
+	}
+	if category != "nails" || nails == nil || len(nails.Colors) == 0 || len(nails.Colors) > 4 ||
+		!validNailEnum(nails.Shape, "almond", "coffin", "oval", "square", "stiletto") ||
+		!validNailEnum(nails.Length, "short", "medium", "long") || !validProductName(nails.Design) ||
+		!validNailEnum(nails.Finish, "glossy", "matte", "chrome", "pearl", "cat-eye", "french") ||
+		!validNailEnum(nails.Rarity, "common", "uncommon", "rare", "epic", "legendary") ||
+		(nails.Season != "" && !validNailEnum(nails.Season, "spring", "summer", "autumn", "winter")) {
+		return false
+	}
+	for _, color := range nails.Colors {
+		if !nailColor.MatchString(color) {
+			return false
+		}
+	}
+	return true
+}
+
+func validNailEnum(value string, allowed ...string) bool {
+	for _, candidate := range allowed {
+		if value == candidate {
+			return true
+		}
+	}
+	return false
 }
 
 func validProductName(name string) bool {
@@ -499,7 +535,8 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 			result.Catalog = make([]CatalogEntry, len(definition.Products))
 			for i, product := range definition.Products {
 				result.Catalog[i] = CatalogEntry{ID: product.ID, Name: product.Name, Price: product.Price,
-					StockLimit: product.StockLimit, RemainingStock: availability[i].Remaining}
+					StockLimit: product.StockLimit, RemainingStock: availability[i].Remaining,
+					Category: product.Category, NailDesign: cloneNailDesign(product.NailDesign)}
 			}
 			sort.Slice(result.Catalog, func(i, j int) bool { return result.Catalog[i].ID < result.Catalog[j].ID })
 			break
@@ -615,6 +652,15 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		return Result{}, storage.ErrCorrupt
 	}
 	return result, nil
+}
+
+func cloneNailDesign(design *v1.NailDesign) *v1.NailDesign {
+	if design == nil {
+		return nil
+	}
+	copy := *design
+	copy.Colors = append([]string(nil), design.Colors...)
+	return &copy
 }
 
 func safePresetName(name string) bool {

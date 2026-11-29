@@ -152,6 +152,14 @@ executed without an item ID or idempotency key. The returned products are
 sorted by stable item ID and come from the exact versioned definition used to
 charge purchases; catalog reads do not write to the store.
 
+Purchase products may optionally set `category: "nails"` and a `nail_design`
+object. The versioned object requires one to four hexadecimal colors, an
+allowlisted shape, length, finish, rarity, a bounded plain-text design label,
+and an optional season. Unknown categories, incomplete metadata, invalid
+colors, and unsupported enum values are rejected during command registration.
+The read-only catalog returns the same metadata; purchase accounting remains
+the existing atomic wallet, inventory, stock, history, and idempotency path.
+
 Command definitions are stored separately for each application identity and
 namespace. Only `admin` principals with the explicit `command-register`
 operation, an authorized namespace, and a matching `command_targets` allowlist

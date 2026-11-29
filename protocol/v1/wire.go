@@ -84,12 +84,25 @@ type CommandDefinition struct {
 
 // CatalogProduct is one fixed-price product configured for a purchase command.
 type CatalogProduct struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	Price          int64  `json:"price"`
-	StockLimit     int64  `json:"stock_limit,omitempty"`
-	RemainingStock int64  `json:"remaining_stock,omitempty"`
-	Slot           string `json:"slot,omitempty"`
+	ID             string      `json:"id"`
+	Name           string      `json:"name"`
+	Price          int64       `json:"price"`
+	StockLimit     int64       `json:"stock_limit,omitempty"`
+	RemainingStock int64       `json:"remaining_stock,omitempty"`
+	Slot           string      `json:"slot,omitempty"`
+	Category       string      `json:"category,omitempty"`
+	NailDesign     *NailDesign `json:"nail_design,omitempty"`
+}
+
+// NailDesign contains bounded catalog metadata for a cosmetic nail item.
+type NailDesign struct {
+	Colors []string `json:"colors"`
+	Shape  string   `json:"shape"`
+	Length string   `json:"length"`
+	Design string   `json:"design"`
+	Finish string   `json:"finish"`
+	Rarity string   `json:"rarity"`
+	Season string   `json:"season,omitempty"`
 }
 
 // CommandResult is the typed result of executing one stored command definition.
