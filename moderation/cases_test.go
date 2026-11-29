@@ -149,3 +149,152 @@ func TestRecordValidatesTimeoutAndReasonBounds(t *testing.T) {
 		})
 	}
 }
+
+func TestBeginCompleteAndOutcomeResolutionAreDurable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "moderation-outcome.wal")
+	store := openModerationStore(t, path)
+	engine, err := NewScoped(store, "nekotori")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := validRequest("intent-1")
+	started, duplicate, err := engine.Begin(request)
+	if err != nil || duplicate || started.Number != 1 || started.Status != StatusPending || !started.CompletedAt.IsZero() {
+		t.Fatalf("begin=%+v duplicate=%v err=%v", started, duplicate, err)
+	}
+	replay, duplicate, err := engine.Begin(request)
+	if err != nil || !duplicate || replay != started {
+		t.Fatalf("pending replay=%+v duplicate=%v err=%v", replay, duplicate, err)
+	}
+
+	completed, duplicate, err := engine.Complete(request.GuildID, request.ActorID, request.IdempotencyKey, StatusSucceeded)
+	if err != nil || duplicate || completed.Status != StatusSucceeded || completed.CompletedAt.IsZero() {
+		t.Fatalf("complete=%+v duplicate=%v err=%v", completed, duplicate, err)
+	}
+	replayed, duplicate, err := engine.Complete(request.GuildID, request.ActorID, request.IdempotencyKey, StatusSucceeded)
+	if err != nil || !duplicate || replayed != completed {
+		t.Fatalf("completion replay=%+v duplicate=%v err=%v", replayed, duplicate, err)
+	}
+	if _, _, err := engine.Complete(request.GuildID, request.ActorID, request.IdempotencyKey, StatusFailed); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("changed final outcome error=%v", err)
+	}
+	loaded, err := engine.Get(request.GuildID, started.Number)
+	if err != nil || loaded != completed {
+		t.Fatalf("loaded completed case=%+v err=%v", loaded, err)
+	}
+
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store = openModerationStore(t, path)
+	engine, err = NewScoped(store, "nekotori")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, duplicate, err = engine.Begin(request)
+	if err != nil || !duplicate || replayed != completed {
+		t.Fatalf("completed begin replay after restart=%+v duplicate=%v err=%v", replayed, duplicate, err)
+	}
+}
+
+func TestUnknownOutcomeRemainsFinalAndCannotBeRebooked(t *testing.T) {
+	store := openModerationStore(t, filepath.Join(t.TempDir(), "moderation-unknown.wal"))
+	engine, err := NewScoped(store, "nekotori")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := validRequest("intent-unknown")
+	if _, _, err := engine.Begin(request); err != nil {
+		t.Fatal(err)
+	}
+	unknown, duplicate, err := engine.Complete(request.GuildID, request.ActorID, request.IdempotencyKey, StatusUnknown)
+	if err != nil || duplicate || unknown.Status != StatusUnknown {
+		t.Fatalf("unknown outcome=%+v duplicate=%v err=%v", unknown, duplicate, err)
+	}
+	if _, _, err := engine.Complete(request.GuildID, request.ActorID, request.IdempotencyKey, StatusSucceeded); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("unknown outcome was silently changed: %v", err)
+	}
+	if _, duplicate, err := engine.Begin(request); err != nil || !duplicate {
+		t.Fatalf("replayed unknown intent duplicate=%v err=%v", duplicate, err)
+	}
+}
+
+func TestPendingOutcomeSurvivesRestartAndChangedIntentIsRejected(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "moderation-pending.wal")
+	store := openModerationStore(t, path)
+	engine, err := NewScoped(store, "nekotori")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := validRequest("intent-pending")
+	started, _, err := engine.Begin(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store = openModerationStore(t, path)
+	engine, err = NewScoped(store, "nekotori")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := engine.Get(request.GuildID, started.Number)
+	if err != nil || loaded.Status != StatusPending {
+		t.Fatalf("restored pending case=%+v err=%v", loaded, err)
+	}
+	if _, _, err := engine.Complete(request.GuildID, "different-moderator", request.IdempotencyKey, StatusSucceeded); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("different actor completed moderation intent: %v", err)
+	}
+	changed := request
+	changed.Reason = "different payload"
+	if _, _, err := engine.Begin(changed); !errors.Is(err, ErrIdempotency) {
+		t.Fatalf("changed pending payload error=%v", err)
+	}
+}
+
+func TestConcurrentDifferentOutcomesCannotBothFinalize(t *testing.T) {
+	store := openModerationStore(t, filepath.Join(t.TempDir(), "moderation-race.wal"))
+	engine, err := NewScoped(store, "nekotori")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := validRequest("intent-race")
+	if _, _, err := engine.Begin(request); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		status Status
+		err    error
+	}
+	results := make(chan result, 2)
+	var wg sync.WaitGroup
+	for _, status := range []Status{StatusSucceeded, StatusFailed} {
+		wg.Add(1)
+		go func(status Status) {
+			defer wg.Done()
+			_, _, err := engine.Complete(request.GuildID, request.ActorID, request.IdempotencyKey, status)
+			results <- result{status: status, err: err}
+		}(status)
+	}
+	wg.Wait()
+	close(results)
+	var accepted, rejected int
+	for result := range results {
+		switch {
+		case result.err == nil:
+			accepted++
+		case errors.Is(result.err, ErrInvalidTransition):
+			rejected++
+		default:
+			t.Errorf("unexpected outcome transition error: %v", result.err)
+		}
+	}
+	if accepted != 1 || rejected != 1 {
+		t.Fatalf("accepted final outcomes=%d, rejected conflicting outcomes=%d; want 1 and 1", accepted, rejected)
+	}
+	stored, err := engine.Get(request.GuildID, 1)
+	if err != nil || (stored.Status != StatusSucceeded && stored.Status != StatusFailed) {
+		t.Fatalf("stored final case=%+v err=%v", stored, err)
+	}
+}

@@ -172,14 +172,44 @@ func (c *Client) ExecuteCommandWithItem(ctx context.Context, namespace, name, gu
 // an uncertain mutation automatically.
 func (c *Client) RecordModerationCase(ctx context.Context, namespace, guildID, actorID, targetID, action, reason string,
 	duration time.Duration, requestID, idempotencyKey string) (v1.ModerationCase, bool, error) {
+	return c.executeModerationCase(ctx, namespace, guildID, actorID, targetID, action, reason, duration,
+		"", "", requestID, idempotencyKey, v1.ModerationCaseStatusSucceeded)
+}
+
+// BeginModerationCase durably reserves a pending case before the caller
+// performs an external moderation action. Replaying the same request returns
+// the existing state and must never be treated as permission to repeat it.
+func (c *Client) BeginModerationCase(ctx context.Context, namespace, guildID, actorID, targetID, action, reason string,
+	duration time.Duration, requestID, idempotencyKey string) (v1.ModerationCase, bool, error) {
+	return c.executeModerationCase(ctx, namespace, guildID, actorID, targetID, action, reason, duration,
+		"begin", "", requestID, idempotencyKey, v1.ModerationCaseStatusPending)
+}
+
+// CompleteModerationCase records the confirmed outcome of a previously begun
+// case. Unknown outcomes are final until an explicit reconciliation workflow
+// exists; the client never retries this mutation automatically.
+func (c *Client) CompleteModerationCase(ctx context.Context, namespace, guildID, actorID, idempotencyKey, outcome,
+	requestID string) (v1.ModerationCase, bool, error) {
+	if actorID == "" || outcome != string(v1.ModerationCaseStatusSucceeded) && outcome != string(v1.ModerationCaseStatusFailed) &&
+		outcome != string(v1.ModerationCaseStatusUnknown) {
+		return v1.ModerationCase{}, false, v1.ErrInvalidFrame
+	}
+	return c.executeModerationCase(ctx, namespace, guildID, actorID, "", "", "", 0,
+		"complete", outcome, requestID, idempotencyKey, v1.ModerationCaseStatus(outcome))
+}
+
+func (c *Client) executeModerationCase(ctx context.Context, namespace, guildID, actorID, targetID, action, reason string,
+	duration time.Duration, phase, outcome, requestID, idempotencyKey string, wantStatus v1.ModerationCaseStatus) (v1.ModerationCase, bool, error) {
 	if duration < 0 || duration%time.Millisecond != 0 || duration > 28*24*time.Hour ||
-		requestID == "" || idempotencyKey == "" || len(reason) > 512 {
+		requestID == "" || idempotencyKey == "" || len(reason) > 512 ||
+		actorID == "" || (phase != "complete" && (targetID == "" || action == "")) {
 		return v1.ModerationCase{}, false, v1.ErrInvalidFrame
 	}
 	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID,
 		Operation: "command-execute", Command: "moderation-case", Namespace: namespace,
 		GuildID: guildID, UserID: actorID, TargetID: targetID, ModerationAction: action,
-		Reason: reason, DurationMS: duration.Milliseconds(), IdempotencyKey: idempotencyKey})
+		ModerationPhase: phase, ModerationOutcome: outcome, Reason: reason,
+		DurationMS: duration.Milliseconds(), IdempotencyKey: idempotencyKey})
 	if err != nil {
 		return v1.ModerationCase{}, false, err
 	}
@@ -187,8 +217,13 @@ func (c *Client) RecordModerationCase(ctx context.Context, namespace, guildID, a
 		return v1.ModerationCase{}, false, fmt.Errorf("NekoDB moderation case was rejected: %s", response.Code)
 	}
 	result := *response.CommandResult.ModerationCase
-	if result.GuildID != guildID || result.ActorID != actorID || result.TargetID != targetID || result.Action != action ||
-		result.Duration != duration.Milliseconds() || len(result.Reason) > 512 {
+	if result.GuildID != guildID || result.ActorID != actorID || len(result.Reason) > 512 || result.Status != wantStatus {
+		return v1.ModerationCase{}, false, v1.ErrInvalidFrame
+	}
+	if phase != "complete" && (result.TargetID != targetID || result.Action != action || result.Duration != duration.Milliseconds()) {
+		return v1.ModerationCase{}, false, v1.ErrInvalidFrame
+	}
+	if phase == "complete" && (result.TargetID == "" || result.Action == "" || result.Number == 0 || result.CompletedAt.IsZero()) {
 		return v1.ModerationCase{}, false, v1.ErrInvalidFrame
 	}
 	return result, response.CommandResult.Duplicate, nil

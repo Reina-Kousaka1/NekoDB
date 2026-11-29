@@ -357,7 +357,8 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		response.Code, response.Message = "FORBIDDEN", "operation is not authorized"
 		return response
 	}
-	if req.Operation != "command-execute" && (req.ModerationAction != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0) {
+	if req.Operation != "command-execute" && (req.ModerationAction != "" || req.ModerationPhase != "" ||
+		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0) {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
 	}
@@ -436,7 +437,8 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		}
 		result, err := s.commands.Execute(command.Invocation{ApplicationID: appID, Namespace: req.Namespace,
 			Name: req.Command, GuildID: req.GuildID, UserID: req.UserID, RecipientID: req.RecipientID, ItemID: req.ItemID,
-			Amount: req.Amount, ModerationAction: req.ModerationAction, TargetID: req.TargetID,
+			Amount: req.Amount, ModerationAction: req.ModerationAction, ModerationPhase: req.ModerationPhase,
+			ModerationOutcome: req.ModerationOutcome, TargetID: req.TargetID,
 			Reason: req.Reason, DurationMS: req.DurationMS, IdempotencyKey: req.IdempotencyKey})
 		if err != nil {
 			switch {
@@ -458,6 +460,8 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
 			case errors.Is(err, moderation.ErrIdempotency):
 				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
+			case errors.Is(err, moderation.ErrInvalidTransition):
+				response.Code, response.Message = "INVALID_TRANSITION", "moderation case outcome is already final or belongs to another actor"
 			case errors.Is(err, storage.ErrOutcomeUnknown):
 				response.Code, response.Message = "COMMIT_UNKNOWN", "commit outcome is unknown; retry only with the same idempotency key"
 			case errors.Is(err, command.ErrInvalid), errors.Is(err, economy.ErrInvalidRequest), errors.Is(err, moderation.ErrInvalidRequest):
@@ -520,7 +524,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			item := result.ModerationCase
 			response.CommandResult.ModerationCase = &v1.ModerationCase{GuildID: item.GuildID, Number: item.Number,
 				ActorID: item.ActorID, TargetID: item.TargetID, Action: string(item.Action), Reason: item.Reason,
-				Duration: item.Duration, CreatedAt: item.CreatedAt}
+				Duration: item.Duration, CreatedAt: item.CreatedAt, Status: v1.ModerationCaseStatus(item.Status), CompletedAt: item.CompletedAt}
 		}
 		return response
 	case "economy-balance":
@@ -780,13 +784,20 @@ func validCommandRegistration(req v1.Request) bool {
 	return appIDPattern.MatchString(req.TargetApplicationID) && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) &&
 		req.ItemID == "" && req.Key == "" && req.GuildID == "" && req.UserID == "" && req.RecipientID == "" && req.Amount == 0 &&
 		req.ModerationAction == "" && req.TargetID == "" && req.Reason == "" && req.DurationMS == 0 &&
+		req.ModerationPhase == "" && req.ModerationOutcome == "" &&
 		req.IdempotencyKey == "" && len(req.Value) > 0 && len(req.Value) <= 8<<10
 }
 
 func validCommandExecution(req v1.Request) bool {
+	validModerationPhase := req.ModerationPhase == "" || req.ModerationPhase == "begin" || req.ModerationPhase == "complete"
+	validModerationOutcome := req.ModerationOutcome == "" || req.ModerationOutcome == "succeeded" ||
+		req.ModerationOutcome == "failed" || req.ModerationOutcome == "unknown"
 	return req.TargetApplicationID == "" && (req.ItemID == "" || productIDPattern.MatchString(req.ItemID)) && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) && req.Key == "" && len(req.Value) == 0 &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
-		len(req.ModerationAction) <= 32 && len(req.TargetID) <= 64 && len(req.Reason) <= 512 && req.DurationMS >= 0 && req.DurationMS <= int64((28*24*time.Hour)/time.Millisecond)
+		validModerationPhase && validModerationOutcome && len(req.ModerationAction) <= 32 && len(req.TargetID) <= 64 &&
+		len(req.Reason) <= 512 && req.DurationMS >= 0 && req.DurationMS <= int64((28*24*time.Hour)/time.Millisecond) &&
+		(req.ModerationPhase != "complete" || req.ModerationOutcome != "") &&
+		(req.ModerationPhase == "complete" || req.ModerationOutcome == "")
 }
 
 func commandProducts(products []v1.CatalogProduct) []command.Product {

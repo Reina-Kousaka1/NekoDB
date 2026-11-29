@@ -65,13 +65,20 @@ never silently truncated. Purchases and inventory are isolated by application,
 namespace, guild, and user.
 
 The `moderation.case.v1` definition accepts a typed action, target ID, optional
-reason, and timeout duration. It records an already-authorized action only;
-NekoDB does not validate Discord role hierarchy or execute Discord REST calls.
-Case numbering is monotone within the application, namespace, and guild. Case
-data, counter, and idempotency receipt commit atomically. The same request key
-returns the original case; reuse with changed case data is rejected. Timeouts
-must be positive, millisecond-aligned, and no longer than 28 days; other action
-types cannot carry a duration. Reasons are limited to 512 bytes.
+reason, and timeout duration. The legacy invocation records an already
+confirmed outcome. New callers can use `moderation_phase: "begin"` to reserve
+a durable `pending` case before an external action, then use
+`moderation_phase: "complete"` with `moderation_outcome` set to `succeeded`,
+`failed`, or `unknown`. A pending case is idempotent and must not authorize
+repeating an external action. Final outcomes cannot be changed; an ambiguous
+result must remain `unknown` until a separately designed reconciliation
+process resolves it. NekoDB does not validate Discord role hierarchy or
+execute Discord REST calls. Case numbering is monotone within the application,
+namespace, and guild. Case data, counter, and idempotency receipt commit
+atomically. The same request key returns the original case; reuse with changed
+case data or outcome is rejected. Timeouts must be positive, millisecond-aligned,
+and no longer than 28 days; other action types cannot carry a duration. Reasons
+are limited to 512 bytes.
 
 The `economy.experience.v1` definition awards one fixed integer XP amount and
 enforces a per-user rolling cooldown of at least 60 seconds in each guild. The

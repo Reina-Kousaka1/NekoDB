@@ -305,6 +305,32 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil || !duplicate || replayedCase != moderationCase {
 		t.Fatalf("moderation replay=%+v duplicate=%v err=%v", replayedCase, duplicate, err)
 	}
+	intent, duplicate, err := db.BeginModerationCase(ctx, "test", "workflow-guild", "moderator-1", "member-2",
+		"kick", "Repeated spam", 0, "moderation-begin-1", "discord-intent-1")
+	if err != nil || duplicate || intent.Status != v1.ModerationCaseStatusPending || intent.Number != 1 {
+		t.Fatalf("moderation intent=%+v duplicate=%v err=%v", intent, duplicate, err)
+	}
+	intentReplay, duplicate, err := db.BeginModerationCase(ctx, "test", "workflow-guild", "moderator-1", "member-2",
+		"kick", "Repeated spam", 0, "moderation-begin-retry", "discord-intent-1")
+	if err != nil || !duplicate || intentReplay != intent {
+		t.Fatalf("moderation intent replay=%+v duplicate=%v err=%v", intentReplay, duplicate, err)
+	}
+	completed, duplicate, err := db.CompleteModerationCase(ctx, "test", "workflow-guild", "moderator-1",
+		"discord-intent-1", "succeeded", "moderation-complete-1")
+	if err != nil || duplicate || completed.Status != v1.ModerationCaseStatusSucceeded || completed.CompletedAt.IsZero() {
+		t.Fatalf("moderation completion=%+v duplicate=%v err=%v", completed, duplicate, err)
+	}
+	completionReplay, duplicate, err := db.CompleteModerationCase(ctx, "test", "workflow-guild", "moderator-1",
+		"discord-intent-1", "succeeded", "moderation-complete-retry")
+	if err != nil || !duplicate || completionReplay != completed {
+		t.Fatalf("moderation completion replay=%+v duplicate=%v err=%v", completionReplay, duplicate, err)
+	}
+	changedOutcome, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "moderation-outcome-changed",
+		Operation: "command-execute", Command: "moderation-case", Namespace: "test", GuildID: "workflow-guild",
+		UserID: "moderator-1", ModerationPhase: "complete", ModerationOutcome: "failed", IdempotencyKey: "discord-intent-1"})
+	if err != nil || changedOutcome.OK || changedOutcome.Code != "INVALID_TRANSITION" {
+		t.Fatalf("changed moderation outcome=%+v err=%v", changedOutcome, err)
+	}
 	changedCase, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "moderation-changed-payload",
 		Operation: "command-execute", Command: "moderation-case", Namespace: "test", GuildID: "guild-command",
 		UserID: "moderator-1", TargetID: "member-1", ModerationAction: "timeout", Reason: "Changed reason",

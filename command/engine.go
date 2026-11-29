@@ -83,19 +83,21 @@ type Product struct {
 // Invocation contains identifiers already authenticated and authorized by the
 // protocol server. Mutation idempotency uses IdempotencyKey, not RequestID.
 type Invocation struct {
-	ApplicationID    string
-	Namespace        string
-	Name             string
-	GuildID          string
-	UserID           string
-	RecipientID      string
-	ItemID           string
-	Amount           int64
-	ModerationAction string
-	TargetID         string
-	Reason           string
-	DurationMS       int64
-	IdempotencyKey   string
+	ApplicationID     string
+	Namespace         string
+	Name              string
+	GuildID           string
+	UserID            string
+	RecipientID       string
+	ItemID            string
+	Amount            int64
+	ModerationAction  string
+	ModerationPhase   string
+	ModerationOutcome string
+	TargetID          string
+	Reason            string
+	DurationMS        int64
+	IdempotencyKey    string
 }
 
 // Result is a typed result for one executed command definition.
@@ -272,8 +274,8 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 	if !definition.Enabled {
 		return Result{}, ErrDisabled
 	}
-	if definition.Kind != KindModerationCase && (invocation.ModerationAction != "" || invocation.TargetID != "" ||
-		invocation.Reason != "" || invocation.DurationMS != 0) {
+	if definition.Kind != KindModerationCase && (invocation.ModerationAction != "" || invocation.ModerationPhase != "" ||
+		invocation.ModerationOutcome != "" || invocation.TargetID != "" || invocation.Reason != "" || invocation.DurationMS != 0) {
 		return Result{}, ErrInvalid
 	}
 	result := Result{Name: definition.Name, DefinitionVersion: definition.Version, Kind: definition.Kind}
@@ -382,17 +384,36 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		result.DefinitionVersion = transfer.DefinitionVersion
 		result.Duplicate, result.Transfer = transfer.Duplicate, &transfer
 	case KindModerationCase:
-		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" ||
-			invocation.ModerationAction == "" || invocation.TargetID == "" || invocation.DurationMS < 0 {
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
 			return Result{}, ErrInvalid
 		}
 		caseEngine, err := moderation.NewScoped(e.store, invocation.ApplicationID+"\x00"+invocation.Namespace)
 		if err != nil {
 			return Result{}, err
 		}
-		recorded, duplicate, err := caseEngine.Record(moderation.Request{GuildID: invocation.GuildID, ActorID: invocation.UserID,
-			TargetID: invocation.TargetID, Action: moderation.Action(invocation.ModerationAction), Reason: invocation.Reason,
-			Duration: time.Duration(invocation.DurationMS) * time.Millisecond, IdempotencyKey: invocation.IdempotencyKey})
+		var recorded moderation.Case
+		var duplicate bool
+		if invocation.ModerationPhase == "complete" {
+			if invocation.ModerationAction != "" || invocation.TargetID != "" || invocation.Reason != "" || invocation.DurationMS != 0 {
+				return Result{}, ErrInvalid
+			}
+			recorded, duplicate, err = caseEngine.Complete(invocation.GuildID, invocation.UserID, invocation.IdempotencyKey,
+				moderation.Status(invocation.ModerationOutcome))
+		} else {
+			if invocation.ModerationOutcome != "" || invocation.ModerationAction == "" || invocation.TargetID == "" || invocation.DurationMS < 0 {
+				return Result{}, ErrInvalid
+			}
+			request := moderation.Request{GuildID: invocation.GuildID, ActorID: invocation.UserID,
+				TargetID: invocation.TargetID, Action: moderation.Action(invocation.ModerationAction), Reason: invocation.Reason,
+				Duration: time.Duration(invocation.DurationMS) * time.Millisecond, IdempotencyKey: invocation.IdempotencyKey}
+			if invocation.ModerationPhase == "begin" {
+				recorded, duplicate, err = caseEngine.Begin(request)
+			} else if invocation.ModerationPhase == "" {
+				recorded, duplicate, err = caseEngine.Record(request)
+			} else {
+				return Result{}, ErrInvalid
+			}
+		}
 		if err != nil {
 			return Result{}, err
 		}

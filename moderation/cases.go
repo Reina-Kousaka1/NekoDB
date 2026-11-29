@@ -21,6 +21,8 @@ var (
 	ErrIdempotency = errors.New("moderation idempotency key was reused")
 	// ErrNotFound indicates that the requested guild case does not exist.
 	ErrNotFound = errors.New("moderation case not found")
+	// ErrInvalidTransition indicates that a completed moderation outcome cannot be changed.
+	ErrInvalidTransition = errors.New("moderation case outcome is already final")
 )
 
 const maxReasonBytes = 512
@@ -57,17 +59,33 @@ type Request struct {
 	IdempotencyKey string
 }
 
+// Status describes the durable execution state of a moderation case.
+type Status string
+
+const (
+	// StatusPending means an action was durably reserved but has no confirmed outcome.
+	StatusPending Status = "pending"
+	// StatusSucceeded means the caller confirmed that Discord accepted the action.
+	StatusSucceeded Status = "succeeded"
+	// StatusFailed means the caller confirmed that Discord rejected the action without applying it.
+	StatusFailed Status = "failed"
+	// StatusUnknown means the caller could not determine whether Discord applied the action.
+	StatusUnknown Status = "unknown"
+)
+
 // Case is an immutable, durable record with a monotonically increasing number
 // within its guild.
 type Case struct {
-	GuildID   string    `json:"guild_id"`
-	Number    uint64    `json:"number"`
-	ActorID   string    `json:"actor_id"`
-	TargetID  string    `json:"target_id"`
-	Action    Action    `json:"action"`
-	Reason    string    `json:"reason,omitempty"`
-	Duration  int64     `json:"duration_ms,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	GuildID     string    `json:"guild_id"`
+	Number      uint64    `json:"number"`
+	ActorID     string    `json:"actor_id"`
+	TargetID    string    `json:"target_id"`
+	Action      Action    `json:"action"`
+	Reason      string    `json:"reason,omitempty"`
+	Duration    int64     `json:"duration_ms,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	Status      Status    `json:"status"`
+	CompletedAt time.Time `json:"completed_at,omitempty"`
 }
 
 type receipt struct {
@@ -91,10 +109,10 @@ func NewScoped(store *storage.Store, scope string) (*Engine, error) {
 	return &Engine{store: store, scope: hash(scope), now: time.Now}, nil
 }
 
-// Record atomically allocates the guild case number, stores the case, and
-// writes the durable idempotency receipt. Replaying the same key and request
-// returns the original case; a changed request with that key is rejected.
-func (e *Engine) Record(request Request) (Case, bool, error) {
+// Begin atomically allocates a guild case number and stores a pending case with
+// a durable idempotency receipt. Replaying the same key and request returns
+// the original case; a changed request with that key is rejected.
+func (e *Engine) Begin(request Request) (Case, bool, error) {
 	if e == nil || e.store == nil || !validID(request.GuildID) || !validID(request.ActorID) ||
 		!validID(request.TargetID) || !validID(request.IdempotencyKey) || !validAction(request.Action) ||
 		!utf8.ValidString(request.Reason) || len(request.Reason) > maxReasonBytes ||
@@ -138,7 +156,7 @@ func (e *Engine) Record(request Request) (Case, bool, error) {
 		counter.Number++
 		recorded = Case{GuildID: request.GuildID, Number: counter.Number, ActorID: request.ActorID,
 			TargetID: request.TargetID, Action: request.Action, Reason: request.Reason,
-			Duration: request.Duration.Milliseconds(), CreatedAt: now}
+			Duration: request.Duration.Milliseconds(), CreatedAt: now, Status: StatusPending}
 		counterBytes, err := json.Marshal(counter)
 		if err != nil {
 			return nil, storage.ErrCorrupt
@@ -175,9 +193,112 @@ func (e *Engine) Record(request Request) (Case, bool, error) {
 		if json.Unmarshal(stored, &previous) != nil || previous.RequestDigest != requestDigest {
 			return Case{}, false, ErrIdempotency
 		}
-		return previous.Case, true, nil
+		return normalizeCase(previous.Case), true, nil
 	}
 	return recorded, false, nil
+}
+
+// Complete changes a pending case to a final outcome. Repeating the same
+// outcome is idempotent; attempting to change a final outcome is rejected.
+// Callers must use StatusUnknown when the external action result is ambiguous.
+func (e *Engine) Complete(guildID, actorID, idempotencyKey string, outcome Status) (Case, bool, error) {
+	if e == nil || e.store == nil || !validID(guildID) || !validID(actorID) || !validID(idempotencyKey) ||
+		(outcome != StatusSucceeded && outcome != StatusFailed && outcome != StatusUnknown) {
+		return Case{}, false, ErrInvalidRequest
+	}
+	transactionID := "moderation-complete:" + hash(e.scope+"\x00"+guildID+"\x00"+idempotencyKey)
+	requestDigest := digest([]byte(actorID + "\x00" + string(outcome)))
+	receiptKey := e.key("receipt:" + hash(guildID+"\x00"+idempotencyKey))
+	var result Case
+	var duplicate bool
+	now := e.now().UTC().Truncate(time.Millisecond)
+	if now.UnixMilli() <= 0 {
+		return Case{}, false, ErrInvalidRequest
+	}
+	commit, err := e.store.Transact(transactionID, requestDigest, func(tx storage.ReadTx) ([]storage.Mutation, error) {
+		encoded, ok := tx.Get(receiptKey)
+		if !ok {
+			return nil, ErrNotFound
+		}
+		var saved receipt
+		if json.Unmarshal(encoded, &saved) != nil || saved.Case.GuildID != guildID || saved.Case.Number == 0 {
+			return nil, storage.ErrCorrupt
+		}
+		if saved.Case.ActorID != actorID {
+			return nil, ErrInvalidTransition
+		}
+		result = normalizeCase(saved.Case)
+		caseKey := e.caseKey(guildID, result.Number)
+		storedCase, ok := tx.Get(caseKey)
+		if !ok {
+			return nil, storage.ErrCorrupt
+		}
+		var indexed Case
+		if json.Unmarshal(storedCase, &indexed) != nil || indexed.GuildID != guildID || indexed.Number != result.Number {
+			return nil, storage.ErrCorrupt
+		}
+		indexed = normalizeCase(indexed)
+		if indexed.Status != result.Status || indexed.ActorID != result.ActorID || indexed.TargetID != result.TargetID || indexed.Action != result.Action {
+			return nil, storage.ErrCorrupt
+		}
+		if result.Status != StatusPending {
+			if result.Status != outcome {
+				return nil, ErrInvalidTransition
+			}
+			duplicate = true
+			return []storage.Mutation{{Key: receiptKey, Value: encoded}}, nil
+		}
+		result.Status = outcome
+		result.CompletedAt = now
+		caseBytes, err := json.Marshal(result)
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		saved.Case = result
+		receiptBytes, err := json.Marshal(saved)
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		return []storage.Mutation{{Key: caseKey, Value: caseBytes}, {Key: receiptKey, Value: receiptBytes}}, nil
+	})
+	if errors.Is(err, storage.ErrIdempotencyConflict) {
+		return Case{}, false, ErrInvalidTransition
+	}
+	if err != nil {
+		return Case{}, false, err
+	}
+	if commit.Duplicate {
+		encoded, ok, err := e.store.Get(receiptKey)
+		if err != nil {
+			return Case{}, false, err
+		}
+		if !ok {
+			return Case{}, false, storage.ErrCorrupt
+		}
+		var saved receipt
+		if json.Unmarshal(encoded, &saved) != nil || saved.Case.GuildID != guildID || saved.Case.ActorID != actorID || saved.Case.Status != outcome {
+			return Case{}, false, storage.ErrCorrupt
+		}
+		return normalizeCase(saved.Case), true, nil
+	}
+	return result, duplicate, nil
+}
+
+// Record stores a moderation outcome that the caller has already confirmed.
+// It preserves the legacy API by reserving the case and immediately completing it.
+func (e *Engine) Record(request Request) (Case, bool, error) {
+	started, duplicate, err := e.Begin(request)
+	if err != nil {
+		return Case{}, false, err
+	}
+	if started.Status == StatusSucceeded {
+		return started, true, nil
+	}
+	completed, completionDuplicate, err := e.Complete(request.GuildID, request.ActorID, request.IdempotencyKey, StatusSucceeded)
+	if err != nil {
+		return Case{}, false, err
+	}
+	return completed, duplicate || completionDuplicate, nil
 }
 
 // Get returns one case by its guild-scoped number.
@@ -196,7 +317,29 @@ func (e *Engine) Get(guildID string, number uint64) (Case, error) {
 	if json.Unmarshal(encoded, &result) != nil || result.GuildID != guildID || result.Number != number || !validAction(result.Action) {
 		return Case{}, storage.ErrCorrupt
 	}
+	result = normalizeCase(result)
+	if !validStatus(result.Status) || (result.Status == StatusPending && !result.CompletedAt.IsZero()) ||
+		(result.Status != StatusPending && result.CompletedAt.IsZero()) {
+		return Case{}, storage.ErrCorrupt
+	}
 	return result, nil
+}
+
+func normalizeCase(result Case) Case {
+	if result.Status == "" {
+		result.Status = StatusSucceeded
+		result.CompletedAt = result.CreatedAt
+	}
+	return result
+}
+
+func validStatus(status Status) bool {
+	switch status {
+	case StatusPending, StatusSucceeded, StatusFailed, StatusUnknown:
+		return true
+	default:
+		return false
+	}
 }
 
 func (e *Engine) key(suffix string) string {
