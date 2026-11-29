@@ -132,7 +132,8 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile = certs.serverCert, certs.serverKey, certs.caFile
 	cfg.Principals["nekotori"] = Principal{Role: RoleApplication, Namespaces: []string{"test", "other"},
 		Operations: []string{"health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance", "economy-transfer", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write"}}
-	cfg.Principals["otherapp"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"get", "economy-balance", "command-execute", "sorted-set-read"}}
+	cfg.Principals["otherapp"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"get", "economy-balance", "command-execute", "sorted-set-read", "sorted-set-write"}}
+	cfg.Principals["ungranted"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"sorted-set-read"}}
 	cfg.Principals["nekoadmin"] = Principal{Role: RoleAdmin, Namespaces: []string{"test"},
 		Operations: []string{"command-register"}, CommandTargets: []string{"nekotori"}}
 	cfg.Principals["observer"] = Principal{Role: RoleReadOnly, Namespaces: []string{"test"},
@@ -512,6 +513,12 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ungrantedCert, ungrantedKey := makeClientCertificate(t, certs, "ungranted")
+	ungrantedClient, err := client.New(client.Config{Address: listener.Addr().String(), ServerName: "nekodb.test", CAFile: certs.caFile,
+		ClientCert: ungrantedCert, ClientKey: ungrantedKey, Timeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
 	historyDenied, err := otherClient.Do(ctx, v1.Request{Version: v1.Version, RequestID: "history-forbidden", Operation: "moderation-history",
 		Namespace: "test", GuildID: "guild-1", Limit: 1})
 	if err != nil || historyDenied.OK || historyDenied.Code != "FORBIDDEN" {
@@ -596,8 +603,16 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil || len(otherApplicationEntries) != 0 {
 		t.Fatalf("other application sorted-set entries=%+v err=%v", otherApplicationEntries, err)
 	}
-	if _, _, _, err := otherClient.SortedSetAdd(ctx, "test", "guild-1", sortedSetName, "forbidden", 1,
-		"other-app-sorted-write", "other-app-sorted-write"); err == nil || !strings.Contains(err.Error(), "FORBIDDEN") {
+	if _, _, _, err := otherClient.SortedSetAdd(ctx, "test", "guild-1", sortedSetName, "other-app-user", 4,
+		"other-app-sorted-write", "sorted-add-idem-1"); err != nil {
+		t.Fatalf("same idempotency key in another application: %v", err)
+	}
+	otherApplicationEntries, err = otherClient.SortedSetMembers(ctx, "test", "guild-1", sortedSetName, "sorted-members-other-app-after-write")
+	if err != nil || len(otherApplicationEntries) != 1 || otherApplicationEntries[0].Member != "other-app-user" {
+		t.Fatalf("other application sorted-set entries after scoped write=%+v err=%v", otherApplicationEntries, err)
+	}
+	if _, _, _, err := ungrantedClient.SortedSetAdd(ctx, "test", "guild-1", sortedSetName, "forbidden", 1,
+		"ungranted-sorted-write", "ungranted-sorted-write"); err == nil || !strings.Contains(err.Error(), "FORBIDDEN") {
 		t.Fatalf("ungranted application sorted-set write error=%v", err)
 	}
 	if score, exists, err := db.SortedSetScore(ctx, "test", "guild-1", sortedSetName, "user-1", "sorted-score"); err != nil || !exists || score != largeScore {

@@ -78,8 +78,10 @@ cannot select another application's storage scope. `sorted-set-read` supports
 limited to at most 256 returned entries. Over-limit ranges fail rather than
 silently truncate. `sorted-set-write` supports `add` and `remove`; it returns a
 durable receipt and stable `set_changed` result for retries with the same
-idempotency key. Reusing that key for a different operation or payload is
-rejected. `read-only` and `controller` principals may use only the explicitly
+idempotency key. The server scopes this identity to the authenticated
+application, namespace, and guild, so the same key can be used independently
+in another scope. Reusing it for a different operation or payload within one
+scope is rejected. `read-only` and `controller` principals may use only the explicitly
 granted read operation, never writes. Scores are signed 64-bit integers and
 remain lossless on the wire.
 

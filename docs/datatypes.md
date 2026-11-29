@@ -100,6 +100,7 @@ the reserved `_datatype/sorted-set/` or `_datatype/sorted-set-result/` key
 prefixes.
 
 NekoDB currently does not provide a general query planner or MVCC snapshots.
-Counters, hashes, sets, lists, and sorted sets are local Go storage primitives
-today; they are not yet exposed through the protocol-v1 server or official
-network client.
+Counters, hashes, sets, and lists are local Go storage primitives and are not
+exposed through the protocol-v1 server or official network client. Sorted sets
+are exposed through the separately permissioned `sorted-set-read` and
+`sorted-set-write` protocol operations; see `network-protocol-v1.md`.
