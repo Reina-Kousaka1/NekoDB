@@ -192,7 +192,9 @@ func TestRecordValidatesTimeoutAndReasonBounds(t *testing.T) {
 		{name: "timeout too long", edit: func(r *Request) { r.Action, r.Duration = ActionTimeout, maxTimeout+time.Millisecond }},
 		{name: "duration on warning", edit: func(r *Request) { r.Duration = time.Minute }},
 		{name: "oversized reason", edit: func(r *Request) { r.Reason = string(make([]byte, maxReasonBytes+1)) }},
-		{name: "unsupported action", edit: func(r *Request) { r.Action = "purge" }},
+		{name: "purge without limit", edit: func(r *Request) { r.Action = ActionPurge }},
+		{name: "purge over limit", edit: func(r *Request) { r.Action, r.PurgeLimit = ActionPurge, 101 }},
+		{name: "limit on non-purge", edit: func(r *Request) { r.PurgeLimit = 10 }},
 	}
 	for i, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -202,6 +204,32 @@ func TestRecordValidatesTimeoutAndReasonBounds(t *testing.T) {
 				t.Fatalf("invalid request error=%v", err)
 			}
 		})
+	}
+}
+
+func TestPurgeCasePersistsLimitAndIdempotency(t *testing.T) {
+	store := openModerationStore(t, filepath.Join(t.TempDir(), "moderation-purge.wal"))
+	engine, err := NewScoped(store, "nekotori")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := validRequest("purge-1")
+	request.TargetID, request.Action, request.PurgeLimit = "channel-1", ActionPurge, 37
+	started, duplicate, err := engine.Begin(request)
+	if err != nil || duplicate || started.Status != StatusPending || started.PurgeLimit != 37 || started.TargetID != "channel-1" {
+		t.Fatalf("purge intent=%+v duplicate=%v err=%v", started, duplicate, err)
+	}
+	replay, duplicate, err := engine.Begin(request)
+	if err != nil || !duplicate || replay != started {
+		t.Fatalf("purge replay=%+v duplicate=%v err=%v", replay, duplicate, err)
+	}
+	completed, _, err := engine.Complete(request.GuildID, request.ActorID, request.IdempotencyKey, StatusSucceeded)
+	if err != nil || completed.PurgeLimit != 37 || completed.Status != StatusSucceeded {
+		t.Fatalf("purge completion=%+v err=%v", completed, err)
+	}
+	history, err := engine.Recent(request.GuildID, 1)
+	if err != nil || len(history) != 1 || history[0] != completed {
+		t.Fatalf("purge history=%+v err=%v", history, err)
 	}
 }
 

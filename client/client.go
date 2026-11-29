@@ -889,7 +889,7 @@ func validWardrobeName(value string) bool {
 func (c *Client) RecordModerationCase(ctx context.Context, namespace, guildID, actorID, targetID, action, reason string,
 	duration time.Duration, requestID, idempotencyKey string) (v1.ModerationCase, bool, error) {
 	return c.executeModerationCase(ctx, namespace, guildID, actorID, targetID, action, reason, duration,
-		"", "", requestID, idempotencyKey, v1.ModerationCaseStatusSucceeded)
+		0, "", "", requestID, idempotencyKey, v1.ModerationCaseStatusSucceeded)
 }
 
 // BeginModerationCase durably reserves a pending case before the caller
@@ -898,7 +898,14 @@ func (c *Client) RecordModerationCase(ctx context.Context, namespace, guildID, a
 func (c *Client) BeginModerationCase(ctx context.Context, namespace, guildID, actorID, targetID, action, reason string,
 	duration time.Duration, requestID, idempotencyKey string) (v1.ModerationCase, bool, error) {
 	return c.executeModerationCase(ctx, namespace, guildID, actorID, targetID, action, reason, duration,
-		"begin", "", requestID, idempotencyKey, v1.ModerationCaseStatusPending)
+		0, "begin", "", requestID, idempotencyKey, v1.ModerationCaseStatusPending)
+}
+
+// BeginModerationPurgeCase reserves a bounded purge intent with the channel ID as its target.
+func (c *Client) BeginModerationPurgeCase(ctx context.Context, namespace, guildID, actorID, channelID, reason string,
+	count int, requestID, idempotencyKey string) (v1.ModerationCase, bool, error) {
+	return c.executeModerationCase(ctx, namespace, guildID, actorID, channelID, "purge", reason, 0,
+		count, "begin", "", requestID, idempotencyKey, v1.ModerationCaseStatusPending)
 }
 
 // CompleteModerationCase records the confirmed outcome of a previously begun
@@ -911,7 +918,7 @@ func (c *Client) CompleteModerationCase(ctx context.Context, namespace, guildID,
 		return v1.ModerationCase{}, false, v1.ErrInvalidFrame
 	}
 	return c.executeModerationCase(ctx, namespace, guildID, actorID, "", "", "", 0,
-		"complete", outcome, requestID, idempotencyKey, v1.ModerationCaseStatus(outcome))
+		0, "complete", outcome, requestID, idempotencyKey, v1.ModerationCaseStatus(outcome))
 }
 
 // RecentModerationCases reads a bounded newest-first history for one guild.
@@ -931,11 +938,19 @@ func (c *Client) RecentModerationCases(ctx context.Context, namespace, guildID s
 	}
 	for i, item := range response.ModerationCases {
 		if item.GuildID != guildID || item.Number == 0 || item.ActorID == "" || item.TargetID == "" ||
-			len(item.Reason) > 512 || item.CreatedAt.IsZero() || (i > 0 && response.ModerationCases[i-1].Number <= item.Number) {
+			len(item.Reason) > 512 || item.CreatedAt.IsZero() || item.PurgeLimit < 0 || item.PurgeLimit > 100 ||
+			(i > 0 && response.ModerationCases[i-1].Number <= item.Number) {
 			return nil, v1.ErrInvalidFrame
 		}
 		switch item.Action {
 		case "warn", "timeout", "timeout_clear", "kick", "ban", "unban":
+			if item.PurgeLimit != 0 {
+				return nil, v1.ErrInvalidFrame
+			}
+		case "purge":
+			if item.PurgeLimit < 1 {
+				return nil, v1.ErrInvalidFrame
+			}
 		default:
 			return nil, v1.ErrInvalidFrame
 		}
@@ -956,17 +971,19 @@ func (c *Client) RecentModerationCases(ctx context.Context, namespace, guildID s
 }
 
 func (c *Client) executeModerationCase(ctx context.Context, namespace, guildID, actorID, targetID, action, reason string,
-	duration time.Duration, phase, outcome, requestID, idempotencyKey string, wantStatus v1.ModerationCaseStatus) (v1.ModerationCase, bool, error) {
+	duration time.Duration, affectedCount int, phase, outcome, requestID, idempotencyKey string, wantStatus v1.ModerationCaseStatus) (v1.ModerationCase, bool, error) {
 	if duration < 0 || duration%time.Millisecond != 0 || duration > 28*24*time.Hour ||
 		requestID == "" || idempotencyKey == "" || len(reason) > 512 ||
-		actorID == "" || (phase != "complete" && (targetID == "" || action == "")) {
+		actorID == "" || affectedCount < 0 || affectedCount > 100 || (affectedCount > 0 && action != "purge") ||
+		(action == "purge" && (affectedCount < 1 || duration != 0)) || (phase == "complete" && affectedCount != 0) ||
+		(phase != "complete" && (targetID == "" || action == "")) {
 		return v1.ModerationCase{}, false, v1.ErrInvalidFrame
 	}
 	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID,
 		Operation: "command-execute", Command: "moderation-case", Namespace: namespace,
 		GuildID: guildID, UserID: actorID, TargetID: targetID, ModerationAction: action,
 		ModerationPhase: phase, ModerationOutcome: outcome, Reason: reason,
-		DurationMS: duration.Milliseconds(), IdempotencyKey: idempotencyKey})
+		DurationMS: duration.Milliseconds(), PurgeLimit: affectedCount, IdempotencyKey: idempotencyKey})
 	if err != nil {
 		return v1.ModerationCase{}, false, err
 	}
@@ -977,7 +994,7 @@ func (c *Client) executeModerationCase(ctx context.Context, namespace, guildID, 
 	if result.GuildID != guildID || result.ActorID != actorID || len(result.Reason) > 512 || result.Status != wantStatus {
 		return v1.ModerationCase{}, false, v1.ErrInvalidFrame
 	}
-	if phase != "complete" && (result.TargetID != targetID || result.Action != action || result.Duration != duration.Milliseconds()) {
+	if phase != "complete" && (result.TargetID != targetID || result.Action != action || result.Duration != duration.Milliseconds() || result.PurgeLimit != affectedCount) {
 		return v1.ModerationCase{}, false, v1.ErrInvalidFrame
 	}
 	if phase == "complete" && (result.TargetID == "" || result.Action == "" || result.Number == 0 || result.CompletedAt.IsZero()) {

@@ -56,6 +56,7 @@ type Request struct {
 	TargetID             string `json:"target_id,omitempty"`
 	Reason               string `json:"reason,omitempty"`
 	DurationMS           int64  `json:"duration_ms,omitempty"`
+	PurgeLimit           int    `json:"purge_limit,omitempty"`
 	Value                []byte `json:"value,omitempty"`
 	IdempotencyKey       string `json:"idempotency_key,omitempty"`
 }
@@ -366,6 +367,7 @@ type ModerationCase struct {
 	Action      string               `json:"action"`
 	Reason      string               `json:"reason,omitempty"`
 	Duration    int64                `json:"duration_ms,omitempty"`
+	PurgeLimit  int                  `json:"purge_limit,omitempty"`
 	CreatedAt   time.Time            `json:"created_at"`
 	Status      ModerationCaseStatus `json:"status"`
 	CompletedAt time.Time            `json:"completed_at,omitempty"`
@@ -509,6 +511,7 @@ func ValidateRequest(req Request) error {
 		req.Limit < 0 || req.Limit > maxLimit ||
 		len(req.ModerationAction) > 32 || len(req.ModerationPhase) > 16 || len(req.ModerationOutcome) > 16 || len(req.ModmailAction) > 16 ||
 		len(req.TargetID) > maxNameBytes || len(req.Reason) > 512 || req.DurationMS < 0 ||
+		req.PurgeLimit < 0 || req.PurgeLimit > 100 ||
 		len(req.Value) > maxValueBytes || len(req.IdempotencyKey) > maxIDBytes {
 		return ErrInvalidFrame
 	}

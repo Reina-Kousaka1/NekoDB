@@ -570,6 +570,14 @@ func TestModerationCaseCommandRecordsIdempotentlyPerGuild(t *testing.T) {
 	if err != nil || other.ModerationCase == nil || other.ModerationCase.Number != 1 || other.ModerationCase.GuildID != "guild-2" {
 		t.Fatalf("other guild result=%+v err=%v", other, err)
 	}
+	purge := Invocation{ApplicationID: "nekotori", Namespace: "moderation", Name: definition.Name,
+		GuildID: "guild-1", UserID: "moderator-1", TargetID: "channel-1", ModerationAction: string(moderation.ActionPurge),
+		Reason: "requested 37 messages", PurgeLimit: 37, ModerationPhase: "begin", IdempotencyKey: "purge-interaction"}
+	purgeResult, err := engine.Execute(purge)
+	if err != nil || purgeResult.ModerationCase == nil || purgeResult.ModerationCase.PurgeLimit != 37 ||
+		purgeResult.ModerationCase.TargetID != "channel-1" || purgeResult.ModerationCase.Status != moderation.StatusPending {
+		t.Fatalf("purge case result=%+v err=%v", purgeResult, err)
+	}
 	invalid := invocation
 	invalid.Name = "daily"
 	if _, err := engine.Execute(invalid); err == nil {

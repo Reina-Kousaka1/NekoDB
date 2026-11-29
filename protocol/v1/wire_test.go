@@ -118,6 +118,17 @@ func TestModerationHistoryRequestAndResponseRoundTripAndBounds(t *testing.T) {
 	if err != nil || len(decodedResponse.ModerationCases) != 1 || decodedResponse.ModerationCases[0].Number != 9 {
 		t.Fatalf("decoded response=%+v err=%v", decodedResponse, err)
 	}
+	response.ModerationCases[0] = ModerationCase{GuildID: "guild-123", Number: 10, ActorID: "mod-1", TargetID: "channel-1",
+		Action: "purge", PurgeLimit: 37, CreatedAt: time.Date(2026, 11, 29, 12, 1, 0, 0, time.UTC),
+		Status: ModerationCaseStatusPending}
+	responseFrame.Reset()
+	if err := WriteResponse(&responseFrame, response); err != nil {
+		t.Fatal(err)
+	}
+	decodedResponse, err = ReadResponse(&responseFrame)
+	if err != nil || len(decodedResponse.ModerationCases) != 1 || decodedResponse.ModerationCases[0].PurgeLimit != 37 {
+		t.Fatalf("decoded purge response=%+v err=%v", decodedResponse, err)
+	}
 }
 
 func TestEconomyHistoryRequestAndResponseRoundTripAndBounds(t *testing.T) {

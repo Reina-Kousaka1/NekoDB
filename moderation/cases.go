@@ -45,6 +45,8 @@ const (
 	ActionBan Action = "ban"
 	// ActionUnban records removal of a ban.
 	ActionUnban Action = "unban"
+	// ActionPurge records a bounded channel-message purge. TargetID is the channel ID.
+	ActionPurge Action = "purge"
 )
 
 // Request describes a moderation action already authorized and performed by
@@ -56,6 +58,7 @@ type Request struct {
 	Action         Action
 	Reason         string
 	Duration       time.Duration
+	PurgeLimit     int
 	IdempotencyKey string
 }
 
@@ -83,6 +86,7 @@ type Case struct {
 	Action      Action    `json:"action"`
 	Reason      string    `json:"reason,omitempty"`
 	Duration    int64     `json:"duration_ms,omitempty"`
+	PurgeLimit  int       `json:"purge_limit,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 	Status      Status    `json:"status"`
 	CompletedAt time.Time `json:"completed_at,omitempty"`
@@ -126,6 +130,13 @@ func (e *Engine) Begin(request Request) (Case, bool, error) {
 	} else if request.Duration != 0 {
 		return Case{}, false, ErrInvalidRequest
 	}
+	if request.Action == ActionPurge {
+		if request.PurgeLimit < 1 || request.PurgeLimit > 100 {
+			return Case{}, false, ErrInvalidRequest
+		}
+	} else if request.PurgeLimit != 0 {
+		return Case{}, false, ErrInvalidRequest
+	}
 
 	requestBytes, err := json.Marshal(request)
 	if err != nil {
@@ -156,7 +167,8 @@ func (e *Engine) Begin(request Request) (Case, bool, error) {
 		counter.Number++
 		recorded = Case{GuildID: request.GuildID, Number: counter.Number, ActorID: request.ActorID,
 			TargetID: request.TargetID, Action: request.Action, Reason: request.Reason,
-			Duration: request.Duration.Milliseconds(), CreatedAt: now, Status: StatusPending}
+			Duration: request.Duration.Milliseconds(), PurgeLimit: request.PurgeLimit,
+			CreatedAt: now, Status: StatusPending}
 		counterBytes, err := json.Marshal(counter)
 		if err != nil {
 			return nil, storage.ErrCorrupt
@@ -238,7 +250,8 @@ func (e *Engine) Complete(guildID, actorID, idempotencyKey string, outcome Statu
 			return nil, storage.ErrCorrupt
 		}
 		indexed = normalizeCase(indexed)
-		if indexed.Status != result.Status || indexed.ActorID != result.ActorID || indexed.TargetID != result.TargetID || indexed.Action != result.Action {
+		if indexed.Status != result.Status || indexed.ActorID != result.ActorID || indexed.TargetID != result.TargetID ||
+			indexed.Action != result.Action || indexed.PurgeLimit != result.PurgeLimit {
 			return nil, storage.ErrCorrupt
 		}
 		if result.Status != StatusPending {
@@ -372,7 +385,9 @@ func decodeCase(encoded []byte, guildID string, number uint64) (Case, error) {
 	if !validStatus(result.Status) || (result.Status == StatusPending && !result.CompletedAt.IsZero()) ||
 		(result.Status != StatusPending && result.CompletedAt.IsZero()) ||
 		(result.Action == ActionTimeout && (result.Duration <= 0 || result.Duration > int64(maxTimeout/time.Millisecond))) ||
-		(result.Action != ActionTimeout && result.Duration != 0) {
+		(result.Action != ActionTimeout && result.Duration != 0) ||
+		(result.Action == ActionPurge && (result.PurgeLimit < 1 || result.PurgeLimit > 100)) ||
+		(result.Action != ActionPurge && result.PurgeLimit != 0) {
 		return Case{}, storage.ErrCorrupt
 	}
 	return result, nil
@@ -405,7 +420,7 @@ func (e *Engine) caseKey(guildID string, number uint64) string {
 
 func validAction(action Action) bool {
 	switch action {
-	case ActionWarn, ActionTimeout, ActionTimeoutClear, ActionKick, ActionBan, ActionUnban:
+	case ActionWarn, ActionTimeout, ActionTimeoutClear, ActionKick, ActionBan, ActionUnban, ActionPurge:
 		return true
 	default:
 		return false

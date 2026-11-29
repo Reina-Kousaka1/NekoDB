@@ -173,7 +173,9 @@ returns the original structured result. Empty list responses are encoded as
 `wardrobe_presets: []`.
 
 The `moderation.case.v1` definition accepts a typed action, target ID, optional
-reason, and timeout duration. The legacy invocation records an already
+reason, timeout duration, and a `purge_limit` from 1 to 100 for purge cases.
+For purge, `target_id` is the channel ID; NekoDB stores the requested limit,
+not a claim about how many messages Discord ultimately removed. The legacy invocation records an already
 confirmed outcome. New callers can use `moderation_phase: "begin"` to reserve
 a durable `pending` case before an external action, then use
 `moderation_phase: "complete"` with `moderation_outcome` set to `succeeded`,

@@ -134,6 +134,19 @@ func issueLeaf(t *testing.T, dir, name string, ca *x509.Certificate, caKey *ecds
 
 func pkixName(commonName string) pkix.Name { return pkix.Name{CommonName: commonName} }
 
+func TestValidCommandExecutionAcceptsPurgeIntent(t *testing.T) {
+	req := v1.Request{Version: v1.Version, RequestID: "purge-debug-1", Operation: "command-execute",
+		Command: "moderation-case", Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678",
+		TargetID: "323456789012345678", ModerationAction: "purge", ModerationPhase: "begin",
+		Reason: "routine cleanup", PurgeLimit: 37, IdempotencyKey: "purge-case-debug"}
+	if err := v1.ValidateRequest(req); err != nil {
+		t.Fatalf("protocol validation rejected purge request: %v", err)
+	}
+	if !validCommandExecution(req) {
+		t.Fatalf("server rejected purge request: %+v", req)
+	}
+}
+
 func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	certs := makeCertificates(t, "nekotori")
 	store, err := storage.Open(filepath.Join(t.TempDir(), "store.wal"), make([]byte, 32))

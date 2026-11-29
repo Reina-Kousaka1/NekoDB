@@ -150,6 +150,7 @@ type Invocation struct {
 	TargetID             string
 	Reason               string
 	DurationMS           int64
+	PurgeLimit           int
 	ModmailAction        string
 	IdempotencyKey       string
 }
@@ -436,7 +437,7 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindModerationCase && (invocation.ModerationAction != "" || invocation.ModerationPhase != "" ||
-		invocation.ModerationOutcome != "" || invocation.TargetID != "" || invocation.Reason != "" || invocation.DurationMS != 0) {
+		invocation.ModerationOutcome != "" || invocation.TargetID != "" || invocation.Reason != "" || invocation.DurationMS != 0 || invocation.PurgeLimit != 0) {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindModmailSession && invocation.ModmailAction != "" {
@@ -773,7 +774,7 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		var recorded moderation.Case
 		var duplicate bool
 		if invocation.ModerationPhase == "complete" {
-			if invocation.ModerationAction != "" || invocation.TargetID != "" || invocation.Reason != "" || invocation.DurationMS != 0 {
+			if invocation.ModerationAction != "" || invocation.TargetID != "" || invocation.Reason != "" || invocation.DurationMS != 0 || invocation.PurgeLimit != 0 {
 				return Result{}, ErrInvalid
 			}
 			recorded, duplicate, err = caseEngine.Complete(invocation.GuildID, invocation.UserID, invocation.IdempotencyKey,
@@ -784,7 +785,8 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 			}
 			request := moderation.Request{GuildID: invocation.GuildID, ActorID: invocation.UserID,
 				TargetID: invocation.TargetID, Action: moderation.Action(invocation.ModerationAction), Reason: invocation.Reason,
-				Duration: time.Duration(invocation.DurationMS) * time.Millisecond, IdempotencyKey: invocation.IdempotencyKey}
+				Duration: time.Duration(invocation.DurationMS) * time.Millisecond, PurgeLimit: invocation.PurgeLimit,
+				IdempotencyKey: invocation.IdempotencyKey}
 			if invocation.ModerationPhase == "begin" {
 				recorded, duplicate, err = caseEngine.Begin(request)
 			} else if invocation.ModerationPhase == "" {
@@ -798,7 +800,7 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		result.Duplicate, result.ModerationCase = duplicate, &recorded
 	case KindModmailSession:
-		if invocation.RecipientID == "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.ModerationAction != "" ||
+		if invocation.RecipientID == "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.ModerationAction != "" || invocation.PurgeLimit != 0 ||
 			invocation.IdempotencyKey == "" && invocation.ModmailAction != "get" {
 			return Result{}, ErrInvalid
 		}

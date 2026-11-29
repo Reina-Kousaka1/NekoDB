@@ -361,7 +361,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		return response
 	}
 	if req.Operation != "command-execute" && (req.BankAction != "" || req.TransformationAction != "" || req.ModerationAction != "" || req.ModmailAction != "" || req.ModerationPhase != "" ||
-		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0) {
+		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0) {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
 	}
@@ -448,7 +448,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		for i, item := range cases {
 			response.ModerationCases[i] = v1.ModerationCase{GuildID: item.GuildID, Number: item.Number,
 				ActorID: item.ActorID, TargetID: item.TargetID, Action: string(item.Action), Reason: item.Reason,
-				Duration: item.Duration, CreatedAt: item.CreatedAt, Status: v1.ModerationCaseStatus(item.Status),
+				Duration: item.Duration, PurgeLimit: item.PurgeLimit, CreatedAt: item.CreatedAt, Status: v1.ModerationCaseStatus(item.Status),
 				CompletedAt: item.CompletedAt}
 		}
 		response.OK = true
@@ -511,7 +511,8 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			PurchaseReference: req.PurchaseReference,
 			BankAction:        req.BankAction, Amount: req.Amount, ModerationAction: req.ModerationAction, ModerationPhase: req.ModerationPhase,
 			ModerationOutcome: req.ModerationOutcome, TargetID: req.TargetID,
-			Reason: req.Reason, DurationMS: req.DurationMS, ModmailAction: req.ModmailAction, IdempotencyKey: req.IdempotencyKey})
+			Reason: req.Reason, DurationMS: req.DurationMS, PurgeLimit: req.PurgeLimit,
+			ModmailAction: req.ModmailAction, IdempotencyKey: req.IdempotencyKey})
 		if err != nil {
 			switch {
 			case errors.Is(err, command.ErrNotFound):
@@ -675,7 +676,8 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			item := result.ModerationCase
 			response.CommandResult.ModerationCase = &v1.ModerationCase{GuildID: item.GuildID, Number: item.Number,
 				ActorID: item.ActorID, TargetID: item.TargetID, Action: string(item.Action), Reason: item.Reason,
-				Duration: item.Duration, CreatedAt: item.CreatedAt, Status: v1.ModerationCaseStatus(item.Status), CompletedAt: item.CompletedAt}
+				Duration: item.Duration, PurgeLimit: item.PurgeLimit,
+				CreatedAt: item.CreatedAt, Status: v1.ModerationCaseStatus(item.Status), CompletedAt: item.CompletedAt}
 		}
 		if item := result.ModmailSession; item != nil {
 			session := &v1.ModmailSession{GuildID: item.GuildID, MemberID: item.MemberID, Generation: item.Generation,
@@ -981,7 +983,7 @@ func validCollectionRequest(req v1.Request) bool {
 		req.Command != "" || req.TargetApplicationID != "" || req.UserID != "" || req.RecipientID != "" || req.ItemID != "" ||
 		req.Slot != "" || req.PresetAction != "" || req.PresetName != "" || req.PurchaseReference != "" || req.BankAction != "" ||
 		req.Limit != 0 || req.Score != nil || req.MinScore != nil || req.MaxScore != nil || req.ModerationAction != "" ||
-		req.ModerationPhase != "" || req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 {
+		req.ModerationPhase != "" || req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0 {
 		return false
 	}
 	read := strings.HasSuffix(req.Operation, "-read")
@@ -1180,7 +1182,7 @@ func validCounterRequest(req v1.Request) bool {
 		req.Slot != "" || req.PresetAction != "" || req.PresetName != "" || req.DataTypeAction != "" || req.Member != "" ||
 		req.PurchaseReference != "" || req.BankAction != "" || req.Limit != 0 || req.Score != nil || req.MinScore != nil || req.MaxScore != nil ||
 		req.ModerationAction != "" || req.ModerationPhase != "" || req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" ||
-		req.DurationMS != 0 || len(req.Value) != 0 {
+		req.DurationMS != 0 || req.PurgeLimit != 0 || len(req.Value) != 0 {
 		return false
 	}
 	if req.Operation == "counter-read" {
@@ -1248,7 +1250,7 @@ func validSortedSetRequest(req v1.Request) bool {
 		req.Command != "" || req.TargetApplicationID != "" || req.UserID != "" || req.RecipientID != "" || req.ItemID != "" ||
 		req.Slot != "" || req.PresetAction != "" || req.PresetName != "" || req.PurchaseReference != "" || req.BankAction != "" ||
 		req.Amount != 0 || req.ModerationAction != "" || req.ModerationPhase != "" || req.ModerationOutcome != "" ||
-		req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || len(req.Value) != 0 {
+		req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0 || len(req.Value) != 0 {
 		return false
 	}
 	if req.Operation == "sorted-set-write" {
@@ -1385,7 +1387,7 @@ func validEconomyHistoryRequest(req v1.Request) bool {
 		economyIDPattern.MatchString(req.UserID) && req.RecipientID == "" && req.Amount == 0 &&
 		req.Limit >= 1 && req.Limit <= 19 && req.IdempotencyKey == "" && len(req.Key) <= 256 &&
 		len(req.Value) == 0 && req.ModerationAction == "" && req.ModerationPhase == "" &&
-		req.ModerationOutcome == "" && req.TargetID == "" && req.Reason == "" && req.DurationMS == 0
+		req.ModerationOutcome == "" && req.TargetID == "" && req.Reason == "" && req.DurationMS == 0 && req.PurgeLimit == 0
 }
 
 func validEconomyTransferRequest(req v1.Request) bool {
@@ -1399,7 +1401,7 @@ func validCommandRegistration(req v1.Request) bool {
 	return appIDPattern.MatchString(req.TargetApplicationID) && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) &&
 		req.TransformationAction == "" &&
 		req.ItemID == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && req.Key == "" && req.GuildID == "" && req.UserID == "" && req.RecipientID == "" && req.Amount == 0 &&
-		req.ModerationAction == "" && req.TargetID == "" && req.Reason == "" && req.DurationMS == 0 &&
+		req.ModerationAction == "" && req.TargetID == "" && req.Reason == "" && req.DurationMS == 0 && req.PurgeLimit == 0 &&
 		req.ModerationPhase == "" && req.ModerationOutcome == "" &&
 		req.BankAction == "" && req.IdempotencyKey == "" && len(req.Value) > 0 && len(req.Value) <= 8<<10
 }
@@ -1412,7 +1414,7 @@ func validCommandExecution(req v1.Request) bool {
 		len(req.PurchaseReference) <= 64 &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
 		validModerationPhase && validModerationOutcome && len(req.BankAction) <= 8 && len(req.ModerationAction) <= 32 && len(req.TargetID) <= 64 &&
-		len(req.Reason) <= 512 && req.DurationMS >= 0 && req.DurationMS <= int64((28*24*time.Hour)/time.Millisecond) &&
+		len(req.Reason) <= 512 && req.DurationMS >= 0 && req.DurationMS <= int64((28*24*time.Hour)/time.Millisecond) && req.PurgeLimit >= 0 && req.PurgeLimit <= 100 &&
 		(req.ModmailAction == "" || req.ModmailAction == "get" || req.ModmailAction == "receive" || req.ModmailAction == "assign" ||
 			req.ModmailAction == "release" || req.ModmailAction == "close" || req.ModmailAction == "reopen") &&
 		(req.ModerationPhase != "complete" || req.ModerationOutcome != "") &&
