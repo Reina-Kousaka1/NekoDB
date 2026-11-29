@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
@@ -52,9 +53,10 @@ type RangeBound struct {
 // Document contains a JSON object, its stable identifier, and its durable
 // monotone version. A document predating version metadata is read as version 1.
 type Document struct {
-	ID      string
-	Data    json.RawMessage
-	Version uint64
+	ID        string
+	Data      json.RawMessage
+	Version   uint64
+	ExpiresAt *time.Time
 }
 
 // Operation is one insert, replacement, or deletion in an atomic collection
@@ -66,6 +68,7 @@ type Operation struct {
 	Data            json.RawMessage
 	Delete          bool
 	ExpectedVersion *uint64
+	ExpiresAt       *time.Time
 }
 
 type schema struct {
@@ -119,9 +122,83 @@ func (c *Collection) Put(transactionID, documentID string, raw json.RawMessage) 
 	return c.Apply(transactionID, []Operation{{ID: documentID, Data: raw}})
 }
 
+// PutWithTTL atomically stores a document and its expiration metadata. The
+// document becomes invisible at ExpiresAt; DeleteExpired performs physical
+// cleanup without discarding its monotone version tombstone.
+func (c *Collection) PutWithTTL(transactionID, documentID string, raw json.RawMessage, expiresAt time.Time) (storage.Receipt, error) {
+	expiresAt = expiresAt.UTC()
+	return c.Apply(transactionID, []Operation{{ID: documentID, Data: raw, ExpiresAt: &expiresAt}})
+}
+
 // Delete removes a document and all index references in one durable commit.
 func (c *Collection) Delete(transactionID, documentID string) (storage.Receipt, error) {
 	return c.Apply(transactionID, []Operation{{ID: documentID, Delete: true}})
+}
+
+// DeleteExpired removes at most two expired documents in one bounded atomic
+// transaction. The small cap guarantees the generated index/document/TTL
+// mutations stay below the WAL's 256-mutation transaction limit even when all
+// 32 declared indexes apply. A concurrent document update is rejected by its
+// expected version and can be retried with a new transaction ID.
+func (c *Collection) DeleteExpired(transactionID string, limit int) (int, error) {
+	return c.deleteExpiredAt(transactionID, time.Now().UTC(), limit)
+}
+
+func (c *Collection) deleteExpiredAt(transactionID string, now time.Time, limit int) (int, error) {
+	if c == nil || transactionID == "" || now.IsZero() || limit < 1 || limit > 2 {
+		return 0, ErrInvalidCollection
+	}
+	now = now.UTC()
+	operations := make([]Operation, 0, limit)
+	err := c.store.View(func(tx storage.ReadTx) error {
+		prefix, after := expirationPrefix(c.name), ""
+		for len(operations) < limit {
+			entries, next, more, err := tx.Scan(prefix, after, 1000)
+			if err != nil {
+				return err
+			}
+			for _, entry := range entries {
+				rest := strings.TrimPrefix(entry.Key, prefix)
+				if !identifierPattern.MatchString(rest) {
+					return storage.ErrCorrupt
+				}
+				expiresAt, err := parseExpiration(entry.Value)
+				if err != nil {
+					return err
+				}
+				if expiresAt.After(now) {
+					continue
+				}
+				if _, exists := tx.Get(documentKey(c.name, rest)); !exists {
+					return storage.ErrCorrupt
+				}
+				version, err := readVersion(tx, c.name, rest)
+				if err != nil {
+					return err
+				}
+				expected := version
+				operations = append(operations, Operation{ID: rest, Delete: true, ExpectedVersion: &expected})
+				if len(operations) == limit {
+					return nil
+				}
+			}
+			if !more {
+				return nil
+			}
+			if next == "" || next <= after {
+				return storage.ErrCorrupt
+			}
+			after = next
+		}
+		return nil
+	})
+	if err != nil || len(operations) == 0 {
+		return 0, err
+	}
+	if _, err := c.Apply(transactionID, operations); err != nil {
+		return 0, err
+	}
+	return len(operations), nil
 }
 
 // Apply atomically inserts, replaces, and deletes up to maxBatchOperations
@@ -134,7 +211,7 @@ func (c *Collection) Apply(transactionID string, operations []Operation) (storag
 	owned := make([]Operation, len(operations))
 	seenIDs := make(map[string]struct{}, len(operations))
 	for i, operation := range operations {
-		if !identifierPattern.MatchString(operation.ID) || (operation.Delete && len(operation.Data) != 0) || (!operation.Delete && (len(operation.Data) == 0 || len(operation.Data) > 1<<20)) {
+		if !identifierPattern.MatchString(operation.ID) || (operation.Delete && (len(operation.Data) != 0 || operation.ExpiresAt != nil)) || (!operation.Delete && (len(operation.Data) == 0 || len(operation.Data) > 1<<20)) {
 			return storage.Receipt{}, ErrInvalidCollection
 		}
 		if _, duplicate := seenIDs[operation.ID]; duplicate {
@@ -142,6 +219,13 @@ func (c *Collection) Apply(transactionID string, operations []Operation) (storag
 		}
 		seenIDs[operation.ID] = struct{}{}
 		owned[i] = operation
+		if operation.ExpiresAt != nil {
+			expiresAt := operation.ExpiresAt.UTC()
+			if expiresAt.Year() < 1 || expiresAt.Year() > 9999 {
+				return storage.Receipt{}, ErrInvalidCollection
+			}
+			owned[i].ExpiresAt = &expiresAt
+		}
 		if !operation.Delete {
 			fields, canonical, err := decodeObject(operation.Data)
 			if err != nil {
@@ -161,6 +245,7 @@ func (c *Collection) Apply(transactionID string, operations []Operation) (storag
 	}{"apply", c.name, owned})
 	digest := sha256.Sum256(request)
 	return c.store.Transact(transactionID, hex.EncodeToString(digest[:]), func(tx storage.ReadTx) ([]storage.Mutation, error) {
+		now := time.Now().UTC()
 		type staged struct {
 			operation Operation
 			oldValues map[string]string
@@ -172,10 +257,16 @@ func (c *Collection) Apply(transactionID string, operations []Operation) (storag
 		affected := make(map[string]struct{}, len(owned))
 		newUnique := make(map[string]string)
 		for _, operation := range owned {
+			if operation.ExpiresAt != nil && !operation.ExpiresAt.After(now) {
+				return nil, ErrInvalidCollection
+			}
 			affected[operation.ID] = struct{}{}
 			item := staged{operation: operation}
 			if old, exists := tx.Get(documentKey(c.name, operation.ID)); exists {
 				item.exists = true
+				if _, _, err := readExpiration(tx, c.name, operation.ID); err != nil {
+					return nil, err
+				}
 				version, err := readVersion(tx, c.name, operation.ID)
 				if err != nil {
 					return nil, err
@@ -196,6 +287,9 @@ func (c *Collection) Apply(transactionID string, operations []Operation) (storag
 					return nil, storage.ErrCorrupt
 				}
 			} else {
+				if _, staleExpiration := tx.Get(expirationKey(c.name, operation.ID)); staleExpiration {
+					return nil, storage.ErrCorrupt
+				}
 				version, err := readTombstoneVersion(tx, c.name, operation.ID)
 				if err != nil {
 					return nil, err
@@ -240,6 +334,13 @@ func (c *Collection) Apply(transactionID string, operations []Operation) (storag
 				if !exists || string(owner) == item.operation.ID {
 					continue
 				}
+				ownerExpired, err := isExpiredAt(tx, c.name, string(owner), now)
+				if err != nil {
+					return nil, err
+				}
+				if ownerExpired {
+					continue
+				}
 				if _, willChangeOwner := affected[string(owner)]; !willChangeOwner {
 					return nil, ErrDuplicateValue
 				}
@@ -250,7 +351,7 @@ func (c *Collection) Apply(transactionID string, operations []Operation) (storag
 			if !item.exists {
 				continue
 			}
-			removed, err := c.removeIndexMutations(item.operation.ID, item.oldValues)
+			removed, err := c.removeIndexMutations(tx, item.operation.ID, item.oldValues, now)
 			if err != nil {
 				return nil, storage.ErrCorrupt
 			}
@@ -273,6 +374,16 @@ func (c *Collection) Apply(transactionID string, operations []Operation) (storag
 			version := item.version + 1
 			mutations = append(mutations, storage.Mutation{Key: versionKey(c.name, item.operation.ID), Value: []byte(strconv.FormatUint(version, 10))})
 		}
+		for _, item := range stagedWrites {
+			key := expirationKey(c.name, item.operation.ID)
+			if item.operation.ExpiresAt == nil {
+				if _, exists := tx.Get(key); exists {
+					mutations = append(mutations, storage.Mutation{Key: key, Delete: true})
+				}
+				continue
+			}
+			mutations = append(mutations, storage.Mutation{Key: key, Value: []byte(item.operation.ExpiresAt.Format(time.RFC3339Nano))})
+		}
 		if len(mutations) > maxBatchOperations {
 			return nil, storage.ErrLimit
 		}
@@ -286,9 +397,17 @@ func (c *Collection) Get(documentID string) (Document, bool, error) {
 		return Document{}, false, ErrInvalidCollection
 	}
 	var document Document
+	now := time.Now().UTC()
 	err := c.store.View(func(tx storage.ReadTx) error {
 		value, ok := tx.Get(documentKey(c.name, documentID))
 		if !ok {
+			return nil
+		}
+		expiresAt, hasExpiration, err := readExpiration(tx, c.name, documentID)
+		if err != nil {
+			return err
+		}
+		if hasExpiration && !expiresAt.After(now) {
 			return nil
 		}
 		version, err := readVersion(tx, c.name, documentID)
@@ -296,6 +415,9 @@ func (c *Collection) Get(documentID string) (Document, bool, error) {
 			return err
 		}
 		document = Document{ID: documentID, Data: json.RawMessage(value), Version: version}
+		if hasExpiration {
+			document.ExpiresAt = &expiresAt
+		}
 		return nil
 	})
 	return document, document.Data != nil, err
@@ -323,6 +445,7 @@ func (c *Collection) Find(field string, value any) ([]Document, error) {
 		return nil, err
 	}
 	var result []Document
+	now := time.Now().UTC()
 	err = c.store.View(func(tx storage.ReadTx) error {
 		ids := make([]string, 0)
 		if index.Unique {
@@ -343,6 +466,13 @@ func (c *Collection) Find(field string, value any) ([]Document, error) {
 		}
 		result = make([]Document, 0, len(ids))
 		for _, id := range ids {
+			expiresAt, hasExpiration, err := readExpiration(tx, c.name, id)
+			if err != nil {
+				return err
+			}
+			if hasExpiration && !expiresAt.After(now) {
+				continue
+			}
 			data, exists := tx.Get(documentKey(c.name, id))
 			if !exists {
 				return storage.ErrCorrupt
@@ -351,7 +481,11 @@ func (c *Collection) Find(field string, value any) ([]Document, error) {
 			if err != nil {
 				return err
 			}
-			result = append(result, Document{ID: id, Data: json.RawMessage(data), Version: version})
+			document := Document{ID: id, Data: json.RawMessage(data), Version: version}
+			if hasExpiration {
+				document.ExpiresAt = &expiresAt
+			}
+			result = append(result, document)
 		}
 		return nil
 	})
@@ -387,6 +521,7 @@ func (c *Collection) FindRange(field string, lower, upper *RangeBound) ([]Docume
 		return nil, ErrInvalidCollection
 	}
 	var result []Document
+	now := time.Now().UTC()
 	err = c.store.View(func(tx storage.ReadTx) error {
 		result = make([]Document, 0)
 		prefix, after := rangeIndexPrefix(c.name, field), ""
@@ -411,6 +546,13 @@ func (c *Collection) FindRange(field string, lower, upper *RangeBound) ([]Docume
 				if upper != nil && (valueKey > upperKey || (!upper.Inclusive && valueKey == upperKey)) {
 					continue
 				}
+				expiresAt, hasExpiration, err := readExpiration(tx, c.name, id)
+				if err != nil {
+					return err
+				}
+				if hasExpiration && !expiresAt.After(now) {
+					continue
+				}
 				data, exists := tx.Get(documentKey(c.name, id))
 				if !exists {
 					return storage.ErrCorrupt
@@ -431,7 +573,11 @@ func (c *Collection) FindRange(field string, lower, upper *RangeBound) ([]Docume
 				if err != nil {
 					return err
 				}
-				result = append(result, Document{ID: id, Data: json.RawMessage(data), Version: version})
+				document := Document{ID: id, Data: json.RawMessage(data), Version: version}
+				if hasExpiration {
+					document.ExpiresAt = &expiresAt
+				}
+				result = append(result, document)
 				if len(result) > 1000 {
 					return storage.ErrLimit
 				}
@@ -487,12 +633,21 @@ func (c *Collection) addIndexMutations(id, field, value string) ([]storage.Mutat
 	return mutations, nil
 }
 
-func (c *Collection) removeIndexMutations(id string, values map[string]string) ([]storage.Mutation, error) {
+func (c *Collection) removeIndexMutations(tx storage.ReadTx, id string, values map[string]string, now time.Time) ([]storage.Mutation, error) {
 	mutations := make([]storage.Mutation, 0, len(values)*2)
 	for field, value := range values {
 		mutations = append(mutations, storage.Mutation{Key: indexPrefix(c.name, field, value) + id, Delete: true})
 		if c.byField[field].Unique {
-			mutations = append(mutations, storage.Mutation{Key: uniqueKey(c.name, field, value), Delete: true})
+			key := uniqueKey(c.name, field, value)
+			owner, exists := tx.Get(key)
+			if exists && string(owner) == id {
+				mutations = append(mutations, storage.Mutation{Key: key, Delete: true})
+			} else {
+				expired, err := isExpiredAt(tx, c.name, id, now)
+				if err != nil || !expired {
+					return nil, storage.ErrCorrupt
+				}
+			}
 		}
 		if c.byField[field].Range {
 			ordered, err := orderedFromEncoded(value)
@@ -658,7 +813,34 @@ func uniqueKey(name, field, value string) string {
 	return "_uniq/" + name + "/" + field + "/" + value
 }
 
-func versionKey(name, id string) string { return "_ver/" + name + "/" + id }
+func versionKey(name, id string) string    { return "_ver/" + name + "/" + id }
+func expirationKey(name, id string) string { return "_ttl/" + name + "/" + id }
+func expirationPrefix(name string) string  { return "_ttl/" + name + "/" }
+
+func isExpiredAt(tx storage.ReadTx, name, id string, now time.Time) (bool, error) {
+	expiresAt, exists, err := readExpiration(tx, name, id)
+	if err != nil {
+		return false, err
+	}
+	return exists && !expiresAt.After(now), nil
+}
+
+func readExpiration(tx storage.ReadTx, name, id string) (time.Time, bool, error) {
+	encoded, exists := tx.Get(expirationKey(name, id))
+	if !exists {
+		return time.Time{}, false, nil
+	}
+	expiresAt, err := parseExpiration(encoded)
+	return expiresAt, true, err
+}
+
+func parseExpiration(encoded []byte) (time.Time, error) {
+	expiresAt, err := time.Parse(time.RFC3339Nano, string(encoded))
+	if err != nil || expiresAt.Year() < 1 || expiresAt.Year() > 9999 {
+		return time.Time{}, storage.ErrCorrupt
+	}
+	return expiresAt.UTC(), nil
+}
 
 func readVersion(tx storage.ReadTx, name, id string) (uint64, error) {
 	encoded, exists := tx.Get(versionKey(name, id))

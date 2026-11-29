@@ -31,6 +31,13 @@ scores, err := users.FindRange("score",
   objects are not index values. Encoded index values are bounded to fit the
   storage key limit.
 - A unique index rejects a competing document atomically.
+- `PutWithTTL` stores expiration metadata in the same durable commit as the
+  document and indexes. `Get`, `Find`, and `FindRange` treat a document as
+  absent at or after its UTC expiration time; the stored record is physically
+  removed only by the bounded `DeleteExpired` operation. Cleanup retains the
+  monotone version tombstone, so recreating an expired ID cannot reuse an old
+  version token. Expired unique values can be reclaimed atomically, and cleanup
+  will not remove a newer document's unique ownership.
 - Updates remove old index entries and add new ones in one durable WAL commit.
 - Each document has a durable monotone version. `Get` and indexed `Find`
   return that version, and `CompareAndSwap` commits only when the caller's
@@ -60,4 +67,4 @@ scores, err := users.FindRange("score",
 The underlying Store serializes local transactions and holds an exclusive
 cross-process file lock for its lifetime. Do not bypass the collection layer by
 writing directly to its reserved `_doc/`, `_idx/`, `_uniq/`, `_rng/`, `_ver/`,
-or `_schema/` key prefixes.
+`_ttl/`, or `_schema/` key prefixes.
