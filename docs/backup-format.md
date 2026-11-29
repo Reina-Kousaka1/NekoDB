@@ -149,9 +149,9 @@ for external retention and off-device copies.
 - The backup format is versioned but has no migration tooling yet.
 - `VerifyBackup` authenticates the artifact, while only restore validates that
   its complete payload can be opened and replayed as a store.
-- This feature does not implement backup generations, retention, WAL pruning,
-  rollback detection with an external trust anchor, key rotation, or a scheduled
-  backup service.
+- The separate managed backup-set feature supports verified generations and
+  bounded retention; it does not implement WAL pruning, rollback detection with
+  an external trust anchor, key rotation, or a scheduled backup service.
 - Process termination and corrupt-input behavior have automated coverage;
   actual power interruption and storage-device failure have not been tested.
 

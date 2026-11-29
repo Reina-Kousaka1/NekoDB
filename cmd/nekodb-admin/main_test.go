@@ -95,6 +95,57 @@ func TestOfflineBackupVerifyAndRestoreCommands(t *testing.T) {
 	}
 }
 
+func TestOfflineBackupSetCommandCreatesVerifiedGeneration(t *testing.T) {
+	root := t.TempDir()
+	key := []byte("0123456789abcdef0123456789abcdef")
+	keyPath := filepath.Join(root, "test.key")
+	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
+	source := filepath.Join(root, "source.wal")
+	store, err := storage.Open(source, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Commit("backup-set-receipt", []storage.Mutation{{Key: "wallet/user", Value: []byte("125")}}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	backupDir := filepath.Join(root, "backup-set")
+	if err := os.Mkdir(backupDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := run([]string{"backup-set", "--source", source, "--directory", backupDir}, &output); err != nil {
+		t.Fatalf("backup-set output=%q err=%v", output.String(), err)
+	}
+	if !strings.Contains(output.String(), "Backup generation verified:") || !strings.Contains(output.String(), "sequence=1") {
+		t.Fatalf("backup-set output=%q", output.String())
+	}
+	entries, err := os.ReadDir(backupDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified := 0
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), "nekodb-gen-") {
+			continue
+		}
+		info, err := storage.VerifyBackup(filepath.Join(backupDir, entry.Name()), key)
+		if err != nil || info.Sequence != 1 {
+			t.Fatalf("generation=%+v err=%v", info, err)
+		}
+		verified++
+	}
+	if verified != 1 {
+		t.Fatalf("verified generation count=%d, want 1", verified)
+	}
+}
+
 func TestBackupCommandDoesNotCreateMissingSource(t *testing.T) {
 	keyPath := filepath.Join(t.TempDir(), "test.key")
 	if err := os.WriteFile(keyPath, make([]byte, 32), 0o600); err != nil {

@@ -52,9 +52,9 @@ and compatibility references only.
   previously unused path; the source store is never truncated or replaced.
   Checkpoint details are documented in `docs/checkpoint-format.md`.
 - `cmd/nekodb-admin` exposes offline bounded store statistics, backup,
-  full restore-based verification, restore to a new path, checkpoints, and
-  compact rekey copies; it reads the 32-byte key only from a file and does not
-  print stored keys or values.
+  full restore-based verification, restore to a new path, retained backup
+  generations, checkpoints, and compact rekey copies; it reads the 32-byte key
+  only from a file and does not print stored keys or values.
 - The initial economy slice provides guild/user-scoped daily rewards,
   fixed-amount rolling-cooldown rewards, transaction history, and idempotency
   results in one storage transaction. Daily streaks reset after more than two
@@ -227,8 +227,9 @@ fuzzing or recovery qualification under hardware failures.
 There is a multi-architecture Dockerfile, local Neko-Tori Compose stack, and
 CI image build, but no published package or local Docker runtime verification.
 There is no certificate provisioning or live rotation, MVCC,
-in-place/automatic compaction, WAL pruning, backup generations, or retention
-policy. The implemented economy is a bounded set of documented, compiled
+in-place/automatic compaction, WAL pruning, external rollback trust anchor, or
+scheduled backup service. Backup generation retention is available only as an
+explicit operator action. The implemented economy is a bounded set of documented, compiled
 operations; arbitrary user-defined rules and additional economy features are
 not implemented. Moderation case storage records an already-authorized outcome,
 but Discord authorization/actions and automated case reconciliation are not

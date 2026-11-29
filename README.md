@@ -74,6 +74,13 @@ different key while retaining the source store. It does not switch the running
 service or securely erase the old generation, and it does not preserve raw WAL
 frames. Review [`docs/key-migration.md`](docs/key-migration.md) before using it.
 
+`nekodb-admin backup-set` writes versioned, independently restorable backup
+generations to an existing trusted directory. It verifies the new artifact and
+all managed generations before pruning, retains at least two generations, and
+fails closed on damaged or unfinished files. The source service must be stopped
+when using the offline CLI. This does not schedule backups or protect against
+loss of the backup device; see [`docs/backup-generations.md`](docs/backup-generations.md).
+
 The typed command engine also supports voluntary, guild-scoped temporary Neko
 looks. Configured variants are allowlisted, stored with idempotent receipts,
 expire after one hour, and can be restored early. This is cosmetic database

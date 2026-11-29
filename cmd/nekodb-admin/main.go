@@ -28,7 +28,7 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if out == nil || len(args) == 0 {
-		return errors.New("usage: nekodb-admin <stats|backup|verify|restore|checkpoint|rekey|command> [options]")
+		return errors.New("usage: nekodb-admin <stats|backup|backup-set|verify|restore|checkpoint|rekey|command> [options]")
 	}
 	key, err := readMasterKey(os.Getenv("NEKODB_MASTER_KEY_FILE"))
 	if err != nil {
@@ -90,6 +90,35 @@ func run(args []string, out io.Writer) error {
 			return errors.New("published backup did not verify")
 		}
 		_, err = fmt.Fprintf(out, "Backup verified: id=%s sequence=%d bytes=%d\n", backup.BackupID, backup.Sequence, backup.PayloadBytes)
+		return err
+	case "backup-set":
+		flags := flag.NewFlagSet("backup-set", flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
+		source := flags.String("source", "", "closed NekoDB store file")
+		directory := flags.String("directory", "", "existing trusted directory for backup generations")
+		retain := flags.Int("retain", 2, "number of verified generations to retain (2-32)")
+		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *source == "" || *directory == "" ||
+			*retain < 2 || *retain > 32 {
+			return errors.New("usage: nekodb-admin backup-set --source <stopped-store> --directory <backup-directory> [--retain 2-32]")
+		}
+		info, err := os.Lstat(*source)
+		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("source store is missing or not a regular file")
+		}
+		store, err := storage.Open(*source, key)
+		if err != nil {
+			return errors.New("unable to open stopped source store")
+		}
+		set, createErr := store.CreateBackupGeneration(*directory, key, *retain)
+		closeErr := store.Close()
+		if createErr != nil {
+			return fmt.Errorf("backup generation failed: %w", createErr)
+		}
+		if closeErr != nil {
+			return errors.New("backup generation was published but source store close failed")
+		}
+		_, err = fmt.Fprintf(out, "Backup generation verified: id=%s sequence=%d retained=%d removed=%d bytes=%d\n",
+			set.Created.BackupID, set.Created.Sequence, set.GenerationCount, set.Removed, set.TotalBytes)
 		return err
 	case "verify":
 		flags := flag.NewFlagSet("verify", flag.ContinueOnError)
@@ -258,7 +287,7 @@ func run(args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "Command definition stored: name=%s version=%s duplicate=%t\n", definition.Name, strconv.FormatUint(definition.Version, 10), duplicate)
 		return err
 	default:
-		return errors.New("usage: nekodb-admin <stats|backup|verify|restore|checkpoint|rekey|command> [options]")
+		return errors.New("usage: nekodb-admin <stats|backup|backup-set|verify|restore|checkpoint|rekey|command> [options]")
 	}
 }
 
