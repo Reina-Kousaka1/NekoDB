@@ -158,6 +158,13 @@ protected from untrusted writers so they cannot rename or replace the path
 while the store is open. On Windows, the store handle does not share delete
 access, preventing replacement while that handle remains open.
 
+The server master key, principal policy, and offline product catalog are read
+through a shared bounded regular-file reader. It rejects a final-component
+symlink or Windows reparse point and limits bytes while reading, not only from
+a preliminary file-size check. The master key limit is exactly 32 bytes; policy
+and catalog limits remain 64 KiB and 8 KiB respectively. Filesystem ACLs and
+ownership for these configuration files remain the operator's responsibility.
+
 ## Not implemented
 
 There is a multi-architecture Dockerfile, local Neko-Tori Compose stack, and
@@ -182,7 +189,10 @@ validation for successful and rejected transactions; and no plaintext
 fallback. Remaining high-risk gaps include network-filesystem lock semantics,
 key provisioning and file permissions, storage compaction, live certificate
 rotation, protocol fuzzing, server lifecycle packaging, and recovery
-qualification under hardware failures. Purchase-specific checks considered
+qualification under hardware failures. The local review also checked
+no-follow store/config opens, bounded configuration reads, and Unix store-mode
+enforcement; Windows ACLs and Unix parent-directory trust remain external
+operator responsibilities. Purchase-specific checks considered
 transaction atomicity across wallet/history/inventory/receipt, stable replay
 semantics, item-key scoping, nonnegative balances and XP, integer overflow,
 level threshold boundaries, restricted product labels, bounded XP cooldowns,

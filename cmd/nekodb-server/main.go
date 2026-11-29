@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Reina-Kousaka1/NekoDB/internal/securefile"
 	"github.com/Reina-Kousaka1/NekoDB/server"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
@@ -149,7 +150,7 @@ func loadConfig() (server.Config, string, []byte, error) {
 	if !filepath.IsAbs(keyPath) {
 		return cfg, "", nil, errors.New("master key file path must be absolute")
 	}
-	masterKey, err := os.ReadFile(keyPath)
+	masterKey, err := securefile.ReadBounded(keyPath, 32)
 	if err != nil || len(masterKey) != 32 {
 		clear(masterKey)
 		return cfg, "", nil, errors.New("master key file is missing or invalid")
@@ -158,13 +159,8 @@ func loadConfig() (server.Config, string, []byte, error) {
 }
 
 func loadPrincipals(path string) (map[string]server.Principal, error) {
-	file, err := os.Open(path)
+	data, err := securefile.ReadBounded(path, maxPolicyFile)
 	if err != nil {
-		return nil, errors.New("unable to open principal policy")
-	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, maxPolicyFile+1))
-	if err != nil || len(data) > maxPolicyFile {
 		return nil, errors.New("principal policy is unreadable or exceeds its size limit")
 	}
 	decoder := json.NewDecoder(strings.NewReader(string(data)))

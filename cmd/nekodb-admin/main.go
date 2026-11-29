@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/Reina-Kousaka1/NekoDB/command"
+	"github.com/Reina-Kousaka1/NekoDB/internal/securefile"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
 
@@ -182,12 +183,8 @@ func readProducts(path string) ([]command.Product, error) {
 	if path == "" {
 		return nil, nil
 	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() <= 0 || info.Size() > 8<<10 {
-		return nil, errors.New("invalid product catalog file")
-	}
-	data, err := os.ReadFile(path)
-	if err != nil || len(data) > 8<<10 {
+	data, err := securefile.ReadBounded(path, 8<<10)
+	if err != nil || len(data) == 0 {
 		return nil, errors.New("unable to read product catalog file")
 	}
 	decoder := json.NewDecoder(strings.NewReader(string(data)))
@@ -203,7 +200,7 @@ func readMasterKey(path string) ([]byte, error) {
 	if path == "" {
 		return nil, errors.New("missing key path")
 	}
-	key, err := os.ReadFile(path)
+	key, err := securefile.ReadBounded(path, 32)
 	if err != nil || len(key) != 32 {
 		clear(key)
 		return nil, errors.New("invalid key file")
