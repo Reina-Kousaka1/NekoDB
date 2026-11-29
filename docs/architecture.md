@@ -94,6 +94,11 @@ and compatibility references only.
   validates every item against the current allowlist and owned inventory, then
   replaces all equipped slots with one idempotent WAL transaction. Preset
   listing, saving, applying, and deletion never cross guild or user boundaries.
+- The `persona.transformation.v1` command stores voluntary cosmetic looks per
+  application, guild, and member. Each configured variant is allowlisted;
+  selection and restore are idempotent WAL transactions. Looks expire after
+  one hour and reads report an expired look as inactive. This data does not
+  modify Discord profiles, roles, or nicknames.
 - Purchase catalog definitions may carry validated, versioned nail design
   metadata (colors, shape, length, design, finish, rarity, and optional season).
   Catalog reads expose this data to clients; inventory ownership, purchase

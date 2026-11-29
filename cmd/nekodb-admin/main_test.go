@@ -149,6 +149,59 @@ func TestOfflineStatsReportsBoundedCountersWithoutStoreContents(t *testing.T) {
 	}
 }
 
+func TestOfflineTransformationDefinitionRegistration(t *testing.T) {
+	root := t.TempDir()
+	key := []byte("0123456789abcdef0123456789abcdef")
+	keyPath := filepath.Join(root, "test.key")
+	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
+	storePath := filepath.Join(root, "store.wal")
+	store, err := storage.Open(storePath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	variantsPath := filepath.Join(root, "variants.json")
+	variants := `[{"id":"mooncat","name":"Moonlit Neko","ears":"silver","tail":"ribbon","outfit":"starlight"}]`
+	if err := os.WriteFile(variantsPath, []byte(variants), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := run([]string{"command", "--store", storePath, "--application", "nekotori", "--namespace", "nekotori",
+		"--name", "transform", "--version", "1", "--kind", command.KindTransformation, "--transformations-file", variantsPath}, &output); err != nil {
+		t.Fatalf("registration output=%q err=%v", output.String(), err)
+	}
+	store, err = storage.Open(storePath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := command.New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, found, err := engine.Definition("nekotori", "nekotori", "transform")
+	if err != nil || !found || len(definition.Transformations) != 1 || definition.Transformations[0].ID != "mooncat" {
+		t.Fatalf("definition=%+v found=%t err=%v", definition, found, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readTransformations(variantsPath); err != nil {
+		t.Fatalf("read variants: %v", err)
+	}
+	badPath := filepath.Join(root, "bad.json")
+	if err := os.WriteFile(badPath, []byte(`[{"id":"mooncat","unknown":true}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readTransformations(badPath); err == nil {
+		t.Fatal("unknown transformation field accepted")
+	}
+}
+
 func TestOfflineStatsRejectsMissingAndSymlinkTargets(t *testing.T) {
 	root := t.TempDir()
 	keyPath := filepath.Join(root, "test.key")

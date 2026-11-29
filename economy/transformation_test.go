@@ -3,6 +3,7 @@ package economy
 import (
 	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -80,5 +81,40 @@ func TestTransformationRejectsInvalidBounds(t *testing.T) {
 		if _, err := e.SetTransformation("guild", "user", "variant", "ears", "tail", "outfit", "request", ttl); !errors.Is(err, ErrTransformationInvalid) {
 			t.Errorf("ttl %s err=%v", ttl, err)
 		}
+	}
+}
+
+func TestConcurrentTransformationReplayCommitsOnce(t *testing.T) {
+	store, err := storage.Open(filepath.Join(t.TempDir(), "concurrent-look.wal"), []byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	engine, err := New(store, DailyConfig{Reward: 1, Cooldown: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	fresh, failed := 0, 0
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			result, callErr := engine.SetTransformation("guild", "user", "mooncat", "silver", "ribbon", "starlight", "same-request", time.Hour)
+			mu.Lock()
+			defer mu.Unlock()
+			if callErr != nil {
+				failed++
+				return
+			}
+			if !result.Duplicate {
+				fresh++
+			}
+		}()
+	}
+	wg.Wait()
+	if fresh != 1 || failed != 0 {
+		t.Fatalf("fresh=%d failed=%d", fresh, failed)
 	}
 }

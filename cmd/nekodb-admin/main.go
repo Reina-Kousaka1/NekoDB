@@ -222,13 +222,18 @@ func run(args []string, out io.Writer) error {
 		rewardAmount := flags.Int64("reward-amount", 0, "weekly or work reward amount")
 		cooldownMS := flags.Int64("cooldown-ms", 0, "rolling reward cooldown in milliseconds")
 		productsFile := flags.String("products-file", "", "strict product or wardrobe definition JSON (maximum 8 KiB)")
+		transformationsFile := flags.String("transformations-file", "", "strict cosmetic transformation variants JSON (maximum 8 KiB)")
 		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *storePath == "" || *applicationID == "" ||
 			*namespace == "" || *name == "" || *version == 0 || *kind == "" {
-			return errors.New("usage: nekodb-admin command --store <existing-wal> --application <id> --namespace <name> --name <command> --version <n> --kind <economy.daily.v1|economy.weekly.v1|economy.work.v1|economy.experience.v1|economy.balance.v1|economy.profile.v1|economy.purchase.v1|economy.inventory.v1|economy.refund.v1|economy.transfer.v1|boutique.wardrobe.v1> [--enabled=true] [--daily-reward <n>|--reward-amount <n> --cooldown-ms <n>|--products-file <definition.json>]")
+			return errors.New("usage: nekodb-admin command --store <existing-wal> --application <id> --namespace <name> --name <command> --version <n> --kind <built-in-kind> [--enabled=true] [--daily-reward <n>|--reward-amount <n> --cooldown-ms <n>|--products-file <definition.json>|--transformations-file <variants.json>]")
 		}
 		products, err := readProducts(*productsFile)
 		if err != nil {
 			return errors.New("definition product data is missing, invalid, or exceeds the 8 KiB limit")
+		}
+		transformations, err := readTransformations(*transformationsFile)
+		if err != nil {
+			return errors.New("transformation data is missing, invalid, or exceeds the 8 KiB limit")
 		}
 		storeInfo, err := os.Lstat(*storePath)
 		if err != nil || !storeInfo.Mode().IsRegular() || storeInfo.Mode()&os.ModeSymlink != 0 {
@@ -244,7 +249,7 @@ func run(args []string, out io.Writer) error {
 			return errors.New("unable to initialize command registry")
 		}
 		definition := command.Definition{Name: *name, Version: *version, Kind: *kind, Enabled: *enabled,
-			DailyReward: *dailyReward, RewardAmount: *rewardAmount, CooldownMS: *cooldownMS, Products: products}
+			DailyReward: *dailyReward, RewardAmount: *rewardAmount, CooldownMS: *cooldownMS, Products: products, Transformations: transformations}
 		duplicate, registerErr := engine.PutDefinition(*applicationID, *namespace, definition)
 		closeErr := store.Close()
 		if registerErr != nil || closeErr != nil {
@@ -255,6 +260,23 @@ func run(args []string, out io.Writer) error {
 	default:
 		return errors.New("usage: nekodb-admin <stats|backup|verify|restore|checkpoint|rekey|command> [options]")
 	}
+}
+
+func readTransformations(path string) ([]command.TransformationVariant, error) {
+	if path == "" {
+		return nil, nil
+	}
+	data, err := securefile.ReadBounded(path, 8<<10)
+	if err != nil || len(data) == 0 {
+		return nil, errors.New("unable to read transformation variants")
+	}
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	decoder.DisallowUnknownFields()
+	var variants []command.TransformationVariant
+	if decoder.Decode(&variants) != nil || decoder.Decode(new(any)) != io.EOF || len(variants) == 0 {
+		return nil, errors.New("invalid transformation variant JSON")
+	}
+	return variants, nil
 }
 
 func readProducts(path string) ([]command.Product, error) {

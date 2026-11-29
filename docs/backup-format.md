@@ -22,9 +22,11 @@ requires a higher version. Only the compiled `economy.daily.v1`,
 `economy.weekly.v1`, `economy.work.v1`, `economy.profile.v1`,
 `economy.balance.v1`, `economy.transfer.v1`, `economy.purchase.v1`,
 `economy.inventory.v1`, `economy.refund.v1`, `economy.experience.v1`,
-`economy.bank.v1`, and `boutique.wardrobe.v1` kinds are accepted. Purchase
-catalogs and wardrobe item/slot allowlists are supplied as
-strict JSON through `--products-file` and are limited to 8 KiB. For example:
+`economy.bank.v1`, `boutique.wardrobe.v1`, and `persona.transformation.v1`
+kinds are accepted. Purchase catalogs and wardrobe item/slot allowlists are
+supplied as strict JSON through `--products-file`; transformation variants use
+`--transformations-file`. Both inputs are limited to 8 KiB and reject unknown
+JSON fields. For example:
 
 ```sh
 nekodb-admin command --store ./data/nekodb.wal --application nekotori-local \
@@ -46,6 +48,21 @@ nekodb-admin command --store ./data/nekodb.wal --application nekotori-local \
 nekodb-admin command --store ./data/nekodb.wal --application nekotori-local \
   --namespace nekotori --name bank --version 1 --kind economy.bank.v1
 ```
+
+Cosmetic transformation definitions use a strict allowlist, for example:
+
+```json
+[
+  {"id":"mooncat","name":"Moonlit Neko","ears":"silver","tail":"ribbon","outfit":"starlight"},
+  {"id":"sakura","name":"Sakura Neko","ears":"blossom","tail":"petal","outfit":"spring"},
+  {"id":"midnight","name":"Midnight Neko","ears":"velvet","tail":"star","outfit":"midnight"},
+  {"id":"snowbell","name":"Snowbell Neko","ears":"snow","tail":"bell","outfit":"winter"}
+]
+```
+
+Register it with `--name transform --kind persona.transformation.v1
+--transformations-file <path>`. As with other offline registrations, stop the
+database first and increase the definition version when changing its contents.
 
 The purchase catalog is a JSON array such as
 `[{"id":"tea-cup","name":"Royal Tea Cup","price":35,"stock_limit":250}]`.
