@@ -160,6 +160,19 @@ colors, and unsupported enum values are rejected during command registration.
 The read-only catalog returns the same metadata; purchase accounting remains
 the existing atomic wallet, inventory, stock, history, and idempotency path.
 
+The read-only `boutique.calendar.v1` command evaluates a versioned Fashion
+Calendar definition. It requires an IANA time zone and configured day, evening,
+and night windows; optional recurring seasons use explicit inclusive month/day
+ranges. Events are explicit ISO dates and optional region tags, so movable or
+regional holidays are maintained as data instead of guessed by code. Bounded
+per-guild overrides can select a time zone, region, and default collection;
+rules can also be scoped to a guild and match season, local weekday, time
+segment, and/or an explicitly configured event. The highest priority matching
+rule wins, with collection ID as a stable tie-break. The result is recomputed
+from the current instant, so restarts do not reset or shift a rotation timer.
+This command reports the selected collection; it does not yet gate purchase
+availability or mutate catalog definitions.
+
 Command definitions are stored separately for each application identity and
 namespace. Only `admin` principals with the explicit `command-register`
 operation, an authorized namespace, and a matching `command_targets` allowlist

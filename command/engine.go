@@ -46,8 +46,10 @@ const (
 	// KindRefund identifies an idempotent reversal of a user's own purchase.
 	KindRefund = "economy.refund.v1"
 	// KindWardrobe manages bounded, guild-scoped cosmetic equipment.
-	KindWardrobe       = "boutique.wardrobe.v1"
-	maxDefinitionBytes = 8 << 10
+	KindWardrobe = "boutique.wardrobe.v1"
+	// KindFashionCalendar evaluates a configured, read-only local fashion schedule.
+	KindFashionCalendar = "boutique.calendar.v1"
+	maxDefinitionBytes  = 8 << 10
 )
 
 var (
@@ -71,14 +73,15 @@ var nailColor = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
 // Definition describes a supported business operation without executable code.
 // Version must increase whenever a stored definition changes.
 type Definition struct {
-	Name         string    `json:"name"`
-	Version      uint64    `json:"version"`
-	Kind         string    `json:"kind"`
-	Enabled      bool      `json:"enabled"`
-	DailyReward  int64     `json:"daily_reward,omitempty"`
-	RewardAmount int64     `json:"reward_amount,omitempty"`
-	CooldownMS   int64     `json:"cooldown_ms,omitempty"`
-	Products     []Product `json:"products,omitempty"`
+	Name         string           `json:"name"`
+	Version      uint64           `json:"version"`
+	Kind         string           `json:"kind"`
+	Enabled      bool             `json:"enabled"`
+	DailyReward  int64            `json:"daily_reward,omitempty"`
+	RewardAmount int64            `json:"reward_amount,omitempty"`
+	CooldownMS   int64            `json:"cooldown_ms,omitempty"`
+	Products     []Product        `json:"products,omitempty"`
+	Calendar     *FashionCalendar `json:"calendar,omitempty"`
 }
 
 // Product defines a fixed-price catalog entry accepted by a purchase command.
@@ -152,6 +155,7 @@ type Result struct {
 	WardrobeChange    *economy.WardrobeResult       `json:"wardrobe_change,omitempty"`
 	WardrobePresets   []economy.WardrobePreset      `json:"wardrobe_presets,omitempty"`
 	WardrobePreset    *economy.WardrobePresetResult `json:"wardrobe_preset,omitempty"`
+	ActiveCollection  *ActiveCollection             `json:"active_collection,omitempty"`
 }
 
 // Engine stores command definitions and delegates execution only to its
@@ -159,18 +163,22 @@ type Result struct {
 type Engine struct {
 	store *storage.Store
 	mu    sync.RWMutex
+	now   func() time.Time
 }
 
 func New(store *storage.Store) (*Engine, error) {
 	if store == nil {
 		return nil, ErrInvalid
 	}
-	return &Engine{store: store}, nil
+	return &Engine{store: store, now: time.Now}, nil
 }
 
 // ValidateDefinition checks the supported data-only command schema.
 func ValidateDefinition(definition Definition) error {
 	if !commandName.MatchString(definition.Name) || definition.Version == 0 {
+		return ErrInvalid
+	}
+	if definition.Kind != KindFashionCalendar && definition.Calendar != nil {
 		return ErrInvalid
 	}
 	switch definition.Kind {
@@ -232,6 +240,11 @@ func ValidateDefinition(definition Definition) error {
 		}
 	case KindModerationCase:
 		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 || len(definition.Products) != 0 {
+			return ErrInvalid
+		}
+	case KindFashionCalendar:
+		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 || len(definition.Products) != 0 ||
+			definition.Calendar == nil || definition.Calendar.Validate() != nil {
 			return ErrInvalid
 		}
 	default:
@@ -502,6 +515,17 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 			return Result{}, err
 		}
 		result.Duplicate, result.WardrobeChange = change.Duplicate, &change
+	case KindFashionCalendar:
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Slot != "" || invocation.PresetAction != "" ||
+			invocation.PresetName != "" || invocation.PurchaseReference != "" || invocation.BankAction != "" ||
+			invocation.Amount != 0 || invocation.IdempotencyKey != "" {
+			return Result{}, ErrInvalid
+		}
+		active, err := definition.Calendar.EvaluateForGuild(e.now(), invocation.GuildID)
+		if err != nil {
+			return Result{}, err
+		}
+		result.ActiveCollection = &active
 	case KindExperience:
 		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
 			return Result{}, ErrInvalid

@@ -443,7 +443,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		duplicate, err := s.commands.PutDefinition(req.TargetApplicationID, req.Namespace, command.Definition{
 			Name: definition.Name, Version: definition.Version, Kind: definition.Kind, Enabled: definition.Enabled,
 			DailyReward: definition.DailyReward, RewardAmount: definition.RewardAmount, CooldownMS: definition.CooldownMS,
-			Products: commandProducts(definition.Products),
+			Products: commandProducts(definition.Products), Calendar: commandCalendar(definition.Calendar),
 		})
 		if err != nil {
 			switch {
@@ -518,6 +518,12 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		response.OK = true
 		response.CommandResult = &v1.CommandResult{Name: result.Name, DefinitionVersion: result.DefinitionVersion,
 			Kind: result.Kind, Duplicate: result.Duplicate, Balance: result.Balance}
+		if result.ActiveCollection != nil {
+			active := result.ActiveCollection
+			response.CommandResult.ActiveCollection = &v1.ActiveCollection{GuildID: active.GuildID, CollectionID: active.CollectionID, Name: active.Name,
+				TimeZone: active.TimeZone, LocalDate: active.LocalDate, Season: active.Season, Segment: active.Segment,
+				EventID: active.EventID, EvaluatedAt: active.EvaluatedAt}
+		}
 		if result.Daily != nil {
 			response.CommandResult.Daily = &v1.DailyResult{GuildID: result.Daily.GuildID, UserID: result.Daily.UserID,
 				Reward: result.Daily.Reward, Balance: result.Daily.Balance, Streak: result.Daily.Streak,
@@ -907,6 +913,39 @@ func commandProducts(products []v1.CatalogProduct) []command.Product {
 	for i, product := range products {
 		result[i] = command.Product{ID: product.ID, Name: product.Name, Price: product.Price, StockLimit: product.StockLimit,
 			Slot: product.Slot, Category: product.Category, NailDesign: product.NailDesign}
+	}
+	return result
+}
+
+func commandCalendar(calendar *v1.FashionCalendar) *command.FashionCalendar {
+	if calendar == nil {
+		return nil
+	}
+	result := &command.FashionCalendar{TimeZone: calendar.TimeZone, Region: calendar.Region,
+		DefaultCollection: calendar.DefaultCollection, Seasons: make([]command.SeasonRange, len(calendar.Seasons)),
+		Segments: make([]command.DaySegment, len(calendar.Segments)), Events: make([]command.CalendarEvent, len(calendar.Events)),
+		Rules: make([]command.CollectionRule, len(calendar.Rules)), Guilds: make([]command.GuildCalendarSettings, len(calendar.Guilds))}
+	for i, guild := range calendar.Guilds {
+		result.Guilds[i] = command.GuildCalendarSettings{GuildID: guild.GuildID, TimeZone: guild.TimeZone,
+			Region: guild.Region, DefaultCollection: guild.DefaultCollection}
+	}
+	for i, season := range calendar.Seasons {
+		result.Seasons[i] = command.SeasonRange{Name: season.Name, StartDate: season.StartDate, EndDate: season.EndDate}
+	}
+	for i, segment := range calendar.Segments {
+		result.Segments[i] = command.DaySegment{Name: segment.Name, StartTime: segment.StartTime, EndTime: segment.EndTime, Priority: segment.Priority}
+	}
+	for i, event := range calendar.Events {
+		result.Events[i] = command.CalendarEvent{ID: event.ID, Name: event.Name, Date: event.Date, Region: event.Region}
+	}
+	for i, rule := range calendar.Rules {
+		var weekday *int
+		if rule.Weekday != nil {
+			value := *rule.Weekday
+			weekday = &value
+		}
+		result.Rules[i] = command.CollectionRule{GuildID: rule.GuildID, CollectionID: rule.CollectionID, Name: rule.Name, Priority: rule.Priority,
+			Season: rule.Season, Weekday: weekday, Segment: rule.Segment, EventID: rule.EventID}
 	}
 	return result
 }

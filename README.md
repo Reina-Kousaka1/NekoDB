@@ -39,7 +39,8 @@ also exposes a native, versioned data-only command engine for daily, weekly,
 and work rewards, experience awards, profile and balance reads, wallet transfers,
 guild-bank deposits and withdrawals, catalog reads and purchases, inventory
 reads, guild-scoped wardrobe reads and equipped-slot changes, saved outfit
-presets, nail-catalog metadata, and one-time purchase refunds.
+presets, nail-catalog metadata, read-only Fashion Calendar selection, and
+one-time purchase refunds.
 An explicit admin identity registers allowlisted definitions; application identities can
 execute them only with `command-execute`. A transfer commits both wallets, history, the
 idempotency result, and the rule version in one WAL transaction.

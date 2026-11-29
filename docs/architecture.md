@@ -85,6 +85,10 @@ and compatibility references only.
   metadata (colors, shape, length, design, finish, rarity, and optional season).
   Catalog reads expose this data to clients; inventory ownership, purchase
   receipts, and wardrobe equipment continue through the existing atomic paths.
+- The `boutique.calendar.v1` command evaluates configured local-time segments,
+  recurring month/day seasons, explicit regional event dates, and guild-specific
+  time-zone/default overrides. It is read-only and deterministic at a given
+  instant; changing a definition requires an authorized versioned registration.
 - Experience awards atomically update the guild-scoped account, award history,
   and durable idempotency receipt. The configured award is fixed per event,
   and command definitions enforce at least a 60-second per-user cooldown.

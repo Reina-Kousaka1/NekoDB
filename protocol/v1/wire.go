@@ -80,6 +80,70 @@ type CommandDefinition struct {
 	RewardAmount int64            `json:"reward_amount,omitempty"`
 	CooldownMS   int64            `json:"cooldown_ms,omitempty"`
 	Products     []CatalogProduct `json:"products,omitempty"`
+	Calendar     *FashionCalendar `json:"calendar,omitempty"`
+}
+
+// FashionCalendar is the bounded data contract for a configured collection schedule.
+type FashionCalendar struct {
+	TimeZone          string                  `json:"time_zone"`
+	Region            string                  `json:"region,omitempty"`
+	DefaultCollection string                  `json:"default_collection"`
+	Guilds            []GuildCalendarSettings `json:"guilds,omitempty"`
+	Seasons           []SeasonRange           `json:"seasons,omitempty"`
+	Segments          []DaySegment            `json:"segments"`
+	Events            []CalendarEvent         `json:"events,omitempty"`
+	Rules             []CollectionRule        `json:"rules,omitempty"`
+}
+
+type GuildCalendarSettings struct {
+	GuildID           string `json:"guild_id"`
+	TimeZone          string `json:"time_zone"`
+	Region            string `json:"region,omitempty"`
+	DefaultCollection string `json:"default_collection,omitempty"`
+}
+
+type SeasonRange struct {
+	Name      string `json:"name"`
+	StartDate string `json:"start_date"`
+	EndDate   string `json:"end_date"`
+}
+
+type DaySegment struct {
+	Name      string `json:"name"`
+	StartTime string `json:"start_time"`
+	EndTime   string `json:"end_time"`
+	Priority  int    `json:"priority"`
+}
+
+type CalendarEvent struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Date   string `json:"date"`
+	Region string `json:"region,omitempty"`
+}
+
+type CollectionRule struct {
+	GuildID      string `json:"guild_id,omitempty"`
+	CollectionID string `json:"collection_id"`
+	Name         string `json:"name"`
+	Priority     int    `json:"priority"`
+	Season       string `json:"season,omitempty"`
+	Weekday      *int   `json:"weekday,omitempty"`
+	Segment      string `json:"segment,omitempty"`
+	EventID      string `json:"event_id,omitempty"`
+}
+
+// ActiveCollection is the calendar selection for one server-local instant.
+type ActiveCollection struct {
+	GuildID      string    `json:"guild_id"`
+	CollectionID string    `json:"collection_id"`
+	Name         string    `json:"name"`
+	TimeZone     string    `json:"time_zone"`
+	LocalDate    string    `json:"local_date"`
+	Season       string    `json:"season,omitempty"`
+	Segment      string    `json:"segment,omitempty"`
+	EventID      string    `json:"event_id,omitempty"`
+	EvaluatedAt  time.Time `json:"evaluated_at"`
 }
 
 // CatalogProduct is one fixed-price product configured for a purchase command.
@@ -127,6 +191,7 @@ type CommandResult struct {
 	WardrobeChange    *WardrobeResult       `json:"wardrobe_change,omitempty"`
 	WardrobePresets   []WardrobePreset      `json:"wardrobe_presets"`
 	WardrobePreset    *WardrobePresetResult `json:"wardrobe_preset,omitempty"`
+	ActiveCollection  *ActiveCollection     `json:"active_collection,omitempty"`
 }
 
 // WardrobeItem is one equipped cosmetic item in a guild-scoped slot.

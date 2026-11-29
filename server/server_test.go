@@ -203,8 +203,16 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	inventoryDefinition := v1.CommandDefinition{Name: "inventory", Version: 1, Kind: "economy.inventory.v1", Enabled: true}
 	wardrobeDefinition := v1.CommandDefinition{Name: "wardrobe", Version: 1, Kind: "boutique.wardrobe.v1", Enabled: true,
 		Products: []v1.CatalogProduct{{ID: "tea-cup", Name: "Royal Tea Cup", Slot: "accessory"}}}
+	calendarDefinition := v1.CommandDefinition{Name: "collection", Version: 1, Kind: "boutique.calendar.v1", Enabled: true,
+		Calendar: &v1.FashionCalendar{TimeZone: "Europe/Berlin", Region: "de", DefaultCollection: "everyday",
+			Seasons: []v1.SeasonRange{{Name: "winter", StartDate: "10-01", EndDate: "03-31"}},
+			Segments: []v1.DaySegment{{Name: "day", StartTime: "06:00", EndTime: "18:00"},
+				{Name: "evening", StartTime: "18:00", EndTime: "22:00"}, {Name: "night", StartTime: "22:00", EndTime: "06:00"}},
+			Events: []v1.CalendarEvent{{ID: "halloween", Name: "Halloween", Date: "2026-10-31", Region: "de"}},
+			Rules:  []v1.CollectionRule{{CollectionID: "always", Name: "Royal Season", Priority: 100}}}}
 	moderationDefinition := v1.CommandDefinition{Name: "moderation-case", Version: 1, Kind: "moderation.case.v1", Enabled: true}
-	for _, definition := range []v1.CommandDefinition{balanceDefinition, profileDefinition, purchaseDefinition, inventoryDefinition, wardrobeDefinition, moderationDefinition} {
+	for _, definition := range []v1.CommandDefinition{balanceDefinition, profileDefinition, purchaseDefinition, inventoryDefinition,
+		wardrobeDefinition, calendarDefinition, moderationDefinition} {
 		if _, err := admin.RegisterCommand(ctx, "nekotori", "test", definition); err != nil {
 			t.Fatalf("register %s: %v", definition.Name, err)
 		}
@@ -300,6 +308,12 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil || len(catalog) != 3 || catalog[0].ID != "storybook" || catalog[1].ID != "tea-cup" ||
 		catalog[2].Category != "nails" || catalog[2].NailDesign == nil || catalog[2].NailDesign.Finish != "pearl" {
 		t.Fatalf("catalog=%+v err=%v", catalog, err)
+	}
+	collection, err := db.ExecuteCommand(ctx, "test", "collection", "guild-command", "user-command", "", 0,
+		"collection-request-1", "")
+	if err != nil || collection.ActiveCollection == nil || collection.ActiveCollection.CollectionID != "always" ||
+		collection.ActiveCollection.TimeZone != "Europe/Berlin" || collection.ActiveCollection.LocalDate == "" {
+		t.Fatalf("fashion calendar over mTLS=%+v err=%v", collection, err)
 	}
 	purchase, err := db.ExecuteCommandWithItem(ctx, "test", "buy", "guild-command", "user-command", "tea-cup",
 		"buy-interaction-1", "buy-interaction-1")
