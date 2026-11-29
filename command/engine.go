@@ -456,7 +456,7 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		dailyConfig = economy.DailyConfig{Reward: definition.DailyReward, Cooldown: time.Duration(definition.CooldownMS) * time.Millisecond,
 			DefinitionVersion: definition.Version}
 	}
-	economyEngine, err := economy.NewScoped(e.store, dailyConfig, invocation.ApplicationID+"\x00"+invocation.Namespace)
+	economyEngine, err := economy.NewScopedWithClock(e.store, dailyConfig, invocation.ApplicationID+"\x00"+invocation.Namespace, e.now)
 	if err != nil {
 		return Result{}, err
 	}
@@ -638,7 +638,10 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 			if setErr != nil {
 				return Result{}, setErr
 			}
-			result.Duplicate, result.Transformation, result.TransformationActive = change.Duplicate, &change.Transformation, true
+			result.Duplicate = change.Duplicate
+			if e.now().Before(change.Transformation.ExpiresAt) {
+				result.Transformation, result.TransformationActive = &change.Transformation, true
+			}
 		default:
 			return Result{}, ErrInvalid
 		}

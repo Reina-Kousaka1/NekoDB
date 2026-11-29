@@ -297,10 +297,25 @@ func New(store *storage.Store, config DailyConfig) (*Engine, error) {
 // NewScoped creates an economy engine isolated to one application namespace.
 // Existing callers of New retain the original unscoped storage-key layout.
 func NewScoped(store *storage.Store, config DailyConfig, scope string) (*Engine, error) {
+	return NewScopedWithClock(store, config, scope, time.Now)
+}
+
+// NewScopedWithClock creates an isolated engine using an injected clock. The
+// clock must remain stable for the lifetime of the engine and is useful when
+// several command operations must share one deterministic time source.
+func NewScopedWithClock(store *storage.Store, config DailyConfig, scope string, now func() time.Time) (*Engine, error) {
 	if scope == "" || len(scope) > 256 {
 		return nil, ErrInvalidRequest
 	}
-	return newEngine(store, config, hashID(scope))
+	engine, err := newEngine(store, config, hashID(scope))
+	if err != nil {
+		return nil, err
+	}
+	if now == nil {
+		return nil, ErrInvalidRequest
+	}
+	engine.now = now
+	return engine, nil
 }
 
 func newEngine(store *storage.Store, config DailyConfig, scope string) (*Engine, error) {

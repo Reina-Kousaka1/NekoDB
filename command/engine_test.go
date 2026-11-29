@@ -98,6 +98,8 @@ func TestVoluntaryTransformationCommandIsScopedExpiresAndRestores(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	engine.now = func() time.Time { return now }
 	definition := Definition{Name: "transform", Version: 1, Kind: KindTransformation, Enabled: true, Transformations: []TransformationVariant{
 		{ID: "mooncat", Name: "Moonlit Neko", Ears: "silver", Tail: "ribbon", Outfit: "starlight"},
 	}}
@@ -116,6 +118,18 @@ func TestVoluntaryTransformationCommandIsScopedExpiresAndRestores(t *testing.T) 
 	profile, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "persona", Name: "transform", GuildID: "guild-b", UserID: "user-a", TransformationAction: "profile"})
 	if err != nil || profile.TransformationActive {
 		t.Fatalf("cross guild profile=%+v err=%v", profile, err)
+	}
+	now = now.Add(time.Hour)
+	expiredReplay, err := engine.Execute(set)
+	if err != nil || !expiredReplay.Duplicate || expiredReplay.TransformationActive || expiredReplay.Transformation != nil {
+		t.Fatalf("expired replay=%+v err=%v", expiredReplay, err)
+	}
+	newLook := set
+	newLook.IdempotencyKey = "set-2"
+	newLook.PresetName = "mooncat"
+	newLookResult, err := engine.Execute(newLook)
+	if err != nil || newLookResult.Duplicate || !newLookResult.TransformationActive {
+		t.Fatalf("fresh post-expiry look=%+v err=%v", newLookResult, err)
 	}
 	restore := Invocation{ApplicationID: "nekotori", Namespace: "persona", Name: "transform", GuildID: "guild-a", UserID: "user-a", TransformationAction: "restore", IdempotencyKey: "restore-1"}
 	if _, err := engine.Execute(restore); err != nil {
