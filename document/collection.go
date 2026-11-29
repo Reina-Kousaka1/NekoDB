@@ -219,6 +219,10 @@ func (c *Collection) Apply(transactionID string, operations []Operation) (storag
 		}
 		seenIDs[operation.ID] = struct{}{}
 		owned[i] = operation
+		if operation.ExpectedVersion != nil {
+			expected := *operation.ExpectedVersion
+			owned[i].ExpectedVersion = &expected
+		}
 		if operation.ExpiresAt != nil {
 			expiresAt := operation.ExpiresAt.UTC()
 			if expiresAt.Year() < 1 || expiresAt.Year() > 9999 {
@@ -245,150 +249,153 @@ func (c *Collection) Apply(transactionID string, operations []Operation) (storag
 	}{"apply", c.name, owned})
 	digest := sha256.Sum256(request)
 	return c.store.Transact(transactionID, hex.EncodeToString(digest[:]), func(tx storage.ReadTx) ([]storage.Mutation, error) {
-		now := time.Now().UTC()
-		type staged struct {
-			operation Operation
-			oldValues map[string]string
-			newValues map[string]string
-			version   uint64
-			exists    bool
+		return c.applyPrepared(tx, owned, time.Now().UTC())
+	})
+}
+
+func (c *Collection) applyPrepared(tx storage.ReadTx, owned []Operation, now time.Time) ([]storage.Mutation, error) {
+	type staged struct {
+		operation Operation
+		oldValues map[string]string
+		newValues map[string]string
+		version   uint64
+		exists    bool
+	}
+	stagedWrites := make([]staged, 0, len(owned))
+	affected := make(map[string]struct{}, len(owned))
+	newUnique := make(map[string]string)
+	for _, operation := range owned {
+		if operation.ExpiresAt != nil && !operation.ExpiresAt.After(now) {
+			return nil, ErrInvalidCollection
 		}
-		stagedWrites := make([]staged, 0, len(owned))
-		affected := make(map[string]struct{}, len(owned))
-		newUnique := make(map[string]string)
-		for _, operation := range owned {
-			if operation.ExpiresAt != nil && !operation.ExpiresAt.After(now) {
-				return nil, ErrInvalidCollection
+		affected[operation.ID] = struct{}{}
+		item := staged{operation: operation}
+		if old, exists := tx.Get(documentKey(c.name, operation.ID)); exists {
+			item.exists = true
+			if _, _, err := readExpiration(tx, c.name, operation.ID); err != nil {
+				return nil, err
 			}
-			affected[operation.ID] = struct{}{}
-			item := staged{operation: operation}
-			if old, exists := tx.Get(documentKey(c.name, operation.ID)); exists {
-				item.exists = true
-				if _, _, err := readExpiration(tx, c.name, operation.ID); err != nil {
-					return nil, err
-				}
-				version, err := readVersion(tx, c.name, operation.ID)
-				if err != nil {
-					return nil, err
-				}
-				if operation.ExpectedVersion != nil && *operation.ExpectedVersion != version {
-					return nil, ErrVersionConflict
-				}
-				if version == ^uint64(0) {
-					return nil, ErrVersionOverflow
-				}
-				item.version = version
-				oldFields, _, err := decodeObject(old)
-				if err != nil {
-					return nil, storage.ErrCorrupt
-				}
-				item.oldValues, err = c.indexValues(oldFields)
-				if err != nil {
-					return nil, storage.ErrCorrupt
-				}
-			} else {
-				if _, staleExpiration := tx.Get(expirationKey(c.name, operation.ID)); staleExpiration {
-					return nil, storage.ErrCorrupt
-				}
-				version, err := readTombstoneVersion(tx, c.name, operation.ID)
-				if err != nil {
-					return nil, err
-				}
-				item.version = version
-				if operation.Delete {
-					return nil, ErrDocumentNotFound
-				}
-				if operation.ExpectedVersion != nil && *operation.ExpectedVersion != item.version {
-					return nil, ErrVersionConflict
-				}
-				if item.version == ^uint64(0) {
-					return nil, ErrVersionOverflow
-				}
+			version, err := readVersion(tx, c.name, operation.ID)
+			if err != nil {
+				return nil, err
 			}
-			if !operation.Delete {
-				fields, _, _ := decodeObject(operation.Data)
-				var err error
-				item.newValues, err = c.indexValues(fields)
-				if err != nil {
-					return nil, err
-				}
-				for field, value := range item.newValues {
-					if !c.byField[field].Unique {
-						continue
-					}
-					uniqueID := field + "/" + value
-					if owner, exists := newUnique[uniqueID]; exists && owner != operation.ID {
-						return nil, ErrDuplicateValue
-					}
-					newUnique[uniqueID] = operation.ID
-				}
+			if operation.ExpectedVersion != nil && *operation.ExpectedVersion != version {
+				return nil, ErrVersionConflict
 			}
-			stagedWrites = append(stagedWrites, item)
+			if version == ^uint64(0) {
+				return nil, ErrVersionOverflow
+			}
+			item.version = version
+			oldFields, _, err := decodeObject(old)
+			if err != nil {
+				return nil, storage.ErrCorrupt
+			}
+			item.oldValues, err = c.indexValues(oldFields)
+			if err != nil {
+				return nil, storage.ErrCorrupt
+			}
+		} else {
+			if _, staleExpiration := tx.Get(expirationKey(c.name, operation.ID)); staleExpiration {
+				return nil, storage.ErrCorrupt
+			}
+			version, err := readTombstoneVersion(tx, c.name, operation.ID)
+			if err != nil {
+				return nil, err
+			}
+			item.version = version
+			if operation.Delete {
+				return nil, ErrDocumentNotFound
+			}
+			if operation.ExpectedVersion != nil && *operation.ExpectedVersion != item.version {
+				return nil, ErrVersionConflict
+			}
+			if item.version == ^uint64(0) {
+				return nil, ErrVersionOverflow
+			}
 		}
-		for _, item := range stagedWrites {
+		if !operation.Delete {
+			fields, _, _ := decodeObject(operation.Data)
+			var err error
+			item.newValues, err = c.indexValues(fields)
+			if err != nil {
+				return nil, err
+			}
 			for field, value := range item.newValues {
 				if !c.byField[field].Unique {
 					continue
 				}
-				owner, exists := tx.Get(uniqueKey(c.name, field, value))
-				if !exists || string(owner) == item.operation.ID {
-					continue
-				}
-				ownerExpired, err := isExpiredAt(tx, c.name, string(owner), now)
-				if err != nil {
-					return nil, err
-				}
-				if ownerExpired {
-					continue
-				}
-				if _, willChangeOwner := affected[string(owner)]; !willChangeOwner {
+				uniqueID := field + "/" + value
+				if owner, exists := newUnique[uniqueID]; exists && owner != operation.ID {
 					return nil, ErrDuplicateValue
 				}
+				newUnique[uniqueID] = operation.ID
 			}
 		}
-		mutations := make([]storage.Mutation, 0, len(stagedWrites)*(1+len(c.indexes)*4))
-		for _, item := range stagedWrites {
-			if !item.exists {
+		stagedWrites = append(stagedWrites, item)
+	}
+	for _, item := range stagedWrites {
+		for field, value := range item.newValues {
+			if !c.byField[field].Unique {
 				continue
 			}
-			removed, err := c.removeIndexMutations(tx, item.operation.ID, item.oldValues, now)
+			owner, exists := tx.Get(uniqueKey(c.name, field, value))
+			if !exists || string(owner) == item.operation.ID {
+				continue
+			}
+			ownerExpired, err := isExpiredAt(tx, c.name, string(owner), now)
 			if err != nil {
-				return nil, storage.ErrCorrupt
+				return nil, err
 			}
-			mutations = append(mutations, removed...)
-			mutations = append(mutations, storage.Mutation{Key: documentKey(c.name, item.operation.ID), Delete: true})
-			mutations = append(mutations, storage.Mutation{Key: versionKey(c.name, item.operation.ID), Value: []byte(strconv.FormatUint(item.version+1, 10))})
-		}
-		for _, item := range stagedWrites {
-			if item.operation.Delete {
+			if ownerExpired {
 				continue
 			}
-			for field, value := range item.newValues {
-				added, err := c.addIndexMutations(item.operation.ID, field, value)
-				if err != nil {
-					return nil, err
-				}
-				mutations = append(mutations, added...)
+			if _, willChangeOwner := affected[string(owner)]; !willChangeOwner {
+				return nil, ErrDuplicateValue
 			}
-			mutations = append(mutations, storage.Mutation{Key: documentKey(c.name, item.operation.ID), Value: item.operation.Data})
-			version := item.version + 1
-			mutations = append(mutations, storage.Mutation{Key: versionKey(c.name, item.operation.ID), Value: []byte(strconv.FormatUint(version, 10))})
 		}
-		for _, item := range stagedWrites {
-			key := expirationKey(c.name, item.operation.ID)
-			if item.operation.ExpiresAt == nil {
-				if _, exists := tx.Get(key); exists {
-					mutations = append(mutations, storage.Mutation{Key: key, Delete: true})
-				}
-				continue
+	}
+	mutations := make([]storage.Mutation, 0, len(stagedWrites)*(1+len(c.indexes)*4))
+	for _, item := range stagedWrites {
+		if !item.exists {
+			continue
+		}
+		removed, err := c.removeIndexMutations(tx, item.operation.ID, item.oldValues, now)
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		mutations = append(mutations, removed...)
+		mutations = append(mutations, storage.Mutation{Key: documentKey(c.name, item.operation.ID), Delete: true})
+		mutations = append(mutations, storage.Mutation{Key: versionKey(c.name, item.operation.ID), Value: []byte(strconv.FormatUint(item.version+1, 10))})
+	}
+	for _, item := range stagedWrites {
+		if item.operation.Delete {
+			continue
+		}
+		for field, value := range item.newValues {
+			added, err := c.addIndexMutations(item.operation.ID, field, value)
+			if err != nil {
+				return nil, err
 			}
-			mutations = append(mutations, storage.Mutation{Key: key, Value: []byte(item.operation.ExpiresAt.Format(time.RFC3339Nano))})
+			mutations = append(mutations, added...)
 		}
-		if len(mutations) > maxBatchOperations {
-			return nil, storage.ErrLimit
+		mutations = append(mutations, storage.Mutation{Key: documentKey(c.name, item.operation.ID), Value: item.operation.Data})
+		version := item.version + 1
+		mutations = append(mutations, storage.Mutation{Key: versionKey(c.name, item.operation.ID), Value: []byte(strconv.FormatUint(version, 10))})
+	}
+	for _, item := range stagedWrites {
+		key := expirationKey(c.name, item.operation.ID)
+		if item.operation.ExpiresAt == nil {
+			if _, exists := tx.Get(key); exists {
+				mutations = append(mutations, storage.Mutation{Key: key, Delete: true})
+			}
+			continue
 		}
-		return mutations, nil
-	})
+		mutations = append(mutations, storage.Mutation{Key: key, Value: []byte(item.operation.ExpiresAt.Format(time.RFC3339Nano))})
+	}
+	if len(mutations) > maxBatchOperations {
+		return nil, storage.ErrLimit
+	}
+	return mutations, nil
 }
 
 // Get returns a defensive copy of a document.

@@ -61,8 +61,15 @@ scores, err := users.FindRange("score",
 - `Apply` atomically mutates several documents in one collection, up to the
   WAL's 256-mutation transaction limit. It validates unique values against the
   final batch state, so unique-value swaps are possible within one commit.
-- There is not yet a cross-collection transaction, range query, or general
-  query planner.
+- `ApplyAcrossCollections` commits bounded document mutations across
+  collections that share the same open `storage.Store`. Documents, secondary
+  and unique indexes, version tokens, and TTL metadata are validated against
+  one transaction view and published in one WAL commit. A constraint, version,
+  or storage-limit failure aborts every collection write. Canonical request
+  digests make retries idempotent and changed reuse of a transaction ID fails
+  with an idempotency conflict. The combined mutations must fit the WAL's
+  256-mutation limit. Cross-Store transactions and a general query planner are
+  not supported.
 
 The underlying Store serializes local transactions and holds an exclusive
 cross-process file lock for its lifetime. Do not bypass the collection layer by

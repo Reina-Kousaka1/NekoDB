@@ -59,8 +59,10 @@ verified. See [`docs/checkpoint-format.md`](docs/checkpoint-format.md).
 
 The document layer also offers optional ordered range indexes and bounded,
 consistent range queries for booleans, signed 64-bit integers, and UTF-8 strings.
+`document.ApplyAcrossCollections` commits document, index, version, and TTL
+changes across collections sharing one store in a single WAL transaction.
 
-Not implemented yet: MVCC, cross-collection transactions,
+Not implemented yet: MVCC,
 in-place/automatic compaction and WAL pruning, live certificate/key rotation,
 Discord moderation actions, moderation permission checks and case-history
 queries, business command kinds beyond the current economy and case-recording
