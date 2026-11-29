@@ -83,11 +83,25 @@ type TransferResult struct {
 	Duplicate         bool      `json:"-"`
 }
 
+// BankResult records one atomic movement between a wallet and its guild bank.
+type BankResult struct {
+	Action            string    `json:"action"`
+	GuildID           string    `json:"guild_id"`
+	UserID            string    `json:"user_id"`
+	Amount            int64     `json:"amount"`
+	WalletBalance     int64     `json:"wallet_balance"`
+	BankBalance       int64     `json:"bank_balance"`
+	TransactedAt      time.Time `json:"transacted_at"`
+	DefinitionVersion uint64    `json:"definition_version,omitempty"`
+	Duplicate         bool      `json:"-"`
+}
+
 // Profile is a consistent guild-scoped view of a wallet and its daily streak.
 type Profile struct {
 	GuildID        string    `json:"guild_id"`
 	UserID         string    `json:"user_id"`
 	Balance        int64     `json:"balance"`
+	BankBalance    int64     `json:"bank_balance"`
 	DailyStreak    uint64    `json:"daily_streak"`
 	Experience     int64     `json:"experience"`
 	Level          uint64    `json:"level"`
@@ -151,6 +165,7 @@ type InventoryEntry struct {
 
 type account struct {
 	Balance          int64  `json:"balance"`
+	BankBalance      int64  `json:"bank_balance,omitempty"`
 	LastDailyMS      int64  `json:"last_daily_ms"`
 	DailyStreak      uint64 `json:"daily_streak"`
 	Experience       int64  `json:"experience,omitempty"`
@@ -165,6 +180,11 @@ type persistedResult struct {
 type persistedTransfer struct {
 	Fingerprint string         `json:"fingerprint"`
 	Result      TransferResult `json:"result"`
+}
+
+type persistedBank struct {
+	Fingerprint string     `json:"fingerprint"`
+	Result      BankResult `json:"result"`
 }
 
 type persistedReward struct {
@@ -554,6 +574,7 @@ func (e *Engine) GetProfile(guildID, userID string) (Profile, error) {
 			return storage.ErrCorrupt
 		}
 		profile.Balance = current.Balance
+		profile.BankBalance = current.BankBalance
 		profile.DailyStreak = current.DailyStreak
 		profile.Experience = current.Experience
 		profile.Level = ExperienceLevel(current.Experience)
@@ -942,11 +963,107 @@ func (e *Engine) loadDuplicateTransfer(receiptKey, fingerprint string) (Transfer
 }
 
 func invalidAccount(value account) bool {
-	return value.Balance < 0 || value.LastDailyMS < 0 || value.Experience < 0 || value.LastExperienceMS < 0 ||
+	return value.Balance < 0 || value.BankBalance < 0 || value.LastDailyMS < 0 || value.Experience < 0 || value.LastExperienceMS < 0 ||
 		(value.LastDailyMS == 0 && value.DailyStreak != 0) ||
 		(value.LastDailyMS > 0 && value.DailyStreak == 0) ||
 		(value.LastExperienceMS == 0 && value.Experience > 0) ||
 		(value.LastExperienceMS > 0 && value.Experience == 0)
+}
+
+// MoveBank atomically deposits from the wallet or withdraws from the bank.
+// The account, history, and durable idempotency receipt share one WAL commit.
+func (e *Engine) MoveBank(action, guildID, userID string, amount int64, requestID string, definitionVersion uint64) (BankResult, error) {
+	if e == nil || e.store == nil || !safeID.MatchString(guildID) || !safeID.MatchString(userID) ||
+		!safeID.MatchString(requestID) || amount <= 0 || definitionVersion == 0 ||
+		(action != "deposit" && action != "withdraw") {
+		return BankResult{}, ErrInvalidRequest
+	}
+	txID := "bank:" + hashID(e.scope+"\x00"+guildID+"\x00"+userID+"\x00"+requestID)
+	fingerprintBytes, _ := json.Marshal(struct {
+		Operation string `json:"operation"`
+		Scope     string `json:"scope"`
+		Guild     string `json:"guild"`
+		User      string `json:"user"`
+		Action    string `json:"action"`
+		Amount    int64  `json:"amount"`
+	}{"economy.bank.v1", e.scope, guildID, userID, action, amount})
+	digest := sha256.Sum256(fingerprintBytes)
+	fingerprint := hex.EncodeToString(digest[:])
+	receiptKey := e.key("bank-receipt:" + hashID(txID))
+	historyKey := e.key("bank-history:" + hashID(txID))
+	accountKey := e.key("account:" + guildID + ":" + userID)
+	now := e.now().UTC().Truncate(time.Millisecond)
+	if now.UnixMilli() <= 0 {
+		return BankResult{}, ErrInvalidRequest
+	}
+	var result BankResult
+	receipt, err := e.store.Transact(txID, fingerprint, func(tx storage.ReadTx) ([]storage.Mutation, error) {
+		var current account
+		if encoded, exists := tx.Get(accountKey); exists && json.Unmarshal(encoded, &current) != nil {
+			return nil, storage.ErrCorrupt
+		}
+		if invalidAccount(current) {
+			return nil, storage.ErrCorrupt
+		}
+		if action == "deposit" {
+			if current.Balance < amount {
+				return nil, ErrInsufficient
+			}
+			if current.BankBalance > math.MaxInt64-amount {
+				return nil, ErrOverflow
+			}
+			current.Balance -= amount
+			current.BankBalance += amount
+		} else {
+			if current.BankBalance < amount {
+				return nil, ErrInsufficient
+			}
+			if current.Balance > math.MaxInt64-amount {
+				return nil, ErrOverflow
+			}
+			current.BankBalance -= amount
+			current.Balance += amount
+		}
+		result = BankResult{Action: action, GuildID: guildID, UserID: userID, Amount: amount,
+			WalletBalance: current.Balance, BankBalance: current.BankBalance, TransactedAt: now,
+			DefinitionVersion: definitionVersion}
+		accountData, err := json.Marshal(current)
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		receiptData, err := json.Marshal(persistedBank{Fingerprint: fingerprint, Result: result})
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		historyData, err := json.Marshal(result)
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		return []storage.Mutation{{Key: accountKey, Value: accountData}, {Key: receiptKey, Value: receiptData},
+			{Key: historyKey, Value: historyData}}, nil
+	})
+	if errors.Is(err, storage.ErrIdempotencyConflict) {
+		return BankResult{}, ErrIdempotency
+	}
+	if err != nil {
+		return BankResult{}, err
+	}
+	if receipt.Duplicate {
+		encoded, exists, err := e.store.Get(receiptKey)
+		if err != nil {
+			return BankResult{}, err
+		}
+		if !exists {
+			return BankResult{}, storage.ErrCorrupt
+		}
+		var prior persistedBank
+		if json.Unmarshal(encoded, &prior) != nil || prior.Fingerprint != fingerprint {
+			return BankResult{}, storage.ErrCorrupt
+		}
+		prior.Result.Duplicate = true
+		return prior.Result, nil
+	}
+	return result, nil
 }
 
 func transferFingerprint(guild, sender, recipient string, amount int64) string {

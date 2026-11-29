@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestRequestFrameRoundTripAndStrictVersioning(t *testing.T) {
@@ -42,6 +43,34 @@ func TestPurchaseItemIDIsRoundTrippedAndBounded(t *testing.T) {
 	request.ItemID = string(bytes.Repeat([]byte("x"), 33))
 	if err := WriteRequest(&bytes.Buffer{}, request); !errors.Is(err, ErrInvalidFrame) {
 		t.Fatalf("oversized item ID error=%v", err)
+	}
+}
+
+func TestBankCommandFieldsRoundTrip(t *testing.T) {
+	request := Request{Version: Version, RequestID: "bank-request", Operation: "command-execute",
+		Command: "bank", Namespace: "nekotori", GuildID: "guild-1", UserID: "user-1",
+		BankAction: "deposit", Amount: 25, IdempotencyKey: "bank-idempotency"}
+	var requestFrame bytes.Buffer
+	if err := WriteRequest(&requestFrame, request); err != nil {
+		t.Fatal(err)
+	}
+	decodedRequest, err := ReadRequest(&requestFrame)
+	if err != nil || decodedRequest.BankAction != request.BankAction || decodedRequest.Amount != request.Amount {
+		t.Fatalf("decoded request=%+v err=%v", decodedRequest, err)
+	}
+	response := Response{Version: Version, RequestID: request.RequestID, OK: true,
+		CommandResult: &CommandResult{Name: "bank", DefinitionVersion: 1, Kind: "economy.bank.v1",
+			Bank: &BankResult{Action: "deposit", GuildID: "guild-1", UserID: "user-1", Amount: 25,
+				WalletBalance: 75, BankBalance: 25, TransactedAt: time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC),
+				DefinitionVersion: 1}}}
+	var responseFrame bytes.Buffer
+	if err := WriteResponse(&responseFrame, response); err != nil {
+		t.Fatal(err)
+	}
+	decodedResponse, err := ReadResponse(&responseFrame)
+	if err != nil || decodedResponse.CommandResult == nil || decodedResponse.CommandResult.Bank == nil ||
+		decodedResponse.CommandResult.Bank.BankBalance != 25 {
+		t.Fatalf("decoded response=%+v err=%v", decodedResponse, err)
 	}
 }
 

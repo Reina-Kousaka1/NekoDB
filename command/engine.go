@@ -38,6 +38,8 @@ const (
 	KindExperience = "economy.experience.v1"
 	// KindTransfer identifies the compiled wallet-transfer operation.
 	KindTransfer = "economy.transfer.v1"
+	// KindBank identifies a guild-scoped atomic wallet/bank movement.
+	KindBank = "economy.bank.v1"
 	// KindModerationCase identifies an immutable guild-scoped case record.
 	KindModerationCase = "moderation.case.v1"
 	// KindRefund identifies an idempotent reversal of a user's own purchase.
@@ -93,6 +95,7 @@ type Invocation struct {
 	RecipientID       string
 	ItemID            string
 	PurchaseReference string
+	BankAction        string
 	Amount            int64
 	ModerationAction  string
 	ModerationPhase   string
@@ -112,6 +115,7 @@ type Result struct {
 	Daily             *economy.DailyResult      `json:"daily,omitempty"`
 	Balance           *int64                    `json:"balance,omitempty"`
 	Transfer          *economy.TransferResult   `json:"transfer,omitempty"`
+	Bank              *economy.BankResult       `json:"bank,omitempty"`
 	Reward            *economy.RewardResult     `json:"reward,omitempty"`
 	Profile           *economy.Profile          `json:"profile,omitempty"`
 	Purchase          *economy.PurchaseResult   `json:"purchase,omitempty"`
@@ -176,7 +180,7 @@ func ValidateDefinition(definition Definition) error {
 		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 || len(definition.Products) != 0 {
 			return ErrInvalid
 		}
-	case KindBalance, KindProfile, KindTransfer:
+	case KindBalance, KindProfile, KindTransfer, KindBank:
 		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 || len(definition.Products) != 0 {
 			return ErrInvalid
 		}
@@ -283,6 +287,9 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindRefund && invocation.PurchaseReference != "" {
+		return Result{}, ErrInvalid
+	}
+	if definition.Kind != KindBank && invocation.BankAction != "" {
 		return Result{}, ErrInvalid
 	}
 	result := Result{Name: definition.Name, DefinitionVersion: definition.Version, Kind: definition.Kind}
@@ -401,6 +408,19 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		result.DefinitionVersion = transfer.DefinitionVersion
 		result.Duplicate, result.Transfer = transfer.Duplicate, &transfer
+	case KindBank:
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.PurchaseReference != "" ||
+			(invocation.BankAction != "deposit" && invocation.BankAction != "withdraw") ||
+			invocation.Amount <= 0 || invocation.IdempotencyKey == "" {
+			return Result{}, ErrInvalid
+		}
+		bank, err := economyEngine.MoveBank(invocation.BankAction, invocation.GuildID, invocation.UserID,
+			invocation.Amount, invocation.IdempotencyKey, definition.Version)
+		if err != nil {
+			return Result{}, err
+		}
+		result.DefinitionVersion = bank.DefinitionVersion
+		result.Duplicate, result.Bank = bank.Duplicate, &bank
 	case KindModerationCase:
 		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
 			return Result{}, ErrInvalid

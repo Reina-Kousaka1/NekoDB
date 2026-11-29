@@ -55,6 +55,9 @@ and compatibility references only.
   persist a transfer-history record and idempotency receipt. Concurrent sends
   serialize through the storage transaction boundary and cannot overdraw a
   wallet.
+- Wallet and guild bank balances share one account record. Versioned bank
+  commands deposit or withdraw in one transaction with durable history and
+  idempotency receipts; old account records default the bank balance to zero.
 - Catalog purchases atomically debit the guild wallet, increment a bounded
   per-user inventory, append purchase history, and persist a stable
   idempotency result. Inventory reads are consistent, sorted, and fail closed

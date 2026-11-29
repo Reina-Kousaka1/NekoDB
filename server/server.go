@@ -357,7 +357,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		response.Code, response.Message = "FORBIDDEN", "operation is not authorized"
 		return response
 	}
-	if req.Operation != "command-execute" && (req.ModerationAction != "" || req.ModerationPhase != "" ||
+	if req.Operation != "command-execute" && (req.BankAction != "" || req.ModerationAction != "" || req.ModerationPhase != "" ||
 		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0) {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
@@ -438,7 +438,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		result, err := s.commands.Execute(command.Invocation{ApplicationID: appID, Namespace: req.Namespace,
 			Name: req.Command, GuildID: req.GuildID, UserID: req.UserID, RecipientID: req.RecipientID, ItemID: req.ItemID,
 			PurchaseReference: req.PurchaseReference,
-			Amount:            req.Amount, ModerationAction: req.ModerationAction, ModerationPhase: req.ModerationPhase,
+			BankAction:        req.BankAction, Amount: req.Amount, ModerationAction: req.ModerationAction, ModerationPhase: req.ModerationPhase,
 			ModerationOutcome: req.ModerationOutcome, TargetID: req.TargetID,
 			Reason: req.Reason, DurationMS: req.DurationMS, IdempotencyKey: req.IdempotencyKey})
 		if err != nil {
@@ -490,6 +490,12 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 				SenderBalance: result.Transfer.SenderBalance, RecipientBalance: result.Transfer.RecipientBalance,
 				TransferredAt: result.Transfer.TransferredAt, DefinitionVersion: result.Transfer.DefinitionVersion}
 		}
+		if result.Bank != nil {
+			response.CommandResult.Bank = &v1.BankResult{Action: result.Bank.Action, GuildID: result.Bank.GuildID,
+				UserID: result.Bank.UserID, Amount: result.Bank.Amount, WalletBalance: result.Bank.WalletBalance,
+				BankBalance: result.Bank.BankBalance, TransactedAt: result.Bank.TransactedAt,
+				DefinitionVersion: result.Bank.DefinitionVersion}
+		}
 		if result.Reward != nil {
 			response.CommandResult.Reward = &v1.RewardResult{Kind: result.Reward.Kind, GuildID: result.Reward.GuildID,
 				UserID: result.Reward.UserID, Amount: result.Reward.Amount, Balance: result.Reward.Balance,
@@ -498,7 +504,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		if result.Profile != nil {
 			response.CommandResult.Profile = &v1.ProfileResult{GuildID: result.Profile.GuildID, UserID: result.Profile.UserID,
 				Balance: result.Profile.Balance, DailyStreak: result.Profile.DailyStreak,
-				Experience: result.Profile.Experience, Level: result.Profile.Level,
+				BankBalance: result.Profile.BankBalance, Experience: result.Profile.Experience, Level: result.Profile.Level,
 				LastDailyClaim: result.Profile.LastDailyClaim}
 		}
 		if result.Purchase != nil {
@@ -795,7 +801,7 @@ func validCommandRegistration(req v1.Request) bool {
 		req.ItemID == "" && req.Key == "" && req.GuildID == "" && req.UserID == "" && req.RecipientID == "" && req.Amount == 0 &&
 		req.ModerationAction == "" && req.TargetID == "" && req.Reason == "" && req.DurationMS == 0 &&
 		req.ModerationPhase == "" && req.ModerationOutcome == "" &&
-		req.IdempotencyKey == "" && len(req.Value) > 0 && len(req.Value) <= 8<<10
+		req.BankAction == "" && req.IdempotencyKey == "" && len(req.Value) > 0 && len(req.Value) <= 8<<10
 }
 
 func validCommandExecution(req v1.Request) bool {
@@ -805,7 +811,7 @@ func validCommandExecution(req v1.Request) bool {
 	return req.TargetApplicationID == "" && (req.ItemID == "" || productIDPattern.MatchString(req.ItemID)) && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) && req.Key == "" && len(req.Value) == 0 &&
 		len(req.PurchaseReference) <= 64 &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
-		validModerationPhase && validModerationOutcome && len(req.ModerationAction) <= 32 && len(req.TargetID) <= 64 &&
+		validModerationPhase && validModerationOutcome && len(req.BankAction) <= 8 && len(req.ModerationAction) <= 32 && len(req.TargetID) <= 64 &&
 		len(req.Reason) <= 512 && req.DurationMS >= 0 && req.DurationMS <= int64((28*24*time.Hour)/time.Millisecond) &&
 		(req.ModerationPhase != "complete" || req.ModerationOutcome != "") &&
 		(req.ModerationPhase == "complete" || req.ModerationOutcome == "")

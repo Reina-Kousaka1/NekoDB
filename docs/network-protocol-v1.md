@@ -40,6 +40,15 @@ corpus through `go test` and does not run a sustained fuzz campaign.
 | `command-register` | admin-granted namespace, target application ID, command name, versioned definition JSON | Atomically installs or updates one allowlisted data-only command definition. Definition version and content form its idempotency identity. |
 | `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases require `item_id`; refunds require `purchase_reference`; mutating operations require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog reads and purchases, inventory reads, one-time purchase refunds, or moderation-case recording. |
 
+`economy.bank.v1` definitions implement `deposit` and `withdraw` through
+`command-execute` using the bounded `bank_action` field and positive integer
+`amount`. Wallet and bank balances, the transaction history entry, and the
+idempotency receipt commit atomically in the same guild-scoped account. A
+profile read returns both balances consistently. Legacy account records without
+a bank balance are interpreted as having zero in the bank. Retries with the
+same key and payload return the original committed balances; changed payloads
+are rejected.
+
 The application namespace is checked against the principal policy; Discord
 guild and user identifiers are separate fields and remain strings. Economy
 records are isolated by both the authenticated application identity and the

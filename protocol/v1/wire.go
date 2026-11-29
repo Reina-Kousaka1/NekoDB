@@ -35,6 +35,7 @@ type Request struct {
 	RecipientID         string `json:"recipient_id,omitempty"`
 	ItemID              string `json:"item_id,omitempty"`
 	PurchaseReference   string `json:"purchase_reference,omitempty"`
+	BankAction          string `json:"bank_action,omitempty"`
 	Amount              int64  `json:"amount,omitempty"`
 	ModerationAction    string `json:"moderation_action,omitempty"`
 	ModerationPhase     string `json:"moderation_phase,omitempty"`
@@ -100,6 +101,7 @@ type CommandResult struct {
 	Catalog           []CatalogProduct  `json:"catalog,omitempty"`
 	Experience        *ExperienceResult `json:"experience,omitempty"`
 	ModerationCase    *ModerationCase   `json:"moderation_case,omitempty"`
+	Bank              *BankResult       `json:"bank,omitempty"`
 }
 
 // ModerationCaseStatus is the durable external-action state of a moderation case.
@@ -146,10 +148,23 @@ type ProfileResult struct {
 	GuildID        string    `json:"guild_id"`
 	UserID         string    `json:"user_id"`
 	Balance        int64     `json:"balance"`
+	BankBalance    int64     `json:"bank_balance"`
 	DailyStreak    uint64    `json:"daily_streak"`
 	Experience     int64     `json:"experience"`
 	Level          uint64    `json:"level"`
 	LastDailyClaim time.Time `json:"last_daily_claim,omitempty"`
+}
+
+// BankResult reports one committed wallet/bank movement.
+type BankResult struct {
+	Action            string    `json:"action"`
+	GuildID           string    `json:"guild_id"`
+	UserID            string    `json:"user_id"`
+	Amount            int64     `json:"amount"`
+	WalletBalance     int64     `json:"wallet_balance"`
+	BankBalance       int64     `json:"bank_balance"`
+	TransactedAt      time.Time `json:"transacted_at"`
+	DefinitionVersion uint64    `json:"definition_version,omitempty"`
 }
 
 // ExperienceResult is one committed guild-scoped XP award.
@@ -238,7 +253,7 @@ func ValidateRequest(req Request) error {
 		req.Operation == "" || len(req.Operation) > 32 || len(req.Command) > 32 || len(req.TargetApplicationID) > maxNameBytes || len(req.Namespace) > maxNameBytes ||
 		len(req.Key) > maxKeyBytes || len(req.GuildID) > maxNameBytes || len(req.UserID) > maxNameBytes ||
 		len(req.RecipientID) > maxNameBytes ||
-		len(req.ItemID) > 32 ||
+		len(req.ItemID) > 32 || len(req.BankAction) > 8 ||
 		len(req.ModerationAction) > 32 || len(req.ModerationPhase) > 16 || len(req.ModerationOutcome) > 16 ||
 		len(req.TargetID) > maxNameBytes || len(req.Reason) > 512 || req.DurationMS < 0 ||
 		len(req.Value) > maxValueBytes || len(req.IdempotencyKey) > maxIDBytes {

@@ -33,6 +33,7 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "refund", Version: 1, Kind: KindRefund, Enabled: true},
 		{Name: "experience", Version: 1, Kind: KindExperience, Enabled: true, RewardAmount: 10, CooldownMS: 60000},
 		{Name: "pay", Version: 1, Kind: KindTransfer, Enabled: true},
+		{Name: "bank", Version: 1, Kind: KindBank, Enabled: true},
 		{Name: "moderation-case", Version: 1, Kind: KindModerationCase, Enabled: true},
 	}
 	for _, definition := range valid {
@@ -60,6 +61,51 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		if err := ValidateDefinition(definition); !errors.Is(err, ErrInvalid) {
 			t.Errorf("invalid definition %+v error=%v", definition, err)
 		}
+	}
+}
+
+func TestBankCommandMovesWalletAtomicallyAndReplays(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "bank-command.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definitions := []Definition{
+		{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 100, CooldownMS: int64(time.Hour / time.Millisecond)},
+		{Name: "bank", Version: 1, Kind: KindBank, Enabled: true},
+	}
+	for _, definition := range definitions {
+		if _, err := engine.PutDefinition("nekotori", "economy", definition); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := Invocation{ApplicationID: "nekotori", Namespace: "economy", GuildID: "guild", UserID: "user"}
+	base.Name, base.IdempotencyKey = "daily", "seed"
+	if _, err := engine.Execute(base); err != nil {
+		t.Fatal(err)
+	}
+	base.Name, base.BankAction, base.Amount, base.IdempotencyKey = "bank", "deposit", 35, "deposit-1"
+	first, err := engine.Execute(base)
+	if err != nil || first.Bank == nil || first.Bank.WalletBalance != 65 || first.Bank.BankBalance != 35 || first.Duplicate {
+		t.Fatalf("deposit result=%+v err=%v", first, err)
+	}
+	if _, err := engine.PutDefinition("nekotori", "economy", Definition{Name: "bank", Version: 2, Kind: KindBank, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := engine.Execute(base)
+	if err != nil || replay.Bank == nil || !replay.Duplicate || replay.Bank.WalletBalance != 65 || replay.Bank.BankBalance != 35 || replay.DefinitionVersion != 1 {
+		t.Fatalf("deposit replay=%+v err=%v", replay, err)
+	}
+	base.BankAction, base.Amount, base.IdempotencyKey = "withdraw", 10, "withdraw-1"
+	withdraw, err := engine.Execute(base)
+	if err != nil || withdraw.Bank == nil || withdraw.Bank.WalletBalance != 75 || withdraw.Bank.BankBalance != 25 {
+		t.Fatalf("withdraw result=%+v err=%v", withdraw, err)
+	}
+	base.BankAction, base.Amount = "withdraw", 26
+	base.IdempotencyKey = "overdraw"
+	if _, err := engine.Execute(base); !errors.Is(err, economy.ErrInsufficient) {
+		t.Fatalf("bank overdraft error=%v", err)
 	}
 }
 

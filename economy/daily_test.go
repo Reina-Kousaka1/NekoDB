@@ -65,6 +65,76 @@ func TestDailyClaimIsGuildIsolatedAndPersistsIdempotency(t *testing.T) {
 	}
 }
 
+func TestBankMovementsAreAtomicIdempotentAndGuildScoped(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "bank.wal")
+	store, engine := openTestEngine(t, path, &now)
+	defer store.Close()
+	if _, err := engine.ClaimDaily("guild-1", "user-1", "seed-wallet"); err != nil {
+		t.Fatal(err)
+	}
+	first, err := engine.MoveBank("deposit", "guild-1", "user-1", 40, "deposit-1", 1)
+	if err != nil || first.WalletBalance != 60 || first.BankBalance != 40 || first.Duplicate {
+		t.Fatalf("deposit result=%+v err=%v", first, err)
+	}
+	if _, err := engine.MoveBank("deposit", "guild-1", "user-1", 61, "deposit-too-much", 1); !errors.Is(err, ErrInsufficient) {
+		t.Fatalf("overdraft deposit error=%v", err)
+	}
+	withdraw, err := engine.MoveBank("withdraw", "guild-1", "user-1", 10, "withdraw-1", 1)
+	if err != nil || withdraw.WalletBalance != 70 || withdraw.BankBalance != 30 {
+		t.Fatalf("withdraw result=%+v err=%v", withdraw, err)
+	}
+	replay, err := engine.MoveBank("deposit", "guild-1", "user-1", 40, "deposit-1", 1)
+	if err != nil || !replay.Duplicate || replay.WalletBalance != first.WalletBalance || replay.BankBalance != first.BankBalance {
+		t.Fatalf("deposit replay=%+v err=%v", replay, err)
+	}
+	if _, err := engine.MoveBank("deposit", "guild-1", "user-1", 39, "deposit-1", 1); !errors.Is(err, ErrIdempotency) {
+		t.Fatalf("changed idempotent payload error=%v", err)
+	}
+	profile, err := engine.GetProfile("guild-1", "user-1")
+	if err != nil || profile.Balance != 70 || profile.BankBalance != 30 {
+		t.Fatalf("profile=%+v err=%v", profile, err)
+	}
+	otherGuild, err := engine.GetProfile("guild-2", "user-1")
+	if err != nil || otherGuild.Balance != 0 || otherGuild.BankBalance != 0 {
+		t.Fatalf("cross-guild bank state=%+v err=%v", otherGuild, err)
+	}
+}
+
+func TestConcurrentBankReplayAppliesOnce(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "bank-concurrent.wal"), &now)
+	defer store.Close()
+	if _, err := engine.ClaimDaily("guild", "user", "seed-wallet"); err != nil {
+		t.Fatal(err)
+	}
+	const workers = 16
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	duplicates, failures := 0, 0
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			result, err := engine.MoveBank("deposit", "guild", "user", 25, "same-deposit", 1)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil || result.BankBalance != 25 {
+				failures++
+				return
+			}
+			if result.Duplicate {
+				duplicates++
+			}
+		}()
+	}
+	wg.Wait()
+	profile, err := engine.GetProfile("guild", "user")
+	if failures != 0 || duplicates != workers-1 || err != nil || profile.Balance != 75 || profile.BankBalance != 25 {
+		t.Fatalf("failures=%d duplicates=%d profile=%+v err=%v", failures, duplicates, profile, err)
+	}
+}
+
 func TestDailyStreakResetAndConcurrentCooldown(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "nekodb.wal"), &now)
