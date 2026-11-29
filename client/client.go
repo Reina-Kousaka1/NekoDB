@@ -5,11 +5,13 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"time"
 	"unicode"
@@ -243,6 +245,67 @@ func (c *Client) Balance(ctx context.Context, namespace, guildID, userID, reques
 		return 0, fmt.Errorf("NekoDB economy balance was rejected: %s", response.Code)
 	}
 	return *response.Balance, nil
+}
+
+// EconomyHistory reads a bounded newest-first page for one guild wallet. Keep
+// nextCursor unchanged when requesting the following page.
+func (c *Client) EconomyHistory(ctx context.Context, namespace, guildID, userID, cursor, requestID string,
+	limit int) (v1.EconomyHistoryPage, error) {
+	if namespace == "" || guildID == "" || userID == "" || requestID == "" || limit < 1 || limit > 19 {
+		return v1.EconomyHistoryPage{}, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "economy-history",
+		Namespace: namespace, GuildID: guildID, UserID: userID, Key: cursor, Limit: limit})
+	if err != nil {
+		return v1.EconomyHistoryPage{}, err
+	}
+	if !response.OK || response.EconomyHistory == nil || len(response.EconomyHistory.Entries) > limit ||
+		response.EconomyHistory.More != (response.EconomyHistory.NextCursor != "") ||
+		(response.EconomyHistory.More && len(response.EconomyHistory.Entries) == 0) {
+		return v1.EconomyHistoryPage{}, fmt.Errorf("NekoDB economy history was rejected: %s", response.Code)
+	}
+	for i, entry := range response.EconomyHistory.Entries {
+		if entry.Sequence == 0 || !validHexDigest(entry.ID) || entry.GuildID != guildID || entry.UserID != userID ||
+			entry.WalletDelta == 0 || !validEconomyLedgerKind(entry.Kind) || entry.WalletBalance < 0 || entry.BankBalance < 0 ||
+			!validHexDigest(entry.Reference) || entry.OccurredAt.IsZero() ||
+			(entry.Kind == "transfer") != (entry.CounterpartyID != "") ||
+			(entry.CounterpartyID != "" && (!validEconomyID(entry.CounterpartyID) || entry.CounterpartyID == userID)) ||
+			(entry.Kind != "bank" && entry.BankDelta != 0) ||
+			(i > 0 && response.EconomyHistory.Entries[i-1].Sequence <= entry.Sequence) {
+			return v1.EconomyHistoryPage{}, v1.ErrInvalidFrame
+		}
+	}
+	return *response.EconomyHistory, nil
+}
+
+func validEconomyLedgerKind(kind string) bool {
+	switch kind {
+	case "daily", "reward", "purchase", "refund", "transfer", "bank":
+		return true
+	default:
+		return false
+	}
+}
+
+func validHexDigest(value string) bool {
+	if len(value) != 64 || value != strings.ToLower(value) {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
+func validEconomyID(value string) bool {
+	if len(value) == 0 || len(value) > 64 {
+		return false
+	}
+	for i, char := range value {
+		if !((char >= 'A' && char <= 'Z') || (char >= 'a' && char <= 'z') ||
+			(char >= '0' && char <= '9') || (i > 0 && (char == '_' || char == '.' || char == ':' || char == '-'))) {
+			return false
+		}
+	}
+	return true
 }
 
 // CounterAdd atomically adds delta to one application/namespace/guild counter.

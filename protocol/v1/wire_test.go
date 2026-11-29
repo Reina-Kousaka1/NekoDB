@@ -120,6 +120,38 @@ func TestModerationHistoryRequestAndResponseRoundTripAndBounds(t *testing.T) {
 	}
 }
 
+func TestEconomyHistoryRequestAndResponseRoundTripAndBounds(t *testing.T) {
+	request := Request{Version: Version, RequestID: "wallet-history-1", Operation: "economy-history",
+		Namespace: "nekotori", GuildID: "guild-123", UserID: "member-456", Key: "opaque-cursor", Limit: 19}
+	var requestFrame bytes.Buffer
+	if err := WriteRequest(&requestFrame, request); err != nil {
+		t.Fatal(err)
+	}
+	decodedRequest, err := ReadRequest(&requestFrame)
+	if err != nil || decodedRequest.Key != request.Key || decodedRequest.Limit != request.Limit {
+		t.Fatalf("decoded request=%+v err=%v", decodedRequest, err)
+	}
+	response := Response{Version: Version, RequestID: request.RequestID, OK: true,
+		EconomyHistory: &EconomyHistoryPage{Entries: []EconomyLedgerEntry{{Sequence: 3,
+			ID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", GuildID: request.GuildID,
+			UserID: request.UserID, Kind: "purchase", WalletDelta: -25, WalletBalance: 75, Reference: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			OccurredAt: time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)}}, NextCursor: "page-cursor", More: true}}
+	var responseFrame bytes.Buffer
+	if err := WriteResponse(&responseFrame, response); err != nil {
+		t.Fatal(err)
+	}
+	decodedResponse, err := ReadResponse(&responseFrame)
+	if err != nil || decodedResponse.EconomyHistory == nil || len(decodedResponse.EconomyHistory.Entries) != 1 ||
+		decodedResponse.EconomyHistory.Entries[0].WalletDelta != -25 || decodedResponse.EconomyHistory.NextCursor != "page-cursor" {
+		t.Fatalf("decoded response=%+v err=%v", decodedResponse, err)
+	}
+
+	request.Limit = 20
+	if err := WriteRequest(&bytes.Buffer{}, request); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("oversized economy history page error=%v", err)
+	}
+}
+
 func TestSortedSetProtocolPreservesScoresAndBoundsRange(t *testing.T) {
 	maxScore := int64(9_223_372_036_854_775_000)
 	request := Request{Version: Version, RequestID: "sorted-range-1", Operation: "sorted-set-read",

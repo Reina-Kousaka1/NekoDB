@@ -260,6 +260,29 @@ which application or namespace owns those balances. A future migration must
 explicitly map each legacy economy dataset to its intended identity and
 namespace before this server version can open that store.
 
+## Wallet transaction history
+
+The `economy-history` operation returns a bounded newest-first page of a
+single `(application identity, namespace, guild, user)` wallet ledger. The
+request reuses the opaque `key` field for a continuation cursor and `limit`
+for a page size from 1 through 19. The response contains signed wallet and
+bank deltas, resulting balances, transaction kind, timestamp, and an opaque
+transaction digest; it does not return the idempotency key or a raw storage
+key. Cursors are bound to the exact guild/user wallet and rejected for other
+wallets. Grant `economy-history` explicitly to each principal that needs this
+read operation. The result is private to that wallet; the server does not
+authorize Discord visibility, which remains the caller's responsibility.
+
+Daily rewards, reward claims, purchases, refunds, transfers, and wallet/bank
+moves write their ledger record in the same WAL transaction as the balances,
+existing operation history, and idempotency receipt. A transfer records one
+entry for each wallet in that single commit. Replaying a mutation does not add
+another ledger entry. XP-only changes do not create a currency entry. The
+ledger is additive: records created before this feature are not backfilled,
+and the pre-existing operation-specific history remains intact. Storage use
+increases by one bounded record per affected wallet and one sequence counter
+per wallet; reaching existing store limits fails the entire transaction.
+
 ## Authorization
 
 Principal policy is configured in-process and denies by default. A principal

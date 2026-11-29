@@ -57,30 +57,54 @@ type Request struct {
 }
 
 type Response struct {
-	Version         int               `json:"version"`
-	RequestID       string            `json:"request_id"`
-	OK              bool              `json:"ok"`
-	Code            string            `json:"code,omitempty"`
-	Message         string            `json:"message,omitempty"`
-	Found           bool              `json:"found,omitempty"`
-	Value           []byte            `json:"value,omitempty"`
-	Duplicate       bool              `json:"duplicate,omitempty"`
-	Receipt         *Receipt          `json:"receipt,omitempty"`
-	Stats           *StorageStats     `json:"stats,omitempty"`
-	Daily           *DailyResult      `json:"daily,omitempty"`
-	Balance         *int64            `json:"balance,omitempty"`
-	Transfer        *TransferResult   `json:"transfer,omitempty"`
-	CommandResult   *CommandResult    `json:"command_result,omitempty"`
-	ModerationCases []ModerationCase  `json:"moderation_cases,omitempty"`
-	SetChanged      *bool             `json:"set_changed,omitempty"`
-	SetExists       *bool             `json:"set_exists,omitempty"`
-	SetScore        *int64            `json:"set_score,omitempty"`
-	SortedSet       *[]SortedSetEntry `json:"sorted_set,omitempty"`
-	Counter         *int64            `json:"counter,omitempty"`
-	CounterExists   *bool             `json:"counter_exists,omitempty"`
-	Members         *[]string         `json:"members,omitempty"`
-	Changed         *bool             `json:"changed,omitempty"`
-	ListLength      *int              `json:"list_length,omitempty"`
+	Version         int                 `json:"version"`
+	RequestID       string              `json:"request_id"`
+	OK              bool                `json:"ok"`
+	Code            string              `json:"code,omitempty"`
+	Message         string              `json:"message,omitempty"`
+	Found           bool                `json:"found,omitempty"`
+	Value           []byte              `json:"value,omitempty"`
+	Duplicate       bool                `json:"duplicate,omitempty"`
+	Receipt         *Receipt            `json:"receipt,omitempty"`
+	Stats           *StorageStats       `json:"stats,omitempty"`
+	Daily           *DailyResult        `json:"daily,omitempty"`
+	Balance         *int64              `json:"balance,omitempty"`
+	Transfer        *TransferResult     `json:"transfer,omitempty"`
+	EconomyHistory  *EconomyHistoryPage `json:"economy_history,omitempty"`
+	CommandResult   *CommandResult      `json:"command_result,omitempty"`
+	ModerationCases []ModerationCase    `json:"moderation_cases,omitempty"`
+	SetChanged      *bool               `json:"set_changed,omitempty"`
+	SetExists       *bool               `json:"set_exists,omitempty"`
+	SetScore        *int64              `json:"set_score,omitempty"`
+	SortedSet       *[]SortedSetEntry   `json:"sorted_set,omitempty"`
+	Counter         *int64              `json:"counter,omitempty"`
+	CounterExists   *bool               `json:"counter_exists,omitempty"`
+	Members         *[]string           `json:"members,omitempty"`
+	Changed         *bool               `json:"changed,omitempty"`
+	ListLength      *int                `json:"list_length,omitempty"`
+}
+
+// EconomyHistoryPage is a bounded newest-first page for one guild wallet.
+type EconomyHistoryPage struct {
+	Entries    []EconomyLedgerEntry `json:"entries"`
+	NextCursor string               `json:"next_cursor,omitempty"`
+	More       bool                 `json:"more"`
+}
+
+// EconomyLedgerEntry is one committed wallet or bank ledger event.
+type EconomyLedgerEntry struct {
+	Sequence       uint64    `json:"sequence"`
+	ID             string    `json:"id"`
+	GuildID        string    `json:"guild_id"`
+	UserID         string    `json:"user_id"`
+	Kind           string    `json:"kind"`
+	WalletDelta    int64     `json:"wallet_delta"`
+	BankDelta      int64     `json:"bank_delta,omitempty"`
+	WalletBalance  int64     `json:"wallet_balance"`
+	BankBalance    int64     `json:"bank_balance"`
+	CounterpartyID string    `json:"counterparty_id,omitempty"`
+	Reference      string    `json:"reference"`
+	OccurredAt     time.Time `json:"occurred_at"`
 }
 
 // SortedSetEntry is one member and signed score returned by a bounded protocol query.
@@ -415,6 +439,9 @@ func ValidateRequest(req Request) error {
 	maxLimit := 20
 	if req.Operation == "sorted-set-read" && req.DataTypeAction == "range" {
 		maxLimit = 256
+	}
+	if req.Operation == "economy-history" {
+		maxLimit = 19
 	}
 	if req.Version != Version || req.RequestID == "" || len(req.RequestID) > maxIDBytes ||
 		req.Operation == "" || len(req.Operation) > 32 || len(req.Command) > 32 || len(req.TargetApplicationID) > maxNameBytes || len(req.Namespace) > maxNameBytes ||

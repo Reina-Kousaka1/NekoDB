@@ -65,6 +65,54 @@ func TestDailyClaimIsGuildIsolatedAndPersistsIdempotency(t *testing.T) {
 	}
 }
 
+func TestLedgerPagesAreAtomicNewestFirstAndGuildIsolated(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "ledger.wal"), &now)
+	defer store.Close()
+	if _, err := engine.ClaimDaily("guild-1", "user-1", "daily-ledger"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Purchase("guild-1", "user-1", "purchase-ledger", PurchaseConfig{
+		ItemID: "ribbon", Name: "Ribbon", Price: 25, DefinitionVersion: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.MoveBank("deposit", "guild-1", "user-1", 20, "deposit-ledger", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Transfer("guild-1", "user-1", "user-2", 10, "transfer-ledger"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Transfer("guild-1", "user-1", "user-2", 10, "transfer-ledger"); err != nil {
+		t.Fatal(err)
+	}
+
+	first, cursor, more, err := engine.LedgerPage("guild-1", "user-1", "", 2)
+	if err != nil || !more || cursor == "" || len(first) != 2 {
+		t.Fatalf("first page=%+v cursor=%q more=%v err=%v", first, cursor, more, err)
+	}
+	if first[0].Kind != "transfer" || first[0].WalletDelta != -10 || first[0].CounterpartyID != "user-2" ||
+		first[1].Kind != "bank" || first[1].WalletDelta != -20 || first[1].BankDelta != 20 {
+		t.Fatalf("newest ledger entries=%+v", first)
+	}
+	second, next, more, err := engine.LedgerPage("guild-1", "user-1", cursor, 2)
+	if err != nil || more || next != "" || len(second) != 2 || second[0].Kind != "purchase" ||
+		second[0].WalletDelta != -25 || second[1].Kind != "daily" || second[1].WalletDelta != 100 {
+		t.Fatalf("second page=%+v cursor=%q more=%v err=%v", second, next, more, err)
+	}
+	otherGuild, _, otherMore, err := engine.LedgerPage("guild-2", "user-1", "", 10)
+	if err != nil || len(otherGuild) != 0 || otherMore {
+		t.Fatalf("other guild ledger=%+v more=%v err=%v", otherGuild, otherMore, err)
+	}
+	otherUser, _, otherMore, err := engine.LedgerPage("guild-1", "user-2", "", 10)
+	if err != nil || len(otherUser) != 1 || otherUser[0].WalletDelta != 10 || otherUser[0].CounterpartyID != "user-1" || otherMore {
+		t.Fatalf("recipient ledger=%+v more=%v err=%v", otherUser, otherMore, err)
+	}
+	if _, _, _, err := engine.LedgerPage("guild-1", "user-1", otherUser[0].ID, 10); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("cross-user cursor error=%v", err)
+	}
+}
+
 func TestBankMovementsAreAtomicIdempotentAndGuildScoped(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	path := filepath.Join(t.TempDir(), "bank.wal")

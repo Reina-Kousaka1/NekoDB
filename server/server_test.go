@@ -145,13 +145,13 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	cfg.Address = "127.0.0.1:0"
 	cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile = certs.serverCert, certs.serverKey, certs.caFile
 	cfg.Principals["nekotori"] = Principal{Role: RoleApplication, Namespaces: []string{"test", "other"},
-		Operations: []string{"health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance", "economy-transfer", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
+		Operations: []string{"health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance", "economy-history", "economy-transfer", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
 	cfg.Principals["otherapp"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"get", "economy-balance", "command-execute", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
 	cfg.Principals["ungranted"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"sorted-set-read", "counter-read"}}
 	cfg.Principals["nekoadmin"] = Principal{Role: RoleAdmin, Namespaces: []string{"test"},
 		Operations: []string{"command-register"}, CommandTargets: []string{"nekotori"}}
 	cfg.Principals["observer"] = Principal{Role: RoleReadOnly, Namespaces: []string{"test"},
-		Operations: []string{"get", "put", "economy-balance", "economy-daily", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
+		Operations: []string{"get", "put", "economy-balance", "economy-history", "economy-daily", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
 	server, err := New(cfg, store)
 	if err != nil {
 		t.Fatal(err)
@@ -309,6 +309,19 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil || !replayedCommandTransfer.Duplicate || replayedCommandTransfer.Transfer == nil ||
 		replayedCommandTransfer.Transfer.SenderBalance != 110 {
 		t.Fatalf("replayed command transfer=%+v err=%v", replayedCommandTransfer, err)
+	}
+	commandLedger, err := db.EconomyHistory(ctx, "test", "guild-command", "user-command", "", "wallet-history-1", 1)
+	if err != nil || !commandLedger.More || len(commandLedger.Entries) != 1 || commandLedger.Entries[0].Kind != "transfer" ||
+		commandLedger.Entries[0].WalletDelta != -40 || commandLedger.Entries[0].CounterpartyID != "recipient-command" ||
+		commandLedger.NextCursor == "" {
+		t.Fatalf("authenticated economy history=%+v err=%v", commandLedger, err)
+	}
+	if _, err := db.EconomyHistory(ctx, "test", "guild-other", "user-command", commandLedger.NextCursor, "wallet-history-isolation", 10); err == nil {
+		t.Fatal("economy history accepted a cursor from a different guild wallet")
+	}
+	olderLedger, err := db.EconomyHistory(ctx, "test", "guild-command", "user-command", commandLedger.NextCursor, "wallet-history-page-2", 1)
+	if err != nil || olderLedger.More || len(olderLedger.Entries) != 1 || olderLedger.Entries[0].Kind != "daily" || olderLedger.Entries[0].WalletDelta != 150 {
+		t.Fatalf("second economy history page=%+v err=%v", olderLedger, err)
 	}
 	experience, err := db.ExecuteCommand(ctx, "test", "experience", "guild-command", "user-command", "", 0,
 		"experience-1", "experience-1")
@@ -590,6 +603,11 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil || historyDenied.OK || historyDenied.Code != "FORBIDDEN" {
 		t.Fatalf("ungranted application history response=%+v err=%v", historyDenied, err)
 	}
+	ledgerDenied, err := ungrantedClient.Do(ctx, v1.Request{Version: v1.Version, RequestID: "wallet-history-forbidden",
+		Operation: "economy-history", Namespace: "test", GuildID: "guild-command", UserID: "user-command", Limit: 10})
+	if err != nil || ledgerDenied.OK || ledgerDenied.Code != "FORBIDDEN" {
+		t.Fatalf("ungranted economy history response=%+v err=%v", ledgerDenied, err)
+	}
 	isolated, err := otherClient.Do(ctx, v1.Request{Version: v1.Version, RequestID: "other-1", Operation: "get", Namespace: "test", Key: "profile/u1"})
 	if err != nil || !isolated.OK || isolated.Found {
 		t.Fatalf("application isolation response=%+v err=%v", isolated, err)
@@ -838,6 +856,10 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		Namespace: "test", GuildID: "guild-1", Limit: 1})
 	if err != nil || readOnlyHistory.OK || readOnlyHistory.Code != "FORBIDDEN" {
 		t.Fatalf("read-only role history response=%+v err=%v", readOnlyHistory, err)
+	}
+	readOnlyLedger, err := observer.EconomyHistory(ctx, "test", "guild-command", "user-command", "", "wallet-history-readonly", 10)
+	if err != nil || len(readOnlyLedger.Entries) != 0 || readOnlyLedger.More {
+		t.Fatalf("read-only economy history=%+v err=%v", readOnlyLedger, err)
 	}
 	writeDenied, err := observer.Do(ctx, v1.Request{Version: v1.Version, RequestID: "observer-1", Operation: "put", Namespace: "test", Key: "profile/u2", Value: []byte("x"), IdempotencyKey: "id"})
 	if err != nil || writeDenied.OK || writeDenied.Code != "FORBIDDEN" {

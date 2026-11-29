@@ -45,6 +45,10 @@ catalog availability, and one-time purchase refunds.
 An explicit admin identity registers allowlisted definitions; application identities can
 execute them only with `command-execute`. A transfer commits both wallets, history, the
 idempotency result, and the rule version in one WAL transaction.
+The explicitly granted `economy-history` operation provides bounded,
+newest-first wallet-specific Royal Ribbons history; new financial changes and
+their ledger entries commit atomically. Historical activity from before the
+ledger was introduced is not backfilled.
 
 The offline `nekodb-admin` utility provides bounded store statistics,
 authenticated backup creation, artifact verification, restore to a new store

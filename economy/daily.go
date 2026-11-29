@@ -374,11 +374,18 @@ func (e *Engine) ClaimDaily(guildID, userID, requestID string) (DailyResult, err
 		if err != nil {
 			return nil, fmt.Errorf("encode economy history: %w", err)
 		}
-		return []storage.Mutation{
+		ledger, err := e.ledgerMutations(tx, LedgerEntry{ID: hashID(txID), GuildID: guildID, UserID: userID,
+			Kind: "daily", WalletDelta: e.config.Reward, WalletBalance: current.Balance, BankBalance: current.BankBalance,
+			Reference: hashID(txID), OccurredAt: now})
+		if err != nil {
+			return nil, err
+		}
+		mutations := []storage.Mutation{
 			{Key: accountKey, Value: accountBytes},
 			{Key: resultKey, Value: resultBytes},
 			{Key: historyKey, Value: historyBytes},
-		}, nil
+		}
+		return append(mutations, ledger...), nil
 	})
 	if errors.Is(err, storage.ErrIdempotencyConflict) {
 		return DailyResult{}, ErrIdempotency
@@ -474,12 +481,19 @@ func (e *Engine) ClaimReward(kind, guildID, userID, requestID string, config Rew
 		if err != nil {
 			return nil, storage.ErrCorrupt
 		}
-		return []storage.Mutation{
+		ledger, err := e.ledgerMutations(tx, LedgerEntry{ID: hashID(txID), GuildID: guildID, UserID: userID,
+			Kind: "reward", WalletDelta: config.Amount, WalletBalance: current.Balance, BankBalance: current.BankBalance,
+			Reference: hashID(txID), OccurredAt: now})
+		if err != nil {
+			return nil, err
+		}
+		mutations := []storage.Mutation{
 			{Key: accountKey, Value: accountBytes},
 			{Key: cooldownKey, Value: cooldownBytes},
 			{Key: receiptKey, Value: receiptBytes},
 			{Key: historyKey, Value: historyBytes},
-		}, nil
+		}
+		return append(mutations, ledger...), nil
 	})
 	if errors.Is(err, storage.ErrIdempotencyConflict) {
 		return RewardResult{}, ErrIdempotency
@@ -752,6 +766,12 @@ func (e *Engine) Purchase(guildID, userID, requestID string, config PurchaseConf
 		if err != nil {
 			return nil, storage.ErrCorrupt
 		}
+		ledger, err := e.ledgerMutations(tx, LedgerEntry{ID: hashID(txID), GuildID: guildID, UserID: userID,
+			Kind: "purchase", WalletDelta: -price, WalletBalance: current.Balance, BankBalance: current.BankBalance,
+			Reference: hashID(txID), OccurredAt: now})
+		if err != nil {
+			return nil, err
+		}
 		mutations := []storage.Mutation{
 			{Key: accountKey, Value: accountBytes},
 			{Key: inventoryKey, Value: inventoryBytes},
@@ -765,7 +785,7 @@ func (e *Engine) Purchase(guildID, userID, requestID string, config PurchaseConf
 			}
 			mutations = append(mutations, storage.Mutation{Key: stockKey, Value: stockBytes})
 		}
-		return mutations, nil
+		return append(mutations, ledger...), nil
 	})
 	if errors.Is(err, storage.ErrIdempotencyConflict) {
 		return PurchaseResult{}, ErrIdempotency
@@ -903,6 +923,12 @@ func (e *Engine) Refund(guildID, userID, purchaseReference, refundRequestID stri
 		if err != nil {
 			return nil, storage.ErrCorrupt
 		}
+		ledger, err := e.ledgerMutations(tx, LedgerEntry{ID: hashID(txID), GuildID: guildID, UserID: userID,
+			Kind: "refund", WalletDelta: purchase.Result.Price, WalletBalance: current.Balance, BankBalance: current.BankBalance,
+			Reference: hashID(txID), OccurredAt: now})
+		if err != nil {
+			return nil, err
+		}
 		mutations := []storage.Mutation{
 			{Key: accountKey, Value: accountBytes},
 			{Key: refundReceiptKey, Value: refundBytes},
@@ -925,7 +951,7 @@ func (e *Engine) Refund(guildID, userID, purchaseReference, refundRequestID stri
 			}
 			mutations = append(mutations, storage.Mutation{Key: inventoryKey, Value: inventoryBytes})
 		}
-		return mutations, nil
+		return append(mutations, ledger...), nil
 	})
 	if errors.Is(err, storage.ErrIdempotencyConflict) {
 		return RefundResult{}, ErrIdempotency
@@ -1260,12 +1286,28 @@ func (e *Engine) TransferWithVersion(guildID, senderID, recipientID string, amou
 		if err != nil {
 			return nil, storage.ErrCorrupt
 		}
-		return []storage.Mutation{
+		transferID := hashID(txID)
+		senderLedger, err := e.ledgerMutations(tx, LedgerEntry{ID: hashID(txID + "\x00" + senderID), GuildID: guildID,
+			UserID: senderID, Kind: "transfer", WalletDelta: -amount, WalletBalance: sender.Balance,
+			BankBalance: sender.BankBalance, CounterpartyID: recipientID, Reference: transferID, OccurredAt: now})
+		if err != nil {
+			return nil, err
+		}
+		recipientLedger, err := e.ledgerMutations(tx, LedgerEntry{ID: hashID(txID + "\x00" + recipientID), GuildID: guildID,
+			UserID: recipientID, Kind: "transfer", WalletDelta: amount, WalletBalance: recipient.Balance,
+			BankBalance: recipient.BankBalance, CounterpartyID: senderID, Reference: transferID, OccurredAt: now})
+		if err != nil {
+			return nil, err
+		}
+		mutations := []storage.Mutation{
 			{Key: senderKey, Value: senderData},
 			{Key: recipientKey, Value: recipientData},
 			{Key: receiptKey, Value: receiptData},
 			{Key: historyKey, Value: historyData},
-		}, nil
+		}
+		mutations = append(mutations, senderLedger...)
+		mutations = append(mutations, recipientLedger...)
+		return mutations, nil
 	})
 	if errors.Is(err, storage.ErrIdempotencyConflict) {
 		return TransferResult{}, ErrIdempotency
@@ -1375,8 +1417,19 @@ func (e *Engine) MoveBank(action, guildID, userID string, amount int64, requestI
 		if err != nil {
 			return nil, storage.ErrCorrupt
 		}
-		return []storage.Mutation{{Key: accountKey, Value: accountData}, {Key: receiptKey, Value: receiptData},
-			{Key: historyKey, Value: historyData}}, nil
+		walletDelta, bankDelta := -amount, amount
+		if action == "withdraw" {
+			walletDelta, bankDelta = amount, -amount
+		}
+		ledger, err := e.ledgerMutations(tx, LedgerEntry{ID: hashID(txID), GuildID: guildID, UserID: userID,
+			Kind: "bank", WalletDelta: walletDelta, BankDelta: bankDelta, WalletBalance: current.Balance,
+			BankBalance: current.BankBalance, Reference: hashID(txID), OccurredAt: now})
+		if err != nil {
+			return nil, err
+		}
+		mutations := []storage.Mutation{{Key: accountKey, Value: accountData}, {Key: receiptKey, Value: receiptData},
+			{Key: historyKey, Value: historyData}}
+		return append(mutations, ledger...), nil
 	})
 	if errors.Is(err, storage.ErrIdempotencyConflict) {
 		return BankResult{}, ErrIdempotency

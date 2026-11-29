@@ -159,7 +159,7 @@ func New(cfg Config, store *storage.Store) (*Server, error) {
 			if operation == "get" || operation == "put" || operation == "delete" || operation == "sorted-set-read" || operation == "sorted-set-write" || operation == "counter-read" || operation == "counter-write" {
 				requiresNamespace = true
 			}
-			if operation == "command-register" || operation == "command-execute" {
+			if operation == "command-register" || operation == "command-execute" || operation == "economy-history" {
 				requiresNamespace = true
 			}
 			seen[operation] = true
@@ -209,6 +209,7 @@ func New(cfg Config, store *storage.Store) (*Server, error) {
 func hasLegacyEconomyState(store *storage.Store) (bool, error) {
 	for _, prefix := range []string{
 		"economy:v1:account:", "economy:v1:receipt:", "economy:v1:history:",
+		"economy:v1:ledger:", "economy:v1:ledger-sequence:",
 		"economy:v1:transfer-receipt:", "economy:v1:transfer-history:",
 	} {
 		entries, _, _, err := store.Scan(prefix, "", 1)
@@ -369,7 +370,8 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
 	}
-	if req.Operation != "moderation-history" && !(req.Operation == "sorted-set-read" && req.DataTypeAction == "range") && req.Limit != 0 {
+	if req.Operation != "moderation-history" && req.Operation != "economy-history" &&
+		!(req.Operation == "sorted-set-read" && req.DataTypeAction == "range") && req.Limit != 0 {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
 	}
@@ -679,6 +681,30 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		}
 		response.OK, response.Balance = true, &balance
 		return response
+	case "economy-history":
+		if !validEconomyHistoryRequest(req) {
+			response.Code, response.Message = "INVALID_REQUEST", "economy history request is invalid"
+			return response
+		}
+		economyEngine, err := s.economyFor(appID, req.Namespace)
+		if err != nil {
+			response.Code, response.Message = "UNAVAILABLE", "economy history is unavailable"
+			return response
+		}
+		entries, next, more, err := economyEngine.LedgerPage(req.GuildID, req.UserID, req.Key, req.Limit)
+		if err != nil {
+			response.Code, response.Message = "UNAVAILABLE", "economy history is unavailable"
+			return response
+		}
+		page := &v1.EconomyHistoryPage{Entries: make([]v1.EconomyLedgerEntry, len(entries)), NextCursor: next, More: more}
+		for i, entry := range entries {
+			page.Entries[i] = v1.EconomyLedgerEntry{Sequence: entry.Sequence, ID: entry.ID, GuildID: entry.GuildID,
+				UserID: entry.UserID, Kind: entry.Kind, WalletDelta: entry.WalletDelta, BankDelta: entry.BankDelta,
+				WalletBalance: entry.WalletBalance, BankBalance: entry.BankBalance, CounterpartyID: entry.CounterpartyID,
+				Reference: entry.Reference, OccurredAt: entry.OccurredAt}
+		}
+		response.OK, response.EconomyHistory = true, page
+		return response
 	case "economy-daily":
 		if !validEconomyRequest(req) || len(req.Value) != 0 || req.IdempotencyKey == "" {
 			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
@@ -819,7 +845,7 @@ func (s *Server) authorized(principal Principal, operation, namespace string) bo
 	}
 	if principal.Role == RoleReadOnly || principal.Role == RoleController {
 		return operation == "health" || operation == "readiness" || operation == "stats" || operation == "get" ||
-			operation == "economy-balance" || operation == "sorted-set-read" || operation == "counter-read" ||
+			operation == "economy-balance" || operation == "economy-history" || operation == "sorted-set-read" || operation == "counter-read" ||
 			operation == "hash-read" || operation == "set-read" || operation == "list-read"
 	}
 	if principal.Role == RoleApplication || principal.Role == RoleAdmin {
@@ -892,7 +918,7 @@ func validRole(role string) bool {
 
 func knownOperation(operation string) bool {
 	switch operation {
-	case "health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-daily", "economy-transfer", "moderation-history", "command-register", "command-execute", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write":
+	case "health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-history", "economy-daily", "economy-transfer", "moderation-history", "command-register", "command-execute", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write":
 		return true
 	default:
 		return false
@@ -1299,6 +1325,16 @@ func validEconomyRequest(req v1.Request) bool {
 	return req.Command == "" && req.TargetApplicationID == "" && req.ItemID == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && namespacePattern.MatchString(req.Namespace) && req.Key == "" &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
 		req.RecipientID == "" && req.Amount == 0
+}
+
+func validEconomyHistoryRequest(req v1.Request) bool {
+	return req.Command == "" && req.TargetApplicationID == "" && req.ItemID == "" && req.Slot == "" &&
+		req.PresetAction == "" && req.PresetName == "" && req.BankAction == "" && req.PurchaseReference == "" &&
+		namespacePattern.MatchString(req.Namespace) && economyIDPattern.MatchString(req.GuildID) &&
+		economyIDPattern.MatchString(req.UserID) && req.RecipientID == "" && req.Amount == 0 &&
+		req.Limit >= 1 && req.Limit <= 19 && req.IdempotencyKey == "" && len(req.Key) <= 256 &&
+		len(req.Value) == 0 && req.ModerationAction == "" && req.ModerationPhase == "" &&
+		req.ModerationOutcome == "" && req.TargetID == "" && req.Reason == "" && req.DurationMS == 0
 }
 
 func validEconomyTransferRequest(req v1.Request) bool {
