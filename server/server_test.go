@@ -131,12 +131,12 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	cfg.Address = "127.0.0.1:0"
 	cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile = certs.serverCert, certs.serverKey, certs.caFile
 	cfg.Principals["nekotori"] = Principal{Role: RoleApplication, Namespaces: []string{"test", "other"},
-		Operations: []string{"health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance", "economy-transfer", "moderation-history", "command-execute", "command-register"}}
-	cfg.Principals["otherapp"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"get", "economy-balance", "command-execute"}}
+		Operations: []string{"health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance", "economy-transfer", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write"}}
+	cfg.Principals["otherapp"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"get", "economy-balance", "command-execute", "sorted-set-read"}}
 	cfg.Principals["nekoadmin"] = Principal{Role: RoleAdmin, Namespaces: []string{"test"},
 		Operations: []string{"command-register"}, CommandTargets: []string{"nekotori"}}
 	cfg.Principals["observer"] = Principal{Role: RoleReadOnly, Namespaces: []string{"test"},
-		Operations: []string{"get", "put", "economy-balance", "economy-daily", "moderation-history", "command-execute", "command-register"}}
+		Operations: []string{"get", "put", "economy-balance", "economy-daily", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write"}}
 	server, err := New(cfg, store)
 	if err != nil {
 		t.Fatal(err)
@@ -537,6 +537,76 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		ClientCert: observerCert, ClientKey: observerKey, Timeout: 2 * time.Second})
 	if err != nil {
 		t.Fatal(err)
+	}
+	const sortedSetName = "economy/daily/leaderboard"
+	largeScore := int64(9_223_372_036_854_775_000)
+	changed, duplicate, _, err := db.SortedSetAdd(ctx, "test", "guild-1", sortedSetName, "user-1", largeScore,
+		"sorted-add-request-1", "sorted-add-idem-1")
+	if err != nil || !changed || duplicate {
+		t.Fatalf("sorted-set add changed=%v duplicate=%v err=%v", changed, duplicate, err)
+	}
+	changed, duplicate, _, err = db.SortedSetAdd(ctx, "test", "guild-1", sortedSetName, "user-1", largeScore,
+		"sorted-add-request-2", "sorted-add-idem-1")
+	if err != nil || !changed || !duplicate {
+		t.Fatalf("sorted-set idempotent add changed=%v duplicate=%v err=%v", changed, duplicate, err)
+	}
+	if _, _, _, err := db.SortedSetAdd(ctx, "test", "guild-1", sortedSetName, "user-2", 3,
+		"sorted-add-request-3", "sorted-add-idem-1"); err == nil || !strings.Contains(err.Error(), "IDEMPOTENCY_CONFLICT") {
+		t.Fatalf("sorted-set changed-payload replay error=%v", err)
+	}
+	if _, _, _, err := db.SortedSetAdd(ctx, "test", "guild-1", sortedSetName, "user-2", 3,
+		"sorted-add-request-4", "sorted-add-idem-2"); err != nil {
+		t.Fatalf("second sorted-set add: %v", err)
+	}
+	changed, duplicate, _, err = db.SortedSetRemove(ctx, "test", "guild-1", sortedSetName, "user-2",
+		"sorted-remove-request-1", "sorted-remove-idem-1")
+	if err != nil || !changed || duplicate {
+		t.Fatalf("sorted-set remove changed=%v duplicate=%v err=%v", changed, duplicate, err)
+	}
+	if _, _, _, err := db.SortedSetAdd(ctx, "test", "guild-1", sortedSetName, "user-2", 3,
+		"sorted-add-request-5", "sorted-add-idem-3"); err != nil {
+		t.Fatalf("re-add sorted-set member: %v", err)
+	}
+	changed, duplicate, _, err = db.SortedSetRemove(ctx, "test", "guild-1", sortedSetName, "user-2",
+		"sorted-remove-request-2", "sorted-remove-idem-1")
+	if err != nil || !changed || !duplicate {
+		t.Fatalf("sorted-set remove replay changed=%v duplicate=%v err=%v", changed, duplicate, err)
+	}
+	entries, err := db.SortedSetMembers(ctx, "test", "guild-1", sortedSetName, "sorted-members-1")
+	if err != nil || len(entries) != 2 || entries[0].Member != "user-2" || entries[1].Score != largeScore {
+		t.Fatalf("sorted-set entries=%+v err=%v", entries, err)
+	}
+	otherGuildEntries, err := db.SortedSetMembers(ctx, "test", "guild-2", sortedSetName, "sorted-members-other-guild")
+	if err != nil || len(otherGuildEntries) != 0 {
+		t.Fatalf("other guild sorted-set entries=%+v err=%v", otherGuildEntries, err)
+	}
+	otherNamespaceEntries, err := db.SortedSetMembers(ctx, "other", "guild-1", sortedSetName, "sorted-members-other-namespace")
+	if err != nil || len(otherNamespaceEntries) != 0 {
+		t.Fatalf("other namespace sorted-set entries=%+v err=%v", otherNamespaceEntries, err)
+	}
+	otherApplicationEntries, err := otherClient.SortedSetMembers(ctx, "test", "guild-1", sortedSetName, "sorted-members-other-app")
+	if err != nil || len(otherApplicationEntries) != 0 {
+		t.Fatalf("other application sorted-set entries=%+v err=%v", otherApplicationEntries, err)
+	}
+	if _, _, _, err := otherClient.SortedSetAdd(ctx, "test", "guild-1", sortedSetName, "forbidden", 1,
+		"other-app-sorted-write", "other-app-sorted-write"); err == nil || !strings.Contains(err.Error(), "FORBIDDEN") {
+		t.Fatalf("ungranted application sorted-set write error=%v", err)
+	}
+	if score, exists, err := db.SortedSetScore(ctx, "test", "guild-1", sortedSetName, "user-1", "sorted-score"); err != nil || !exists || score != largeScore {
+		t.Fatalf("sorted score=%d exists=%v err=%v", score, exists, err)
+	}
+	minScore := int64(largeScore)
+	ranged, err := db.SortedSetRange(ctx, "test", "guild-1", sortedSetName, &minScore, nil, 1, "sorted-range")
+	if err != nil || len(ranged) != 1 || ranged[0].Member != "user-1" {
+		t.Fatalf("sorted range=%+v err=%v", ranged, err)
+	}
+	if _, _, _, err := observer.SortedSetAdd(ctx, "test", "guild-1", sortedSetName, "readonly-write", 1,
+		"observer-sorted-write", "observer-sorted-write"); err == nil || !strings.Contains(err.Error(), "FORBIDDEN") {
+		t.Fatalf("read-only sorted-set write error=%v", err)
+	}
+	observedEntries, err := observer.SortedSetMembers(ctx, "test", "guild-1", sortedSetName, "observer-sorted-read")
+	if err != nil || len(observedEntries) != 0 {
+		t.Fatalf("read-only sorted-set read entries=%+v err=%v", observedEntries, err)
 	}
 	readOnlyHistory, err := observer.Do(ctx, v1.Request{Version: v1.Version, RequestID: "history-readonly-role", Operation: "moderation-history",
 		Namespace: "test", GuildID: "guild-1", Limit: 1})

@@ -104,6 +104,42 @@ func TestModerationHistoryRequestAndResponseRoundTripAndBounds(t *testing.T) {
 	}
 }
 
+func TestSortedSetProtocolPreservesScoresAndBoundsRange(t *testing.T) {
+	maxScore := int64(9_223_372_036_854_775_000)
+	request := Request{Version: Version, RequestID: "sorted-range-1", Operation: "sorted-set-read",
+		DataTypeAction: "range", Namespace: "nekotori", GuildID: "guild-123", Key: "leaderboard",
+		MinScore: &maxScore, Limit: 256}
+	var frame bytes.Buffer
+	if err := WriteRequest(&frame, request); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadRequest(&frame)
+	if err != nil || decoded.MinScore == nil || *decoded.MinScore != maxScore || decoded.Limit != 256 {
+		t.Fatalf("decoded request=%+v err=%v", decoded, err)
+	}
+	request.Limit = 257
+	if err := WriteRequest(&bytes.Buffer{}, request); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("oversized sorted-set range error=%v", err)
+	}
+	request.Limit = 21
+	request.Operation = "moderation-history"
+	request.DataTypeAction = ""
+	request.MinScore = nil
+	if err := WriteRequest(&bytes.Buffer{}, request); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("oversized moderation limit error=%v", err)
+	}
+	entries := []SortedSetEntry{{Member: "member-1", Score: maxScore}}
+	response := Response{Version: Version, RequestID: "sorted-range-1", OK: true, SortedSet: &entries}
+	frame.Reset()
+	if err := WriteResponse(&frame, response); err != nil {
+		t.Fatal(err)
+	}
+	decodedResponse, err := ReadResponse(&frame)
+	if err != nil || decodedResponse.SortedSet == nil || len(*decodedResponse.SortedSet) != 1 || (*decodedResponse.SortedSet)[0].Score != maxScore {
+		t.Fatalf("decoded response=%+v err=%v", decodedResponse, err)
+	}
+}
+
 func TestRequestReaderRejectsOversizedTruncatedAndUnknownFields(t *testing.T) {
 	t.Run("oversized", func(t *testing.T) {
 		var frame [4]byte

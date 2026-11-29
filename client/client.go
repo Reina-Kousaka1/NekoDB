@@ -11,6 +11,8 @@ import (
 	"net"
 	"os"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 )
@@ -130,6 +132,122 @@ func (c *Client) Balance(ctx context.Context, namespace, guildID, userID, reques
 		return 0, fmt.Errorf("NekoDB economy balance was rejected: %s", response.Code)
 	}
 	return *response.Balance, nil
+}
+
+// SortedSetAdd inserts or updates a guild-scoped score. Keep requestID unique
+// for correlation and idempotencyKey stable when resolving an uncertain write.
+func (c *Client) SortedSetAdd(ctx context.Context, namespace, guildID, name, member string, score int64,
+	requestID, idempotencyKey string) (changed, duplicate bool, receipt v1.Receipt, err error) {
+	if idempotencyKey == "" {
+		return false, false, v1.Receipt{}, v1.ErrInvalidFrame
+	}
+	value := score
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "sorted-set-write",
+		DataTypeAction: "add", Namespace: namespace, GuildID: guildID, Key: name, Member: member,
+		Score: &value, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return false, false, v1.Receipt{}, err
+	}
+	if !response.OK || response.SetChanged == nil || response.Receipt == nil || response.SetExists != nil || response.SetScore != nil || response.SortedSet != nil {
+		return false, response.Duplicate, v1.Receipt{}, fmt.Errorf("NekoDB sorted-set add was rejected: %s", response.Code)
+	}
+	return *response.SetChanged, response.Duplicate, *response.Receipt, nil
+}
+
+// SortedSetRemove removes one member with a durable idempotency result.
+func (c *Client) SortedSetRemove(ctx context.Context, namespace, guildID, name, member,
+	requestID, idempotencyKey string) (changed, duplicate bool, receipt v1.Receipt, err error) {
+	if idempotencyKey == "" {
+		return false, false, v1.Receipt{}, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "sorted-set-write",
+		DataTypeAction: "remove", Namespace: namespace, GuildID: guildID, Key: name, Member: member,
+		IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return false, false, v1.Receipt{}, err
+	}
+	if !response.OK || response.SetChanged == nil || response.Receipt == nil || response.SetExists != nil || response.SetScore != nil || response.SortedSet != nil {
+		return false, response.Duplicate, v1.Receipt{}, fmt.Errorf("NekoDB sorted-set remove was rejected: %s", response.Code)
+	}
+	return *response.SetChanged, response.Duplicate, *response.Receipt, nil
+}
+
+// SortedSetScore reads one member's score from a guild-scoped sorted set.
+func (c *Client) SortedSetScore(ctx context.Context, namespace, guildID, name, member, requestID string) (score int64, exists bool, err error) {
+	response, err := c.doSortedSetRead(ctx, namespace, guildID, name, member, requestID, "score", nil, nil, 0)
+	if err != nil {
+		return 0, false, err
+	}
+	if !response.OK || response.SetExists == nil || response.SetChanged != nil || response.Receipt != nil || response.SortedSet != nil ||
+		(*response.SetExists && response.SetScore == nil) || (!*response.SetExists && response.SetScore != nil) {
+		return 0, false, fmt.Errorf("NekoDB sorted-set score read was rejected: %s", response.Code)
+	}
+	if !*response.SetExists {
+		return 0, false, nil
+	}
+	return *response.SetScore, true, nil
+}
+
+// SortedSetMembers reads the complete bounded sorted set in score/member order.
+func (c *Client) SortedSetMembers(ctx context.Context, namespace, guildID, name, requestID string) ([]v1.SortedSetEntry, error) {
+	response, err := c.doSortedSetRead(ctx, namespace, guildID, name, "", requestID, "members", nil, nil, 0)
+	if err != nil {
+		return nil, err
+	}
+	if !response.OK || response.SortedSet == nil || response.SetChanged != nil || response.SetExists != nil || response.SetScore != nil || response.Receipt != nil ||
+		!validSortedSetEntries(*response.SortedSet, 256) {
+		return nil, fmt.Errorf("NekoDB sorted-set members read was rejected: %s", response.Code)
+	}
+	return *response.SortedSet, nil
+}
+
+// SortedSetRange reads inclusive score bounds and rejects over-limit results.
+func (c *Client) SortedSetRange(ctx context.Context, namespace, guildID, name string, min, max *int64, limit int,
+	requestID string) ([]v1.SortedSetEntry, error) {
+	response, err := c.doSortedSetRead(ctx, namespace, guildID, name, "", requestID, "range", min, max, limit)
+	if err != nil {
+		return nil, err
+	}
+	if !response.OK || response.SortedSet == nil || response.SetChanged != nil || response.SetExists != nil || response.SetScore != nil || response.Receipt != nil ||
+		!validSortedSetEntries(*response.SortedSet, limit) {
+		return nil, fmt.Errorf("NekoDB sorted-set range was rejected: %s", response.Code)
+	}
+	return *response.SortedSet, nil
+}
+
+func (c *Client) doSortedSetRead(ctx context.Context, namespace, guildID, name, member, requestID, action string,
+	min, max *int64, limit int) (v1.Response, error) {
+	return c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "sorted-set-read",
+		DataTypeAction: action, Namespace: namespace, GuildID: guildID, Key: name, Member: member,
+		MinScore: min, MaxScore: max, Limit: limit})
+}
+
+func validSortedSetEntries(entries []v1.SortedSetEntry, limit int) bool {
+	if limit < 0 || len(entries) > limit || len(entries) > 256 {
+		return false
+	}
+	seen := make(map[string]struct{}, len(entries))
+	for i, entry := range entries {
+		if len(entry.Member) == 0 || len(entry.Member) > 192 || !utf8.ValidString(entry.Member) {
+			return false
+		}
+		for _, char := range entry.Member {
+			if unicode.IsControl(char) {
+				return false
+			}
+		}
+		if _, exists := seen[entry.Member]; exists {
+			return false
+		}
+		seen[entry.Member] = struct{}{}
+		if i > 0 {
+			previous := entries[i-1]
+			if previous.Score > entry.Score || previous.Score == entry.Score && previous.Member >= entry.Member {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // RegisterCommand installs a data-only command definition. The definition's

@@ -37,10 +37,15 @@ type Request struct {
 	Slot                string `json:"slot,omitempty"`
 	PresetAction        string `json:"preset_action,omitempty"`
 	PresetName          string `json:"preset_name,omitempty"`
+	DataTypeAction      string `json:"data_type_action,omitempty"`
+	Member              string `json:"member,omitempty"`
 	PurchaseReference   string `json:"purchase_reference,omitempty"`
 	BankAction          string `json:"bank_action,omitempty"`
 	Amount              int64  `json:"amount,omitempty"`
 	Limit               int    `json:"limit,omitempty"`
+	Score               *int64 `json:"score,omitempty"`
+	MinScore            *int64 `json:"min_score,omitempty"`
+	MaxScore            *int64 `json:"max_score,omitempty"`
 	ModerationAction    string `json:"moderation_action,omitempty"`
 	ModerationPhase     string `json:"moderation_phase,omitempty"`
 	ModerationOutcome   string `json:"moderation_outcome,omitempty"`
@@ -52,21 +57,31 @@ type Request struct {
 }
 
 type Response struct {
-	Version         int              `json:"version"`
-	RequestID       string           `json:"request_id"`
-	OK              bool             `json:"ok"`
-	Code            string           `json:"code,omitempty"`
-	Message         string           `json:"message,omitempty"`
-	Found           bool             `json:"found,omitempty"`
-	Value           []byte           `json:"value,omitempty"`
-	Duplicate       bool             `json:"duplicate,omitempty"`
-	Receipt         *Receipt         `json:"receipt,omitempty"`
-	Stats           *StorageStats    `json:"stats,omitempty"`
-	Daily           *DailyResult     `json:"daily,omitempty"`
-	Balance         *int64           `json:"balance,omitempty"`
-	Transfer        *TransferResult  `json:"transfer,omitempty"`
-	CommandResult   *CommandResult   `json:"command_result,omitempty"`
-	ModerationCases []ModerationCase `json:"moderation_cases,omitempty"`
+	Version         int               `json:"version"`
+	RequestID       string            `json:"request_id"`
+	OK              bool              `json:"ok"`
+	Code            string            `json:"code,omitempty"`
+	Message         string            `json:"message,omitempty"`
+	Found           bool              `json:"found,omitempty"`
+	Value           []byte            `json:"value,omitempty"`
+	Duplicate       bool              `json:"duplicate,omitempty"`
+	Receipt         *Receipt          `json:"receipt,omitempty"`
+	Stats           *StorageStats     `json:"stats,omitempty"`
+	Daily           *DailyResult      `json:"daily,omitempty"`
+	Balance         *int64            `json:"balance,omitempty"`
+	Transfer        *TransferResult   `json:"transfer,omitempty"`
+	CommandResult   *CommandResult    `json:"command_result,omitempty"`
+	ModerationCases []ModerationCase  `json:"moderation_cases,omitempty"`
+	SetChanged      *bool             `json:"set_changed,omitempty"`
+	SetExists       *bool             `json:"set_exists,omitempty"`
+	SetScore        *int64            `json:"set_score,omitempty"`
+	SortedSet       *[]SortedSetEntry `json:"sorted_set,omitempty"`
+}
+
+// SortedSetEntry is one member and signed score returned by a bounded protocol query.
+type SortedSetEntry struct {
+	Member string `json:"member"`
+	Score  int64  `json:"score"`
 }
 
 // CommandDefinition is the bounded, data-only command schema accepted by the
@@ -378,12 +393,17 @@ type Receipt struct {
 }
 
 func ValidateRequest(req Request) error {
+	maxLimit := 20
+	if req.Operation == "sorted-set-read" && req.DataTypeAction == "range" {
+		maxLimit = 256
+	}
 	if req.Version != Version || req.RequestID == "" || len(req.RequestID) > maxIDBytes ||
 		req.Operation == "" || len(req.Operation) > 32 || len(req.Command) > 32 || len(req.TargetApplicationID) > maxNameBytes || len(req.Namespace) > maxNameBytes ||
 		len(req.Key) > maxKeyBytes || len(req.GuildID) > maxNameBytes || len(req.UserID) > maxNameBytes ||
 		len(req.RecipientID) > maxNameBytes ||
-		len(req.ItemID) > 32 || len(req.Slot) > 16 || len(req.PresetAction) > 8 || len(req.PresetName) > 24 || len(req.BankAction) > 8 ||
-		req.Limit < 0 || req.Limit > 20 ||
+		len(req.ItemID) > 32 || len(req.Slot) > 16 || len(req.PresetAction) > 8 || len(req.PresetName) > 24 || len(req.DataTypeAction) > 16 ||
+		len(req.Member) > 192 || len(req.BankAction) > 8 ||
+		req.Limit < 0 || req.Limit > maxLimit ||
 		len(req.ModerationAction) > 32 || len(req.ModerationPhase) > 16 || len(req.ModerationOutcome) > 16 ||
 		len(req.TargetID) > maxNameBytes || len(req.Reason) > 512 || req.DurationMS < 0 ||
 		len(req.Value) > maxValueBytes || len(req.IdempotencyKey) > maxIDBytes {

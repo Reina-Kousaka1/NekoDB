@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/Reina-Kousaka1/NekoDB/command"
+	"github.com/Reina-Kousaka1/NekoDB/datatype"
 	"github.com/Reina-Kousaka1/NekoDB/economy"
 	"github.com/Reina-Kousaka1/NekoDB/moderation"
 	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
@@ -155,7 +156,7 @@ func New(cfg Config, store *storage.Store) (*Server, error) {
 			if !knownOperation(operation) || seen[operation] {
 				return nil, errors.New("invalid NekoDB operation policy")
 			}
-			if operation == "get" || operation == "put" || operation == "delete" {
+			if operation == "get" || operation == "put" || operation == "delete" || operation == "sorted-set-read" || operation == "sorted-set-write" {
 				requiresNamespace = true
 			}
 			if operation == "command-register" || operation == "command-execute" {
@@ -362,11 +363,26 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
 	}
-	if req.Operation != "moderation-history" && req.Limit != 0 {
+	if req.Operation != "sorted-set-read" && req.Operation != "sorted-set-write" &&
+		(req.DataTypeAction != "" || req.Member != "" || req.Score != nil || req.MinScore != nil || req.MaxScore != nil) {
+		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
+		return response
+	}
+	if req.Operation != "moderation-history" && !(req.Operation == "sorted-set-read" && req.DataTypeAction == "range") && req.Limit != 0 {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
 	}
 	switch req.Operation {
+	case "sorted-set-read", "sorted-set-write":
+		if !validSortedSetRequest(req) {
+			response.Code, response.Message = "INVALID_REQUEST", "sorted-set request is invalid"
+			return response
+		}
+		if req.Operation == "sorted-set-write" && principal.Role != RoleAdmin && principal.Role != RoleApplication {
+			response.Code, response.Message = "FORBIDDEN", "principal role cannot mutate sorted sets"
+			return response
+		}
+		return s.handleSortedSet(appID, req, response)
 	case "health":
 		if req.Command != "" || req.TargetApplicationID != "" || req.Namespace != "" || req.Key != "" || req.GuildID != "" || req.UserID != "" || req.RecipientID != "" || req.ItemID != "" || req.Slot != "" || req.PresetAction != "" || req.PresetName != "" || req.Amount != 0 || len(req.Value) != 0 || req.IdempotencyKey != "" {
 			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
@@ -780,7 +796,8 @@ func (s *Server) authorized(principal Principal, operation, namespace string) bo
 		return false
 	}
 	if principal.Role == RoleReadOnly || principal.Role == RoleController {
-		return operation == "health" || operation == "readiness" || operation == "stats" || operation == "get" || operation == "economy-balance"
+		return operation == "health" || operation == "readiness" || operation == "stats" || operation == "get" ||
+			operation == "economy-balance" || operation == "sorted-set-read"
 	}
 	if principal.Role == RoleApplication || principal.Role == RoleAdmin {
 		return true // operations and namespaces still must be explicitly granted above
@@ -852,11 +869,121 @@ func validRole(role string) bool {
 
 func knownOperation(operation string) bool {
 	switch operation {
-	case "health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-daily", "economy-transfer", "moderation-history", "command-register", "command-execute":
+	case "health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-daily", "economy-transfer", "moderation-history", "command-register", "command-execute", "sorted-set-read", "sorted-set-write":
 		return true
 	default:
 		return false
 	}
+}
+
+func validSortedSetRequest(req v1.Request) bool {
+	if !namespacePattern.MatchString(req.Namespace) || !keyPattern.MatchString(req.Key) || !economyIDPattern.MatchString(req.GuildID) ||
+		req.Command != "" || req.TargetApplicationID != "" || req.UserID != "" || req.RecipientID != "" || req.ItemID != "" ||
+		req.Slot != "" || req.PresetAction != "" || req.PresetName != "" || req.PurchaseReference != "" || req.BankAction != "" ||
+		req.Amount != 0 || req.ModerationAction != "" || req.ModerationPhase != "" || req.ModerationOutcome != "" ||
+		req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || len(req.Value) != 0 {
+		return false
+	}
+	if req.Operation == "sorted-set-write" {
+		if req.IdempotencyKey == "" || req.Limit != 0 || req.MinScore != nil || req.MaxScore != nil {
+			return false
+		}
+		switch req.DataTypeAction {
+		case "add":
+			return req.Member != "" && req.Score != nil
+		case "remove":
+			return req.Member != "" && req.Score == nil
+		default:
+			return false
+		}
+	}
+	if req.IdempotencyKey != "" || req.Score != nil {
+		return false
+	}
+	switch req.DataTypeAction {
+	case "score":
+		return req.Member != "" && req.MinScore == nil && req.MaxScore == nil && req.Limit == 0
+	case "members":
+		return req.Member == "" && req.MinScore == nil && req.MaxScore == nil && req.Limit == 0
+	case "range":
+		return req.Member == "" && req.Limit >= 1 && req.Limit <= 256 &&
+			(req.MinScore == nil || req.MaxScore == nil || *req.MinScore <= *req.MaxScore)
+	default:
+		return false
+	}
+}
+
+func (s *Server) handleSortedSet(appID string, req v1.Request, response v1.Response) v1.Response {
+	sets, err := datatype.NewSortedSets(s.store)
+	if err != nil {
+		response.Code, response.Message = "NOT_READY", "sorted-set storage is unavailable"
+		return response
+	}
+	identity := sha256.Sum256([]byte(appID + "\x00" + req.Namespace + "\x00" + req.GuildID + "\x00" + req.Key))
+	name := "protocol/" + hex.EncodeToString(identity[:])
+	switch req.DataTypeAction {
+	case "add":
+		changed, receipt, err := sets.Add(req.IdempotencyKey, name, req.Member, *req.Score)
+		if err != nil {
+			return sortedSetError(response, err)
+		}
+		response.OK = true
+		response.SetChanged = &changed
+		response.Duplicate = receipt.Duplicate
+		response.Receipt = &v1.Receipt{Sequence: receipt.Sequence, Digest: receipt.Digest}
+	case "remove":
+		changed, receipt, err := sets.Remove(req.IdempotencyKey, name, req.Member)
+		if err != nil {
+			return sortedSetError(response, err)
+		}
+		response.OK = true
+		response.SetChanged = &changed
+		response.Duplicate = receipt.Duplicate
+		response.Receipt = &v1.Receipt{Sequence: receipt.Sequence, Digest: receipt.Digest}
+	case "score":
+		score, exists, err := sets.Score(name, req.Member)
+		if err != nil {
+			return sortedSetError(response, err)
+		}
+		response.OK = true
+		response.SetExists = &exists
+		if exists {
+			response.SetScore = &score
+		}
+	case "members", "range":
+		var entries []datatype.SortedSetEntry
+		if req.DataTypeAction == "range" {
+			entries, err = sets.Range(name, req.MinScore, req.MaxScore, req.Limit)
+		} else {
+			entries, err = sets.Members(name)
+		}
+		if err != nil {
+			return sortedSetError(response, err)
+		}
+		result := make([]v1.SortedSetEntry, len(entries))
+		for i, entry := range entries {
+			result[i] = v1.SortedSetEntry{Member: entry.Member, Score: entry.Score}
+		}
+		response.SortedSet = &result
+		response.OK = true
+	}
+	return response
+}
+
+func sortedSetError(response v1.Response, err error) v1.Response {
+	switch {
+	case errors.Is(err, datatype.ErrInvalidName), errors.Is(err, datatype.ErrInvalidSortedSetMember), errors.Is(err, datatype.ErrInvalidSortedSetRange):
+		response.Code, response.Message = "INVALID_REQUEST", "sorted-set request is invalid"
+	case errors.Is(err, datatype.ErrSortedSetLimit), errors.Is(err, storage.ErrLimit):
+		response.Code, response.Message = "LIMIT_REACHED", "sorted-set limit reached"
+	case errors.Is(err, storage.ErrIdempotencyConflict):
+		response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
+	case errors.Is(err, storage.ErrOutcomeUnknown):
+		response.Code, response.Message = "COMMIT_UNKNOWN", "commit outcome is unknown; retry only with the same idempotency key"
+	default:
+		response.Code, response.Message = "UNAVAILABLE", "sorted-set operation is unavailable"
+	}
+	return response
 }
 
 func validModerationHistoryRequest(req v1.Request) bool {

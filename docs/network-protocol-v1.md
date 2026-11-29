@@ -34,6 +34,8 @@ corpus through `go test` and does not run a sustained fuzz campaign.
 | `get` | namespace, key | Reads one application-scoped value. |
 | `put` | namespace, key, value, idempotency key | Durable encrypted WAL transaction. |
 | `delete` | namespace, key, idempotency key | Durable encrypted WAL transaction. |
+| `sorted-set-read` | namespace, guild ID, set key, action | Reads a score, all bounded members, or an inclusive score range. Requires an explicit `sorted-set-read` grant. |
+| `sorted-set-write` | namespace, guild ID, set key, action, member; add also requires score and an idempotency key | Adds/updates or removes one member atomically. Requires an explicit `sorted-set-write` grant and an application/admin role. |
 | `economy-balance` | authorized application namespace, `guild_id`, `user_id` | Reads one guild-scoped balance; absent accounts return zero. |
 | `economy-daily` | authorized application namespace, `guild_id`, `user_id`, idempotency key | Atomically updates balance, daily history and durable claim result. |
 | `economy-transfer` | authorized application namespace, `guild_id`, `user_id`, `recipient_id`, positive `amount`, idempotency key | Atomically debits one wallet, credits another, and records transfer history and result. |
@@ -68,6 +70,18 @@ the balance read but cannot mutate wallets. Transfers require distinct users,
 reject insufficient funds and overflow, and cannot cross guild boundaries.
 Replaying a transfer with the same idempotency key returns the original result;
 reusing that key for a different transfer is rejected.
+
+Sorted-set operations derive their persistent identity from the authenticated
+application certificate, authorized namespace, guild ID, and set key. Clients
+cannot select another application's storage scope. `sorted-set-read` supports
+`score`, `members`, and `range`; range bounds are inclusive, optional, and
+limited to at most 256 returned entries. Over-limit ranges fail rather than
+silently truncate. `sorted-set-write` supports `add` and `remove`; it returns a
+durable receipt and stable `set_changed` result for retries with the same
+idempotency key. Reusing that key for a different operation or payload is
+rejected. `read-only` and `controller` principals may use only the explicitly
+granted read operation, never writes. Scores are signed 64-bit integers and
+remain lossless on the wire.
 
 The `economy.purchase.v1` command uses a bounded, versioned catalog of at most
 64 fixed-price products. Each product may set `stock_limit` from 1 through
