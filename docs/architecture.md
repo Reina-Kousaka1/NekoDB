@@ -215,11 +215,12 @@ The offline admin CLI can create a compact logical-state copy using a
 replacement key, but it does not switch active stores, securely erase old key
 material, or preserve raw WAL frames; see `docs/key-migration.md`.
 
-CI runs bounded fuzz sessions against backup-manifest verification and
-standalone restore. The restore target asserts that malformed input never
-publishes a destination and that every accepted artifact can be reopened.
-These short runs complement deterministic corruption and size-bound tests;
-they do not replace sustained fuzzing of protocol decoding or WAL recovery.
+CI runs bounded fuzz sessions against backup-manifest verification, standalone
+restore, WAL recovery, and protocol request/response decoding. The restore
+target asserts that malformed input never publishes a destination and that
+every accepted artifact can be reopened. These short runs complement
+deterministic corruption and size-bound tests; they do not replace sustained
+fuzzing or recovery qualification under hardware failures.
 
 ## Not implemented
 
