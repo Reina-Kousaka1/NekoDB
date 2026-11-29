@@ -21,8 +21,8 @@ namespace, command name, version, and content is idempotent. A content change
 requires a higher version. Only the compiled `economy.daily.v1`,
 `economy.weekly.v1`, `economy.work.v1`, `economy.profile.v1`,
 `economy.balance.v1`, `economy.transfer.v1`, `economy.purchase.v1`,
-`economy.inventory.v1`, `economy.refund.v1`, and `economy.experience.v1` kinds
-are accepted. Purchase catalogs are supplied as
+`economy.inventory.v1`, `economy.refund.v1`, `economy.experience.v1`, and
+`economy.bank.v1` kinds are accepted. Purchase catalogs are supplied as
 strict JSON through `--products-file` and are limited to 8 KiB. For example:
 
 ```sh
@@ -41,6 +41,9 @@ nekodb-admin command --store ./data/nekodb.wal --application nekotori-local \
 nekodb-admin command --store ./data/nekodb.wal --application nekotori-local \
   --namespace nekotori --name experience --version 1 --kind economy.experience.v1 \
   --reward-amount 10 --cooldown-ms 60000
+
+nekodb-admin command --store ./data/nekodb.wal --application nekotori-local \
+  --namespace nekotori --name bank --version 1 --kind economy.bank.v1
 ```
 
 The purchase catalog is a JSON array such as
