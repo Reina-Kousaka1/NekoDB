@@ -66,24 +66,27 @@ It reads the
 raw 32-byte key from `NEKODB_MASTER_KEY_FILE` and never accepts it as a
 command-line value.
 
-The offline `checkpoint` command can create a compact, encrypted store
-generation at a new path while preserving committed idempotency receipts. It
-verifies the new generation before publishing it and never replaces the active
-store. This is not automatic compaction or WAL pruning; keep the source and its
-recovery files until a separate retention procedure is implemented and
-verified. See [`docs/checkpoint-format.md`](docs/checkpoint-format.md).
+The offline `checkpoint` (or `compact`) command can create a compact,
+encrypted store generation at a new path while preserving committed state and
+idempotency receipts. It verifies the source and new generation before
+publishing; the active store is never replaced. Use the new path only after
+stopping the service and following an operator-reviewed activation procedure.
+This does not prune old files or compact an active WAL in place. See
+[`docs/checkpoint-format.md`](docs/checkpoint-format.md).
 
 The offline `rekey` command can create a verified compact generation under a
 different key while retaining the source store. It does not switch the running
 service or securely erase the old generation, and it does not preserve raw WAL
 frames. Review [`docs/key-migration.md`](docs/key-migration.md) before using it.
 
-`nekodb-admin backup-set` writes versioned, independently restorable backup
-generations to an existing trusted directory. It verifies the new artifact and
-all managed generations before pruning, retains at least two generations, and
-fails closed on damaged or unfinished files. The source service must be stopped
-when using the offline CLI. This does not schedule backups or protect against
-loss of the backup device; see [`docs/backup-generations.md`](docs/backup-generations.md).
+`nekodb-admin backup --compact` creates an independently restorable compact
+backup. `nekodb-admin backup` without that flag retains the full encrypted WAL.
+`nekodb-admin backup-set` creates compact backup generations, verifies the new
+artifact and all managed generations before retention cleanup, retains at
+least two generations, and fails closed on damaged or unfinished files. The
+source service must be stopped when using the offline CLI. This does not
+schedule backups or protect against loss of the backup device; see
+[`docs/backup-generations.md`](docs/backup-generations.md).
 
 `nekodb-admin reconcile` checks one guild wallet's stored balances against its
 complete durable ledger without modifying data. It fails closed if the ledger
@@ -112,14 +115,15 @@ require explicit per-operation grants and durable idempotency keys; protocol
 reads remain bounded and scoped by application identity, namespace, and guild.
 
 Not implemented yet: MVCC,
-in-place/automatic compaction and WAL pruning, live certificate/key rotation,
+automatic or in-place active-WAL compaction and WAL pruning, live certificate/key rotation,
 Discord moderation actions, Discord-side moderation permission checks,
 automated case reconciliation, business command kinds beyond the current
 economy and case-recording allowlist, and production deployment. NekoDB records
 an already-authorized moderation outcome; it does not perform Discord actions.
-Backups currently copy the full WAL (up to the existing 256 MiB store cap), so
-they are independently restorable but not compact. The current format fails
-closed when recovery encounters corruption. Its configured lifecycle has been
+Compact checkpoint and backup creation are explicit offline operations; they
+preserve current state and all idempotency receipts but not superseded raw WAL
+frames. Full-WAL backups remain available for operators who need the original
+frame history. The current format fails closed when recovery encounters corruption. Its configured lifecycle has been
 exercised locally with synthetic certificates, a temporary store, and no
 external service. This is not a production-ready database.
 

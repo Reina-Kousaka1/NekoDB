@@ -29,7 +29,7 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if out == nil || len(args) == 0 {
-		return errors.New("usage: nekodb-admin <stats|reconcile|backup|backup-set|verify|restore|checkpoint|rekey|command> [options]")
+		return errors.New("usage: nekodb-admin <stats|reconcile|backup|backup-set|verify|restore|checkpoint|compact|rekey|command> [options]")
 	}
 	key, err := readMasterKey(os.Getenv("NEKODB_MASTER_KEY_FILE"))
 	if err != nil {
@@ -106,8 +106,9 @@ func run(args []string, out io.Writer) error {
 		flags.SetOutput(io.Discard)
 		source := flags.String("source", "", "closed NekoDB WAL file")
 		destination := flags.String("output", "", "new backup artifact path")
+		compact := flags.Bool("compact", false, "store a verified compact checkpoint payload instead of the complete raw WAL")
 		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *source == "" || *destination == "" {
-			return errors.New("usage: nekodb-admin backup --source <wal> --output <new-backup>")
+			return errors.New("usage: nekodb-admin backup --source <wal> --output <new-backup> [--compact]")
 		}
 		info, err := os.Stat(*source)
 		if err != nil || !info.Mode().IsRegular() {
@@ -117,7 +118,13 @@ func run(args []string, out io.Writer) error {
 		if err != nil {
 			return errors.New("unable to open source store")
 		}
-		backup, backupErr := store.CreateBackup(*destination, key)
+		var backup storage.BackupInfo
+		var backupErr error
+		if *compact {
+			backup, backupErr = store.CreateCompactBackup(*destination, key)
+		} else {
+			backup, backupErr = store.CreateBackup(*destination, key)
+		}
 		closeErr := store.Close()
 		if backupErr != nil {
 			return fmt.Errorf("backup creation failed: %w", backupErr)
@@ -129,7 +136,11 @@ func run(args []string, out io.Writer) error {
 		if err != nil || verified.BackupID != backup.BackupID || verified.Sequence != backup.Sequence {
 			return errors.New("published backup did not verify")
 		}
-		_, err = fmt.Fprintf(out, "Backup verified: id=%s sequence=%d bytes=%d\n", backup.BackupID, backup.Sequence, backup.PayloadBytes)
+		mode := "full-wal"
+		if *compact {
+			mode = "compact"
+		}
+		_, err = fmt.Fprintf(out, "Backup verified: id=%s sequence=%d mode=%s bytes=%d\n", backup.BackupID, backup.Sequence, mode, backup.PayloadBytes)
 		return err
 	case "backup-set":
 		flags := flag.NewFlagSet("backup-set", flag.ContinueOnError)
@@ -187,13 +198,13 @@ func run(args []string, out io.Writer) error {
 		}
 		_, err = fmt.Fprintf(out, "Restore verified: id=%s sequence=%d bytes=%d\n", info.BackupID, info.Sequence, info.PayloadBytes)
 		return err
-	case "checkpoint":
-		flags := flag.NewFlagSet("checkpoint", flag.ContinueOnError)
+	case "checkpoint", "compact":
+		flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
 		source := flags.String("source", "", "closed NekoDB store file")
-		destination := flags.String("output", "", "new compact checkpoint store path")
+		destination := flags.String("output", "", "new compact store generation path")
 		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *source == "" || *destination == "" {
-			return errors.New("usage: nekodb-admin checkpoint --source <store> --output <new-checkpoint>")
+			return fmt.Errorf("usage: nekodb-admin %s --source <store> --output <new-generation>", args[0])
 		}
 		info, err := os.Lstat(*source)
 		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
@@ -221,8 +232,12 @@ func run(args []string, out io.Writer) error {
 			stats.LiveKeys != checkpoint.LiveKeys || stats.Receipts != checkpoint.Receipts {
 			return errors.New("published checkpoint did not verify")
 		}
-		_, err = fmt.Fprintf(out, "Checkpoint verified: id=%s sequence=%d keys=%d receipts=%d bytes=%d\n",
-			checkpoint.CheckpointID, checkpoint.Sequence, checkpoint.LiveKeys, checkpoint.Receipts, checkpoint.PayloadBytes)
+		label := "Compact generation verified"
+		if args[0] == "checkpoint" {
+			label = "Checkpoint verified"
+		}
+		_, err = fmt.Fprintf(out, "%s: id=%s sequence=%d keys=%d receipts=%d bytes=%d source_unchanged=true\n",
+			label, checkpoint.CheckpointID, checkpoint.Sequence, checkpoint.LiveKeys, checkpoint.Receipts, checkpoint.PayloadBytes)
 		return err
 	case "rekey":
 		flags := flag.NewFlagSet("rekey", flag.ContinueOnError)
@@ -256,7 +271,7 @@ func run(args []string, out io.Writer) error {
 		if err != nil {
 			return errors.New("unable to open source store; ensure it is stopped and healthy")
 		}
-		checkpoint, checkpointErr := store.CreateCheckpoint(destinationPath, replacementKey)
+		checkpoint, checkpointErr := store.CreateCheckpointWithKeys(destinationPath, key, replacementKey)
 		closeErr := store.Close()
 		if checkpointErr != nil {
 			return fmt.Errorf("rekey checkpoint creation failed: %w", checkpointErr)
@@ -327,7 +342,7 @@ func run(args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "Command definition stored: name=%s version=%s duplicate=%t\n", definition.Name, strconv.FormatUint(definition.Version, 10), duplicate)
 		return err
 	default:
-		return errors.New("usage: nekodb-admin <stats|reconcile|backup|backup-set|verify|restore|checkpoint|rekey|command> [options]")
+		return errors.New("usage: nekodb-admin <stats|reconcile|backup|backup-set|verify|restore|checkpoint|compact|rekey|command> [options]")
 	}
 }
 

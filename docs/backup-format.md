@@ -1,9 +1,10 @@
 # Standalone backup format v1
 
-NekoDB backup artifacts are produced by `(*Store).CreateBackup` and restored
-with `storage.RestoreBackup`. The backup has no dependency on the source
-directory after creation. It is a full copy of the store's encrypted WAL, not
-a compact snapshot.
+NekoDB backup artifacts are produced by `(*Store).CreateBackup` or
+`(*Store).CreateCompactBackup` and restored with `storage.RestoreBackup`. Both
+are standalone and have no dependency on the source directory after creation.
+`CreateBackup` embeds the full encrypted WAL. `CreateCompactBackup` embeds a
+verified compact checkpoint store instead.
 
 The `nekodb-admin` executable exposes offline `backup`, `verify`, `restore`,
 and `command` subcommands. It reads the raw 32-byte key from
@@ -96,13 +97,15 @@ administrative authority and does not apply network principal policies.
 
 ## Contents and authentication
 
-The binary artifact is:
+The version 1 outer binary artifact is the same for both modes:
 
 1. A fixed header: magic `NEKOBK01`, format version (big-endian `u16`), random
    16-byte backup ID, 16-byte database ID, committed sequence (`u64`), and WAL
    payload length (`u64`).
-2. The complete encrypted NekoDB WAL file, including its authenticated store
-   header, encrypted transaction frames, and the receipts used for idempotency.
+2. An authenticated encrypted NekoDB store payload. Full mode contains the
+   complete WAL, including transaction frames. Compact mode contains a v2
+   checkpoint with current values and all committed idempotency receipts, but
+   omits superseded WAL frames.
 3. A 32-byte HMAC-SHA-256 tag over the header and entire WAL payload.
 
 The HMAC key is derived from the caller-provided 32-byte master key and backup
@@ -119,9 +122,11 @@ transaction frame and receipt before publishing the restored file.
 
 Backup creation holds the store read lock, rejects closed or poisoned stores,
 syncs the active WAL, and captures its database ID and committed sequence before
-copying. The store's lifetime OS file lock prevents a second process from
-opening the same WAL for writes. An unknown commit outcome poisons the store,
-so it cannot be backed up as if that commit were resolved.
+copying. Compact creation first creates a checkpoint from a replay-verified
+copy of the synchronized source and then wraps that checkpoint in the same
+standalone artifact format. The store's lifetime OS file lock prevents a
+second process from opening the same WAL for writes. An unknown commit outcome
+poisons the store, so it cannot be backed up as if that commit were resolved.
 
 The temporary artifact is created in the destination directory with restrictive
 permissions and synced. Before publication, NekoDB authenticates it and runs a
@@ -144,7 +149,7 @@ for external retention and off-device copies.
 
 ## Current limits and exclusions
 
-- Maximum embedded WAL size is the storage engine's current 256 MiB limit.
+- Maximum embedded store payload is the storage engine's current 256 MiB limit.
 - The caller must provide the same 32-byte master key used by the source store.
 - The backup format is versioned but has no migration tooling yet.
 - `VerifyBackup` authenticates the artifact, while only restore validates that

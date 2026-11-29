@@ -1,11 +1,12 @@
 # Verified backup generations
 
 `Store.CreateBackupGeneration` and the offline `nekodb-admin backup-set`
-command maintain a bounded set of standalone backup artifacts. The source is
-one encrypted NekoDB store, and every generation retains the database ID,
-committed sequence, complete encrypted WAL, and all transaction idempotency
-receipts. Each artifact uses the existing versioned backup format and its
-authenticated manifest.
+command maintain a bounded set of standalone compact backup artifacts. Each
+generation retains the database ID, committed sequence, current values, and
+all transaction idempotency receipts while omitting superseded raw WAL frames.
+Each artifact uses the existing versioned backup format and authenticated
+manifest. Use `nekodb-admin backup` without `--compact` when a complete raw WAL
+copy is specifically required.
 
 ## Creation and retention
 
@@ -18,10 +19,12 @@ lock when a process exits.
 Before creating a generation, NekoDB opens and fully replays every managed
 artifact. It rejects malformed names, damaged or unauthenticated artifacts,
 artifacts for another database, and unfinished staging files. A source whose
-sequence is older than the newest verified generation is rejected. The new
-artifact is first created under a private staging name, authenticated, restored
-and reopened for verification, and then published without replacing an
-existing generation. Only after that succeeds may old generations be removed.
+sequence is older than the newest verified generation is rejected. A compact
+checkpoint is built from a replay-verified copy of the synchronized source;
+the artifact is first created under a private staging name, authenticated,
+restored and reopened for verification, and then published without replacing
+an existing generation. Only after that succeeds may old generations be
+removed.
 
 Retention is explicitly configured from 2 through 32 generations. The newest
 sequence is retained, with deterministic filename ordering for equal-sequence

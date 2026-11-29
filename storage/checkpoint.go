@@ -64,7 +64,15 @@ type checkpointPayload struct {
 // publishes only after reopening and verifying the temporary generation. The
 // active store is never replaced or truncated.
 func (s *Store) CreateCheckpoint(destination string, masterKey []byte) (CheckpointInfo, error) {
-	if s == nil || len(masterKey) != 32 {
+	return s.CreateCheckpointWithKeys(destination, masterKey, masterKey)
+}
+
+// CreateCheckpointWithKeys verifies the source with sourceMasterKey and
+// encrypts the new compact generation with destinationMasterKey. It is used by
+// offline rekeying; the source remains unchanged until an operator separately
+// activates the verified destination.
+func (s *Store) CreateCheckpointWithKeys(destination string, sourceMasterKey, destinationMasterKey []byte) (CheckpointInfo, error) {
+	if s == nil || len(sourceMasterKey) != 32 || len(destinationMasterKey) != 32 {
 		return CheckpointInfo{}, ErrInvalidKey
 	}
 	abs, err := filepath.Abs(destination)
@@ -91,6 +99,9 @@ func (s *Store) CreateCheckpoint(destination string, masterKey []byte) (Checkpoi
 	}
 	if err := s.file.Sync(); err != nil {
 		return CheckpointInfo{}, ErrOutcomeUnknown
+	}
+	if err := s.verifyDiskStateLocked(sourceMasterKey); err != nil {
+		return CheckpointInfo{}, err
 	}
 	if s.sequence > maxReceipts || len(s.receipts) != int(s.sequence) {
 		return CheckpointInfo{}, ErrCorrupt
@@ -130,7 +141,7 @@ func (s *Store) CreateCheckpoint(destination string, masterKey []byte) (Checkpoi
 	if err != nil {
 		return CheckpointInfo{}, fmt.Errorf("encode checkpoint state: %w", err)
 	}
-	aead, err := newCheckpointAEAD(masterKey, s.dbID[:])
+	aead, err := newCheckpointAEAD(destinationMasterKey, s.dbID[:])
 	if err != nil {
 		return CheckpointInfo{}, err
 	}
@@ -138,7 +149,7 @@ func (s *Store) CreateCheckpoint(destination string, masterKey []byte) (Checkpoi
 		return CheckpointInfo{}, ErrLimit
 	}
 
-	header, err := makeStoreHeader(masterKey, s.dbID, checkpointVersion)
+	header, err := makeStoreHeader(destinationMasterKey, s.dbID, checkpointVersion)
 	if err != nil {
 		return CheckpointInfo{}, err
 	}
@@ -182,7 +193,7 @@ func (s *Store) CreateCheckpoint(destination string, masterKey []byte) (Checkpoi
 	if err := temp.Close(); err != nil {
 		return CheckpointInfo{}, fmt.Errorf("close temporary checkpoint: %w", err)
 	}
-	if err := verifyCheckpointAgainst(tempPath, masterKey, payload); err != nil {
+	if err := verifyCheckpointAgainst(tempPath, destinationMasterKey, payload); err != nil {
 		return CheckpointInfo{}, err
 	}
 	if err := publishNoReplace(tempPath, abs); err != nil {
@@ -195,6 +206,65 @@ func (s *Store) CreateCheckpoint(destination string, masterKey []byte) (Checkpoi
 		CheckpointID: payload.CheckpointID, DatabaseID: payload.DatabaseID, Sequence: payload.Sequence,
 		LiveKeys: len(payload.Values), Receipts: len(payload.Receipts), PayloadBytes: int64(len(plaintext)),
 	}, nil
+}
+
+// verifyDiskStateLocked replays a private copy of the synchronized source and
+// compares it with the in-memory state before a checkpoint is derived. This
+// prevents compaction from silently replacing damaged or divergent source
+// bytes with a checkpoint made only from memory.
+func (s *Store) verifyDiskStateLocked(masterKey []byte) error {
+	stat, err := s.file.Stat()
+	if err != nil || stat.Size() < headerSize || stat.Size() > maxStoreBytes {
+		return ErrCorrupt
+	}
+	dir, err := os.MkdirTemp("", "nekodb-checkpoint-source-verify-")
+	if err != nil {
+		return fmt.Errorf("create private checkpoint verification directory: %w", err)
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "source.wal")
+	copyFile, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("create private checkpoint verification copy: %w", err)
+	}
+	if _, err := io.CopyN(copyFile, io.NewSectionReader(s.file, 0, stat.Size()), stat.Size()); err != nil {
+		_ = copyFile.Close()
+		return ErrCorrupt
+	}
+	if err := copyFile.Sync(); err != nil {
+		_ = copyFile.Close()
+		return fmt.Errorf("sync private checkpoint verification copy: %w", err)
+	}
+	if err := copyFile.Close(); err != nil {
+		return fmt.Errorf("close private checkpoint verification copy: %w", err)
+	}
+	verified, err := Open(path, masterKey)
+	if err != nil {
+		return ErrCorrupt
+	}
+	valid := verified.sequence == s.sequence && verified.dbID == s.dbID &&
+		len(verified.values) == len(s.values) && len(verified.receipts) == len(s.receipts)
+	if valid {
+		for key, value := range s.values {
+			if other, ok := verified.values[key]; !ok || !bytes.Equal(other, value) {
+				valid = false
+				break
+			}
+		}
+	}
+	if valid {
+		for id, receipt := range s.receipts {
+			if other, ok := verified.receipts[id]; !ok || other != receipt {
+				valid = false
+				break
+			}
+		}
+	}
+	closeErr := verified.Close()
+	if closeErr != nil || !valid {
+		return ErrCorrupt
+	}
+	return nil
 }
 
 func (s *Store) recoverCheckpoint(masterKey []byte) error {

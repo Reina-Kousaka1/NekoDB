@@ -86,6 +86,14 @@ func TestOfflineBackupVerifyAndRestoreCommands(t *testing.T) {
 	if !strings.Contains(output.String(), "Backup verified:") {
 		t.Fatalf("backup output=%q", output.String())
 	}
+	compactPath := filepath.Join(root, "backups", "daily-compact.nekobk")
+	output.Reset()
+	if err := run([]string{"backup", "--source", source, "--output", compactPath, "--compact"}, &output); err != nil {
+		t.Fatalf("compact backup command output=%q err=%v", output.String(), err)
+	}
+	if !strings.Contains(output.String(), "mode=compact") {
+		t.Fatalf("compact backup output=%q", output.String())
+	}
 	output.Reset()
 	if err := run([]string{"verify", "--backup", backupPath}, &output); err != nil || !strings.Contains(output.String(), "Backup verified:") {
 		t.Fatalf("verify command output=%q err=%v", output.String(), err)

@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -282,14 +284,22 @@ func TestStandaloneBackupRestoresCompactCheckpoint(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	checkpointPath := filepath.Join(dir, "checkpoint.db")
-	if _, err := source.CreateCheckpoint(checkpointPath, key); err != nil {
+	var finalValue []byte
+	for i := 0; i < 20; i++ {
+		finalValue = bytes.Repeat([]byte{byte('a' + i%26)}, 64<<10)
+		if _, err := source.Commit(fmt.Sprintf("rewrite-%02d", i), []Mutation{{Key: "wallet/g1/u1", Value: finalValue}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sourceStats, err := source.Stats()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := source.Close(); err != nil {
+	sourceFileStat, err := source.file.Stat()
+	if err != nil {
 		t.Fatal(err)
 	}
-	checkpoint, err := Open(checkpointPath, key)
+	sourceBefore, err := io.ReadAll(io.NewSectionReader(source.file, 0, sourceFileStat.Size()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,10 +307,22 @@ func TestStandaloneBackupRestoresCompactCheckpoint(t *testing.T) {
 	if err := os.Mkdir(filepath.Dir(backupPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := checkpoint.CreateBackup(backupPath, key); err != nil {
+	backupInfo, err := source.CreateCompactBackup(backupPath, key)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkpoint.Close(); err != nil {
+	if backupInfo.PayloadBytes >= sourceStats.StorageBytes {
+		t.Fatalf("compact backup payload=%d, source store bytes=%d", backupInfo.PayloadBytes, sourceStats.StorageBytes)
+	}
+	sourceFileStat, err = source.file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceAfter, err := io.ReadAll(io.NewSectionReader(source.file, 0, sourceFileStat.Size()))
+	if err != nil || !bytes.Equal(sourceBefore, sourceAfter) {
+		t.Fatalf("compact backup changed the source WAL: read error=%v", err)
+	}
+	if err := source.Close(); err != nil {
 		t.Fatal(err)
 	}
 	restoredPath := filepath.Join(dir, "restored", "store.wal")
@@ -315,8 +337,8 @@ func TestStandaloneBackupRestoresCompactCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer restored.Close()
-	if got, ok, err := restored.Get("wallet/g1/u1"); err != nil || !ok || string(got) != "120" {
-		t.Fatalf("restored checkpoint value=%q ok=%v err=%v", got, ok, err)
+	if got, ok, err := restored.Get("wallet/g1/u1"); err != nil || !ok || !bytes.Equal(got, finalValue) {
+		t.Fatalf("restored compact value length=%d ok=%v err=%v", len(got), ok, err)
 	}
 	if duplicate, err := restored.Transact("daily:g1:u1", digestFor("daily"), func(ReadTx) ([]Mutation, error) {
 		t.Fatal("checkpoint backup lost its idempotency receipt")

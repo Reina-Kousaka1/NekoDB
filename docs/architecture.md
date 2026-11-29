@@ -43,9 +43,10 @@ and compatibility references only.
   are rejected. Documents and their indexes update in one storage transaction.
   A bounded ID-ordered collection scan reads each page from one consistent
   store view and advances through expired entries without returning them.
-- Standalone backup v1 authenticates the complete encrypted WAL artifact and
-  restores it to a new path after full normal recovery/replay. The format
-  preserves all transaction receipts and is independent of the source path.
+- Standalone backup v1 authenticates either a complete encrypted WAL artifact
+  or a compact checkpoint payload and restores it to a new path after full
+  normal recovery/replay. Both preserve all transaction receipts and are
+  independent of the source path.
 - Compact checkpoint v2 writes the current complete key/value state and every
   committed idempotency receipt into a separately encrypted generation. It
   reopens and verifies the temporary generation before publishing it to a new,
@@ -244,13 +245,14 @@ fuzzing or recovery qualification under hardware failures.
 There is a multi-architecture Dockerfile, local Neko-Tori Compose stack, and
 CI image build, but no published package or local Docker runtime verification.
 There is no certificate provisioning or live rotation, MVCC,
-in-place/automatic compaction, WAL pruning, external rollback trust anchor, or
+automatic or in-place active-WAL compaction, WAL pruning, external rollback trust anchor, or
 scheduled backup service. Backup generation retention is available only as an
 explicit operator action. The implemented economy is a bounded set of documented, compiled
 operations; arbitrary user-defined rules and additional economy features are
 not implemented. Moderation case storage records an already-authorized outcome,
 but Discord authorization/actions and automated case reconciliation are not
-part of NekoDB. Backup v1 copies the full WAL up to the 256 MiB store cap. The
+part of NekoDB. Full-WAL backup mode copies up to the 256 MiB store cap;
+compact backups preserve current state and receipts while omitting superseded frames. The
 server/client packages have local synthetic-certificate integration coverage
 only. No production-readiness or performance claim is made.
 

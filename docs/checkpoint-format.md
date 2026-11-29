@@ -1,9 +1,12 @@
 # Compact checkpoint format v2
 
 `(*Store).CreateCheckpoint` writes a complete compact generation to a new path.
-`nekodb-admin checkpoint --source <store> --output <new-store>` exposes the
-operation for an offline store. The source must be healthy and exclusively
-opened by the command; an occupied destination is never replaced.
+`nekodb-admin checkpoint` and its `compact` alias expose the operation for an
+offline store. The source must be healthy and exclusively opened by the
+command; an occupied destination is never replaced. Before deriving the
+checkpoint, the engine synchronizes and replays a private copy of the source,
+then compares its database ID, sequence, current values, and every receipt
+against the opened in-memory state. Divergence or corruption stops creation.
 
 The v2 store consists of the normal authenticated NekoDB header followed by a
 single checkpoint frame:
@@ -35,9 +38,11 @@ the checkpoint sequence as their base. The existing backup v1 format can wrap
 the complete v2 store file, so that artifact can be restored independently
 using the existing backup restore flow.
 
-This is a manually created compact generation, not active-file compaction,
-automatic checkpointing, generation rotation, or WAL pruning. Do not delete the
-source, older snapshots, or journals based solely on successful checkpoint
-creation. No retention/recovery-coverage proof is implemented. Filesystem sync
-and no-replace publication are platform-specific; they do not establish
-survival of all power-loss, controller, or media failures.
+This is a manually created compact generation, not active-file replacement,
+automatic checkpointing, generation rotation, or WAL pruning. It keeps the
+current key/value state and every idempotency receipt; it does not preserve
+superseded raw transaction frames. Do not delete the source, older snapshots,
+or journals based solely on successful checkpoint creation. No retention or
+recovery-coverage proof is implemented. Filesystem sync and no-replace
+publication are platform-specific; they do not establish survival of all
+power-loss, controller, or media failures.

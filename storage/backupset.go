@@ -41,8 +41,10 @@ type backupGeneration struct {
 	info BackupInfo
 }
 
-// CreateBackupGeneration adds a verified standalone artifact to a managed
-// backup directory and retains between two and 32 verified generations.
+// CreateBackupGeneration adds a verified compact standalone artifact to a
+// managed backup directory and retains between two and 32 verified
+// generations. Each artifact preserves current values and all idempotency
+// receipts without carrying superseded WAL frames.
 // The directory must already exist and be writable only by trusted operators.
 // The set lock serializes writers across processes. Recovery artifacts are
 // never removed unless the new generation and every retained candidate have
@@ -103,7 +105,7 @@ func (s *Store) CreateBackupGeneration(directory string, masterKey []byte, retai
 		return BackupSetInfo{}, fmt.Errorf("generate backup staging identity: %w", err)
 	}
 	pendingPath := filepath.Join(abs, ".nekodb-pending-"+hex.EncodeToString(pendingID[:])+".nekobak")
-	created, err := s.CreateBackup(pendingPath, masterKey)
+	created, err := s.CreateCompactBackup(pendingPath, masterKey)
 	if err != nil {
 		return BackupSetInfo{}, err
 	}

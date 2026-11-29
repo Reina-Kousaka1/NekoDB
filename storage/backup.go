@@ -41,6 +41,44 @@ type BackupInfo struct {
 // artifact. The source is held under a read lock for a consistent commit point.
 // Publication never replaces an existing destination.
 func (s *Store) CreateBackup(destination string, masterKey []byte) (BackupInfo, error) {
+	return s.createBackupArtifact(destination, masterKey)
+}
+
+// CreateCompactBackup writes a standalone authenticated backup whose encrypted
+// store payload is a verified compact checkpoint. It preserves the current
+// values and every idempotency receipt while omitting superseded WAL frames.
+// The source store is never modified, and an existing destination is never
+// replaced.
+func (s *Store) CreateCompactBackup(destination string, masterKey []byte) (BackupInfo, error) {
+	if s == nil || len(masterKey) != 32 {
+		return BackupInfo{}, ErrInvalidKey
+	}
+	dir, err := os.MkdirTemp("", "nekodb-compact-backup-")
+	if err != nil {
+		return BackupInfo{}, fmt.Errorf("create private compact-backup directory: %w", err)
+	}
+	defer os.RemoveAll(dir)
+
+	checkpointPath := filepath.Join(dir, "compact.wal")
+	if _, err := s.CreateCheckpoint(checkpointPath, masterKey); err != nil {
+		return BackupInfo{}, fmt.Errorf("create compact backup checkpoint: %w", err)
+	}
+	compacted, err := Open(checkpointPath, masterKey)
+	if err != nil {
+		return BackupInfo{}, ErrCheckpointCorrupt
+	}
+	info, backupErr := compacted.createBackupArtifact(destination, masterKey)
+	closeErr := compacted.Close()
+	if backupErr != nil {
+		return BackupInfo{}, backupErr
+	}
+	if closeErr != nil {
+		return BackupInfo{}, fmt.Errorf("compact backup was published but checkpoint store close failed: %w", closeErr)
+	}
+	return info, nil
+}
+
+func (s *Store) createBackupArtifact(destination string, masterKey []byte) (BackupInfo, error) {
 	if s == nil || len(masterKey) != 32 {
 		return BackupInfo{}, ErrInvalidKey
 	}
