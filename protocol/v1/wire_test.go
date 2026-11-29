@@ -71,3 +71,59 @@ func TestRequestReaderRejectsOversizedTruncatedAndUnknownFields(t *testing.T) {
 		}
 	})
 }
+
+func FuzzReadRequest(f *testing.F) {
+	var valid bytes.Buffer
+	if err := WriteRequest(&valid, Request{Version: Version, RequestID: "seed-request", Operation: "health"}); err != nil {
+		f.Fatal(err)
+	}
+	f.Add(valid.Bytes())
+	f.Add([]byte{})
+	f.Add([]byte{0, 0, 0, 0})
+	f.Add([]byte{0xff, 0xff, 0xff, 0xff})
+	f.Add([]byte{0, 0, 0, 2, '{', '}'})
+
+	f.Fuzz(func(t *testing.T, frame []byte) {
+		if len(frame) > MaxFrameBytes+4 {
+			t.Skip()
+		}
+		request, err := ReadRequest(bytes.NewReader(frame))
+		if err == nil {
+			if err := ValidateRequest(request); err != nil {
+				t.Fatalf("ReadRequest accepted an invalid request: %v", err)
+			}
+			var encoded bytes.Buffer
+			if err := WriteRequest(&encoded, request); err != nil {
+				t.Fatalf("accepted request could not be re-encoded: %v", err)
+			}
+		}
+	})
+}
+
+func FuzzReadResponse(f *testing.F) {
+	var valid bytes.Buffer
+	if err := WriteResponse(&valid, Response{Version: Version, RequestID: "seed-response", OK: true}); err != nil {
+		f.Fatal(err)
+	}
+	f.Add(valid.Bytes())
+	f.Add([]byte{})
+	f.Add([]byte{0, 0, 0, 0})
+	f.Add([]byte{0xff, 0xff, 0xff, 0xff})
+	f.Add([]byte{0, 0, 0, 2, '{', '}'})
+
+	f.Fuzz(func(t *testing.T, frame []byte) {
+		if len(frame) > MaxFrameBytes+4 {
+			t.Skip()
+		}
+		response, err := ReadResponse(bytes.NewReader(frame))
+		if err == nil {
+			if response.Version != Version || response.RequestID == "" || len(response.RequestID) > maxIDBytes {
+				t.Fatalf("ReadResponse accepted an invalid response envelope: %+v", response)
+			}
+			var encoded bytes.Buffer
+			if err := WriteResponse(&encoded, response); err != nil {
+				t.Fatalf("accepted response could not be re-encoded: %v", err)
+			}
+		}
+	})
+}
