@@ -99,6 +99,12 @@ applications granted the same namespace still have separate key spaces.
 Mutation retries with the same application, namespace, and idempotency key
 return the existing receipt only when the semantic request digest matches.
 Timeouts are never automatically retried by the Go client.
+If an optimistic transaction detects that a key or scanned page changed before
+commit, the server returns `TRANSACTION_CONFLICT`; no transaction was
+committed. A caller may retry the same logical request with the same
+idempotency key, subject to the operation's current business rules. This is
+distinct from `COMMIT_UNKNOWN`, where the caller must first resolve the stored
+receipt or reopen the database before deciding what happened.
 
 The server detects the earlier unscoped economy key layout at startup and
 refuses service with `ErrLegacyEconomyRequiresMigration`. It does not guess

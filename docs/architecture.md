@@ -15,9 +15,13 @@ and compatibility references only.
   as AEAD associated data and strictly increases during recovery.
 - `Commit` appends one encrypted frame, calls `File.Sync`, and only then applies
   it to the in-memory index and returns a receipt.
-- `Transact` serializes a bounded read/modify/write callback with writes,
-  persists a semantic request digest separately from the mutation digest, and
-  checks durable receipts before rerunning callbacks.
+- `Transact` evaluates bounded read/modify/write callbacks without holding the
+  store lock. Individual reads and scan pages are checked against one common
+  state before the serialized WAL append. Conflicts are retried internally up
+  to a fixed bound of 64 attempts; exhausted conflicts return a distinct error
+  without a commit. Callbacks must be deterministic and free of external
+  side-effects because they may run repeatedly. Durable receipts are checked
+  before running a callback for an already committed request.
 - Bounded lexical prefix scans return copied values. Paging is not a stable
   snapshot across concurrent writes.
 - `document` implements versioned JSON collections with durable schema

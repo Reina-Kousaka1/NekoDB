@@ -446,6 +446,8 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 				response.Code, response.Message = "ITEM_NOT_FOUND", "catalog item is unavailable"
 			case errors.Is(err, economy.ErrOverflow), errors.Is(err, economy.ErrInventoryFull), errors.Is(err, storage.ErrLimit):
 				response.Code, response.Message = "LIMIT_REACHED", "economy or storage limit reached"
+			case errors.Is(err, storage.ErrTransactionConflict):
+				response.Code, response.Message = "TRANSACTION_CONFLICT", "concurrent update detected; retry with the same request identifier"
 			case errors.Is(err, economy.ErrIdempotency), errors.Is(err, storage.ErrIdempotencyConflict):
 				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
 			case errors.Is(err, storage.ErrOutcomeUnknown):
@@ -543,6 +545,8 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 				response.Code, response.Message = "LIMIT_REACHED", "economy balance limit reached"
 			case errors.Is(err, economy.ErrIdempotency), errors.Is(err, storage.ErrIdempotencyConflict):
 				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
+			case errors.Is(err, storage.ErrTransactionConflict):
+				response.Code, response.Message = "TRANSACTION_CONFLICT", "concurrent update detected; retry with the same request identifier"
 			case errors.Is(err, storage.ErrOutcomeUnknown):
 				response.Code, response.Message = "COMMIT_UNKNOWN", "commit outcome is unknown; retry only with the same idempotency key"
 			case errors.Is(err, economy.ErrInvalidRequest):
@@ -575,6 +579,8 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 				response.Code, response.Message = "LIMIT_REACHED", "economy balance limit reached"
 			case errors.Is(err, economy.ErrIdempotency), errors.Is(err, storage.ErrIdempotencyConflict):
 				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
+			case errors.Is(err, storage.ErrTransactionConflict):
+				response.Code, response.Message = "TRANSACTION_CONFLICT", "concurrent update detected; retry with the same request identifier"
 			case errors.Is(err, storage.ErrOutcomeUnknown):
 				response.Code, response.Message = "COMMIT_UNKNOWN", "commit outcome is unknown; retry only with the same idempotency key"
 			case errors.Is(err, economy.ErrInvalidRequest):
@@ -624,6 +630,8 @@ func (s *Server) mutate(appID string, req v1.Request, response v1.Response) v1.R
 		switch {
 		case errors.Is(err, storage.ErrIdempotencyConflict):
 			response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
+		case errors.Is(err, storage.ErrTransactionConflict):
+			response.Code, response.Message = "TRANSACTION_CONFLICT", "concurrent update detected; retry with the same request identifier"
 		case errors.Is(err, storage.ErrOutcomeUnknown):
 			response.Code, response.Message = "COMMIT_UNKNOWN", "commit outcome is unknown; reconnect and query before retrying"
 		case errors.Is(err, storage.ErrLimit):

@@ -7,10 +7,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func testKey() []byte { return bytes.Repeat([]byte{0x5a}, 32) }
@@ -233,7 +235,7 @@ func TestBoundedPrefixScanAndOperationalStats(t *testing.T) {
 	}
 }
 
-func TestTransactSerializesReadModifyWriteAndScopesIdempotency(t *testing.T) {
+func TestTransactRetriesReadModifyWriteConflictsAndScopesIdempotency(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "store.wal"), testKey())
 	if err != nil {
 		t.Fatal(err)
@@ -248,13 +250,20 @@ func TestTransactSerializesReadModifyWriteAndScopesIdempotency(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			id := "increment-" + strconv.Itoa(i)
-			_, err := s.Transact(id, fmt.Sprintf("%064x", i+1), func(tx ReadTx) ([]Mutation, error) {
-				var value int
-				if raw, ok := tx.Get("counter"); ok {
-					value, _ = strconv.Atoi(string(raw))
+			var err error
+			for attempt := 0; attempt < workers*workers; attempt++ {
+				_, err = s.Transact(id, fmt.Sprintf("%064x", i+1), func(tx ReadTx) ([]Mutation, error) {
+					var value int
+					if raw, ok := tx.Get("counter"); ok {
+						value, _ = strconv.Atoi(string(raw))
+					}
+					return []Mutation{{Key: "counter", Value: []byte(strconv.Itoa(value + 1))}}, nil
+				})
+				if !errors.Is(err, ErrTransactionConflict) {
+					break
 				}
-				return []Mutation{{Key: "counter", Value: []byte(strconv.Itoa(value + 1))}}, nil
-			})
+				runtime.Gosched()
+			}
 			if err != nil {
 				mu.Lock()
 				failures = append(failures, err)
@@ -292,6 +301,205 @@ func TestTransactSerializesReadModifyWriteAndScopesIdempotency(t *testing.T) {
 	}); !errors.Is(err, ErrIdempotencyConflict) {
 		t.Fatalf("changed semantic request error=%v", err)
 	}
+}
+
+func TestTransactCallbacksOverlapForIndependentKeys(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "store.wal"), testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.Commit("seed-independent", []Mutation{
+		{Key: "guild/a", Value: []byte("0")}, {Key: "guild/b", Value: []byte("0")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ready := make(chan struct{}, 2)
+	release := make(chan struct{})
+	results := make(chan error, 2)
+	for _, key := range []string{"guild/a", "guild/b"} {
+		key := key
+		go func() {
+			_, err := s.Transact("increment-"+key, fmt.Sprintf("%064x", len(key)), func(tx ReadTx) ([]Mutation, error) {
+				value, ok := tx.Get(key)
+				if !ok {
+					return nil, ErrCorrupt
+				}
+				ready <- struct{}{}
+				<-release
+				current, _ := strconv.Atoi(string(value))
+				return []Mutation{{Key: key, Value: []byte(strconv.Itoa(current + 1))}}, nil
+			})
+			results <- err
+		}()
+	}
+	for range 2 {
+		select {
+		case <-ready:
+		case <-time.After(2 * time.Second):
+			close(release)
+			t.Fatal("independent transaction callbacks did not overlap")
+		}
+	}
+	close(release)
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Fatalf("independent transaction error=%v", err)
+		}
+	}
+	for _, key := range []string{"guild/a", "guild/b"} {
+		value, ok, err := s.Get(key)
+		if err != nil || !ok || string(value) != "1" {
+			t.Fatalf("independent key %q=%q ok=%v err=%v", key, value, ok, err)
+		}
+	}
+}
+
+func TestTransactDetectsReadWriteAndScanPhantomConflicts(t *testing.T) {
+	t.Run("read-write", func(t *testing.T) {
+		s, err := Open(filepath.Join(t.TempDir(), "store.wal"), testKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		if _, err := s.Commit("seed-counter", []Mutation{{Key: "counter", Value: []byte("0")}}); err != nil {
+			t.Fatal(err)
+		}
+		ready := make(chan struct{}, 2)
+		release := make(chan struct{})
+		results := make(chan error, 2)
+		for i := 0; i < 2; i++ {
+			go func(i int) {
+				var once sync.Once
+				_, err := s.Transact(fmt.Sprintf("concurrent-%d", i), fmt.Sprintf("%064x", i+1), func(tx ReadTx) ([]Mutation, error) {
+					value, ok := tx.Get("counter")
+					if !ok {
+						return nil, ErrCorrupt
+					}
+					once.Do(func() {
+						ready <- struct{}{}
+						<-release
+					})
+					current, _ := strconv.Atoi(string(value))
+					return []Mutation{{Key: "counter", Value: []byte(strconv.Itoa(current + 1))}}, nil
+				})
+				results <- err
+			}(i)
+		}
+		for range 2 {
+			select {
+			case <-ready:
+			case <-time.After(2 * time.Second):
+				close(release)
+				t.Fatal("same-key transaction callbacks did not overlap")
+			}
+		}
+		close(release)
+		first, second := <-results, <-results
+		if first != nil || second != nil {
+			t.Fatalf("bounded retry outcomes: first=%v second=%v", first, second)
+		}
+		value, ok, err := s.Get("counter")
+		if err != nil || !ok || string(value) != "2" {
+			t.Fatalf("counter after conflict=%q ok=%v err=%v", value, ok, err)
+		}
+	})
+
+	t.Run("scan-phantom", func(t *testing.T) {
+		s, err := Open(filepath.Join(t.TempDir(), "store.wal"), testKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		ready := make(chan struct{})
+		release := make(chan struct{})
+		result := make(chan error, 1)
+		go func() {
+			var once sync.Once
+			_, err := s.Transact("scan-transaction", fmt.Sprintf("%064x", 9), func(tx ReadTx) ([]Mutation, error) {
+				entries, _, _, err := tx.Scan("member/", "", 10)
+				if err != nil {
+					return nil, err
+				}
+				once.Do(func() {
+					close(ready)
+					<-release
+				})
+				return []Mutation{{Key: "summary/count", Value: []byte(strconv.Itoa(len(entries)))}}, nil
+			})
+			result <- err
+		}()
+		<-ready
+		if _, err := s.Commit("insert-scan-phantom", []Mutation{{Key: "member/new", Value: []byte("x")}}); err != nil {
+			close(release)
+			t.Fatal(err)
+		}
+		close(release)
+		if err := <-result; err != nil {
+			t.Fatalf("scan phantom retry error=%v", err)
+		}
+		count, ok, err := s.Get("summary/count")
+		if err != nil || !ok || string(count) != "1" {
+			t.Fatalf("scan phantom summary=%q ok=%v err=%v", count, ok, err)
+		}
+	})
+}
+
+func TestTransactBoundsTrackedReadsAndScans(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "store.wal"), testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	t.Run("read-keys", func(t *testing.T) {
+		_, err := s.Transact("too-many-reads", fmt.Sprintf("%064x", 10), func(tx ReadTx) ([]Mutation, error) {
+			for i := 0; i <= maxTrackedReadKeys; i++ {
+				tx.Get(fmt.Sprintf("read/%d", i))
+			}
+			return []Mutation{{Key: "must-not-commit", Value: []byte("x")}}, nil
+		})
+		if !errors.Is(err, ErrLimit) {
+			t.Fatalf("read-set limit error=%v", err)
+		}
+		if _, exists, err := s.Get("must-not-commit"); err != nil || exists {
+			t.Fatalf("read-set overflow wrote data: exists=%v err=%v", exists, err)
+		}
+	})
+	t.Run("scan-queries", func(t *testing.T) {
+		_, err := s.Transact("too-many-scans", fmt.Sprintf("%064x", 11), func(tx ReadTx) ([]Mutation, error) {
+			for i := 0; i <= maxTrackedScans; i++ {
+				if _, _, _, err := tx.Scan("", "", 1); err != nil {
+					return nil, err
+				}
+			}
+			return []Mutation{{Key: "must-not-commit", Value: []byte("x")}}, nil
+		})
+		if !errors.Is(err, ErrLimit) {
+			t.Fatalf("scan-tracking limit error=%v", err)
+		}
+		if _, exists, err := s.Get("must-not-commit"); err != nil || exists {
+			t.Fatalf("scan-tracking overflow wrote data: exists=%v err=%v", exists, err)
+		}
+	})
+	t.Run("oversized-key", func(t *testing.T) {
+		_, err := s.Transact("too-long-read-key", fmt.Sprintf("%064x", 12), func(tx ReadTx) ([]Mutation, error) {
+			tx.Get(strings.Repeat("x", maxKeyBytes+1))
+			return []Mutation{{Key: "must-not-commit", Value: []byte("x")}}, nil
+		})
+		if !errors.Is(err, ErrLimit) {
+			t.Fatalf("oversized read-key error=%v", err)
+		}
+	})
+	t.Run("ignored-invalid-scan", func(t *testing.T) {
+		_, err := s.Transact("ignored-invalid-scan", fmt.Sprintf("%064x", 13), func(tx ReadTx) ([]Mutation, error) {
+			_, _, _, _ = tx.Scan("", "", maxScanPage+1)
+			return []Mutation{{Key: "must-not-commit", Value: []byte("x")}}, nil
+		})
+		if !errors.Is(err, ErrLimit) {
+			t.Fatalf("ignored invalid-scan error=%v", err)
+		}
+	})
 }
 
 func TestCrossProcessStoreLock(t *testing.T) {
