@@ -134,6 +134,43 @@ func (c *Client) Balance(ctx context.Context, namespace, guildID, userID, reques
 	return *response.Balance, nil
 }
 
+// CounterAdd atomically adds delta to one application/namespace/guild counter.
+// Keep idempotencyKey stable when resolving an uncertain write result.
+func (c *Client) CounterAdd(ctx context.Context, namespace, guildID, name string, delta int64,
+	requestID, idempotencyKey string) (value int64, duplicate bool, receipt v1.Receipt, err error) {
+	if idempotencyKey == "" {
+		return 0, false, v1.Receipt{}, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "counter-write",
+		Namespace: namespace, GuildID: guildID, Key: name, Amount: delta, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return 0, false, v1.Receipt{}, err
+	}
+	if !response.OK || response.Counter == nil || response.CounterExists == nil || !*response.CounterExists || response.Receipt == nil ||
+		response.Balance != nil || response.Daily != nil || response.Transfer != nil || response.SetChanged != nil || response.SortedSet != nil {
+		return 0, response.Duplicate, v1.Receipt{}, fmt.Errorf("NekoDB counter add was rejected: %s", response.Code)
+	}
+	return *response.Counter, response.Duplicate, *response.Receipt, nil
+}
+
+// CounterGet reads one application/namespace/guild counter and distinguishes
+// an absent counter from an explicitly stored zero.
+func (c *Client) CounterGet(ctx context.Context, namespace, guildID, name, requestID string) (value int64, exists bool, err error) {
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "counter-read",
+		Namespace: namespace, GuildID: guildID, Key: name})
+	if err != nil {
+		return 0, false, err
+	}
+	if !response.OK || response.CounterExists == nil || (*response.CounterExists && response.Counter == nil) ||
+		(!*response.CounterExists && response.Counter != nil) || response.Receipt != nil || response.Duplicate || response.SetChanged != nil || response.SortedSet != nil {
+		return 0, false, fmt.Errorf("NekoDB counter read was rejected: %s", response.Code)
+	}
+	if !*response.CounterExists {
+		return 0, false, nil
+	}
+	return *response.Counter, true, nil
+}
+
 // SortedSetAdd inserts or updates a guild-scoped score. Keep requestID unique
 // for correlation and idempotencyKey stable when resolving an uncertain write.
 func (c *Client) SortedSetAdd(ctx context.Context, namespace, guildID, name, member string, score int64,

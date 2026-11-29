@@ -36,6 +36,8 @@ corpus through `go test` and does not run a sustained fuzz campaign.
 | `delete` | namespace, key, idempotency key | Durable encrypted WAL transaction. |
 | `sorted-set-read` | namespace, guild ID, set key, action | Reads a score, all bounded members, or an inclusive score range. Requires an explicit `sorted-set-read` grant. |
 | `sorted-set-write` | namespace, guild ID, set key, action, member; add also requires score and an idempotency key | Adds/updates or removes one member atomically. Requires an explicit `sorted-set-write` grant and an application/admin role. |
+| `counter-read` | namespace, guild ID, counter key | Reads one signed 64-bit value; response distinguishes absent from stored zero. Requires an explicit `counter-read` grant. |
+| `counter-write` | namespace, guild ID, counter key, signed `amount`, idempotency key | Atomically adds the signed delta and returns its durable result and receipt. Requires an explicit `counter-write` grant and an application/admin role. |
 | `economy-balance` | authorized application namespace, `guild_id`, `user_id` | Reads one guild-scoped balance; absent accounts return zero. |
 | `economy-daily` | authorized application namespace, `guild_id`, `user_id`, idempotency key | Atomically updates balance, daily history and durable claim result. |
 | `economy-transfer` | authorized application namespace, `guild_id`, `user_id`, `recipient_id`, positive `amount`, idempotency key | Atomically debits one wallet, credits another, and records transfer history and result. |
@@ -84,6 +86,17 @@ in another scope. Reusing it for a different operation or payload within one
 scope is rejected. `read-only` and `controller` principals may use only the explicitly
 granted read operation, never writes. Scores are signed 64-bit integers and
 remain lossless on the wire.
+
+Counter operations derive their storage identity from the authenticated
+application certificate, authorized namespace, guild ID, and counter key.
+`counter-write` accepts positive, zero, or negative signed 64-bit deltas and
+fails without consuming the idempotency key on overflow. The committed result
+is returned unchanged when the same key and delta are retried, even if later
+increments have occurred; reusing a key with a changed delta is rejected.
+Idempotency identity is scoped independently by application, namespace, and
+guild. `read-only` and `controller` principals may read counters only when the
+specific operation and namespace are granted. The protocol exposes this
+primitive, but it does not make an Economy ledger or a Tori command by itself.
 
 The `economy.purchase.v1` command uses a bounded, versioned catalog of at most
 64 fixed-price products. Each product may set `stock_limit` from 1 through

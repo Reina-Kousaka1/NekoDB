@@ -140,6 +140,30 @@ func TestSortedSetProtocolPreservesScoresAndBoundsRange(t *testing.T) {
 	}
 }
 
+func TestCounterProtocolPreservesSigned64BitValues(t *testing.T) {
+	delta := int64(-9_223_372_036_854_775_000)
+	request := Request{Version: Version, RequestID: "counter-write-1", Operation: "counter-write",
+		Namespace: "nekotori", GuildID: "guild-123", Key: "visits", Amount: delta, IdempotencyKey: "interaction-123"}
+	var frame bytes.Buffer
+	if err := WriteRequest(&frame, request); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadRequest(&frame)
+	if err != nil || decoded.Amount != delta || decoded.IdempotencyKey != request.IdempotencyKey {
+		t.Fatalf("decoded counter request=%+v err=%v", decoded, err)
+	}
+	exists := true
+	response := Response{Version: Version, RequestID: request.RequestID, OK: true, Counter: &delta, CounterExists: &exists}
+	frame.Reset()
+	if err := WriteResponse(&frame, response); err != nil {
+		t.Fatal(err)
+	}
+	decodedResponse, err := ReadResponse(&frame)
+	if err != nil || decodedResponse.Counter == nil || *decodedResponse.Counter != delta || decodedResponse.CounterExists == nil || !*decodedResponse.CounterExists {
+		t.Fatalf("decoded counter response=%+v err=%v", decodedResponse, err)
+	}
+}
+
 func TestRequestReaderRejectsOversizedTruncatedAndUnknownFields(t *testing.T) {
 	t.Run("oversized", func(t *testing.T) {
 		var frame [4]byte

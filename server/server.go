@@ -156,7 +156,7 @@ func New(cfg Config, store *storage.Store) (*Server, error) {
 			if !knownOperation(operation) || seen[operation] {
 				return nil, errors.New("invalid NekoDB operation policy")
 			}
-			if operation == "get" || operation == "put" || operation == "delete" || operation == "sorted-set-read" || operation == "sorted-set-write" {
+			if operation == "get" || operation == "put" || operation == "delete" || operation == "sorted-set-read" || operation == "sorted-set-write" || operation == "counter-read" || operation == "counter-write" {
 				requiresNamespace = true
 			}
 			if operation == "command-register" || operation == "command-execute" {
@@ -373,6 +373,16 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		return response
 	}
 	switch req.Operation {
+	case "counter-read", "counter-write":
+		if !validCounterRequest(req) {
+			response.Code, response.Message = "INVALID_REQUEST", "counter request is invalid"
+			return response
+		}
+		if req.Operation == "counter-write" && principal.Role != RoleAdmin && principal.Role != RoleApplication {
+			response.Code, response.Message = "FORBIDDEN", "principal role cannot mutate counters"
+			return response
+		}
+		return s.handleCounter(appID, req, response)
 	case "sorted-set-read", "sorted-set-write":
 		if !validSortedSetRequest(req) {
 			response.Code, response.Message = "INVALID_REQUEST", "sorted-set request is invalid"
@@ -797,7 +807,7 @@ func (s *Server) authorized(principal Principal, operation, namespace string) bo
 	}
 	if principal.Role == RoleReadOnly || principal.Role == RoleController {
 		return operation == "health" || operation == "readiness" || operation == "stats" || operation == "get" ||
-			operation == "economy-balance" || operation == "sorted-set-read"
+			operation == "economy-balance" || operation == "sorted-set-read" || operation == "counter-read"
 	}
 	if principal.Role == RoleApplication || principal.Role == RoleAdmin {
 		return true // operations and namespaces still must be explicitly granted above
@@ -869,12 +879,81 @@ func validRole(role string) bool {
 
 func knownOperation(operation string) bool {
 	switch operation {
-	case "health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-daily", "economy-transfer", "moderation-history", "command-register", "command-execute", "sorted-set-read", "sorted-set-write":
+	case "health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-daily", "economy-transfer", "moderation-history", "command-register", "command-execute", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write":
 		return true
 	default:
 		return false
 	}
 }
+
+func validCounterRequest(req v1.Request) bool {
+	if !namespacePattern.MatchString(req.Namespace) || !keyPattern.MatchString(req.Key) || !economyIDPattern.MatchString(req.GuildID) ||
+		req.Command != "" || req.TargetApplicationID != "" || req.UserID != "" || req.RecipientID != "" || req.ItemID != "" ||
+		req.Slot != "" || req.PresetAction != "" || req.PresetName != "" || req.DataTypeAction != "" || req.Member != "" ||
+		req.PurchaseReference != "" || req.BankAction != "" || req.Limit != 0 || req.Score != nil || req.MinScore != nil || req.MaxScore != nil ||
+		req.ModerationAction != "" || req.ModerationPhase != "" || req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" ||
+		req.DurationMS != 0 || len(req.Value) != 0 {
+		return false
+	}
+	if req.Operation == "counter-read" {
+		return req.IdempotencyKey == "" && req.Amount == 0
+	}
+	return req.Operation == "counter-write" && req.IdempotencyKey != ""
+}
+
+func (s *Server) handleCounter(appID string, req v1.Request, response v1.Response) v1.Response {
+	counters, err := datatype.NewCounters(s.store)
+	if err != nil {
+		response.Code, response.Message = "NOT_READY", "counter storage is unavailable"
+		return response
+	}
+	identity := sha256.Sum256([]byte(appID + "\x00" + req.Namespace + "\x00" + req.GuildID + "\x00" + req.Key))
+	name := "protocol/" + hex.EncodeToString(identity[:])
+	if req.Operation == "counter-read" {
+		value, exists, err := counters.Get(name)
+		if err != nil {
+			return counterError(response, err)
+		}
+		response.OK = true
+		response.CounterExists = &exists
+		if exists {
+			response.Counter = &value
+		}
+		return response
+	}
+	transactionHash := sha256.Sum256([]byte("nekodb/protocol/counter/idempotency/v1\x00" + appID + "\x00" +
+		req.Namespace + "\x00" + req.GuildID + "\x00" + req.IdempotencyKey))
+	transactionID := "protocol-counter:" + hex.EncodeToString(transactionHash[:])
+	value, receipt, err := counters.Add(transactionID, name, req.Amount)
+	if err != nil {
+		return counterError(response, err)
+	}
+	response.OK = true
+	response.Counter, response.CounterExists = &value, boolPointer(true)
+	response.Duplicate = receipt.Duplicate
+	response.Receipt = &v1.Receipt{Sequence: receipt.Sequence, Digest: receipt.Digest}
+	return response
+}
+
+func counterError(response v1.Response, err error) v1.Response {
+	switch {
+	case errors.Is(err, datatype.ErrInvalidName):
+		response.Code, response.Message = "INVALID_REQUEST", "counter request is invalid"
+	case errors.Is(err, datatype.ErrCounterOverflow), errors.Is(err, storage.ErrLimit):
+		response.Code, response.Message = "LIMIT_REACHED", "counter limit reached"
+	case errors.Is(err, datatype.ErrCounterCorrupt):
+		response.Code, response.Message = "CORRUPT", "counter data failed integrity validation"
+	case errors.Is(err, storage.ErrIdempotencyConflict):
+		response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
+	case errors.Is(err, storage.ErrOutcomeUnknown):
+		response.Code, response.Message = "COMMIT_UNKNOWN", "commit outcome is unknown; retry only with the same idempotency key"
+	default:
+		response.Code, response.Message = "UNAVAILABLE", "counter operation is unavailable"
+	}
+	return response
+}
+
+func boolPointer(value bool) *bool { return &value }
 
 func validSortedSetRequest(req v1.Request) bool {
 	if !namespacePattern.MatchString(req.Namespace) || !keyPattern.MatchString(req.Key) || !economyIDPattern.MatchString(req.GuildID) ||

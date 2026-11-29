@@ -76,8 +76,9 @@ The `datatype` package provides persistent signed 64-bit counters, bounded
 hashes, string sets, byte lists, and score-ordered sorted sets. Mutations commit
 through the Store's validated transaction path, with stable idempotent results
 for counter, hash-delete, set membership, list-pop, and sorted-set membership
-operations. Sorted sets are also available through authenticated protocol-v1
-operations; counters, hashes, sets, and lists remain local Go APIs.
+operations. Counters and sorted sets are also available through separately
+granted authenticated protocol-v1 operations; hashes, sets, and lists remain
+local Go APIs.
 
 Not implemented yet: MVCC,
 in-place/automatic compaction and WAL pruning, live certificate/key rotation,

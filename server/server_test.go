@@ -131,13 +131,13 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	cfg.Address = "127.0.0.1:0"
 	cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile = certs.serverCert, certs.serverKey, certs.caFile
 	cfg.Principals["nekotori"] = Principal{Role: RoleApplication, Namespaces: []string{"test", "other"},
-		Operations: []string{"health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance", "economy-transfer", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write"}}
-	cfg.Principals["otherapp"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"get", "economy-balance", "command-execute", "sorted-set-read", "sorted-set-write"}}
-	cfg.Principals["ungranted"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"sorted-set-read"}}
+		Operations: []string{"health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance", "economy-transfer", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write"}}
+	cfg.Principals["otherapp"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"get", "economy-balance", "command-execute", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write"}}
+	cfg.Principals["ungranted"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"sorted-set-read", "counter-read"}}
 	cfg.Principals["nekoadmin"] = Principal{Role: RoleAdmin, Namespaces: []string{"test"},
 		Operations: []string{"command-register"}, CommandTargets: []string{"nekotori"}}
 	cfg.Principals["observer"] = Principal{Role: RoleReadOnly, Namespaces: []string{"test"},
-		Operations: []string{"get", "put", "economy-balance", "economy-daily", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write"}}
+		Operations: []string{"get", "put", "economy-balance", "economy-daily", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write"}}
 	server, err := New(cfg, store)
 	if err != nil {
 		t.Fatal(err)
@@ -544,6 +544,52 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		ClientCert: observerCert, ClientKey: observerKey, Timeout: 2 * time.Second})
 	if err != nil {
 		t.Fatal(err)
+	}
+	const counterName = "economy/visits"
+	if value, exists, err := db.CounterGet(ctx, "test", "guild-1", counterName, "counter-before"); err != nil || exists || value != 0 {
+		t.Fatalf("new counter value=%d exists=%v err=%v", value, exists, err)
+	}
+	value, duplicate, _, err := db.CounterAdd(ctx, "test", "guild-1", counterName, 5, "counter-add-1", "counter-idem")
+	if err != nil || duplicate || value != 5 {
+		t.Fatalf("counter add value=%d duplicate=%v err=%v", value, duplicate, err)
+	}
+	value, duplicate, _, err = db.CounterAdd(ctx, "test", "guild-1", counterName, 5, "counter-add-replay", "counter-idem")
+	if err != nil || !duplicate || value != 5 {
+		t.Fatalf("counter replay value=%d duplicate=%v err=%v", value, duplicate, err)
+	}
+	if _, _, _, err := db.CounterAdd(ctx, "test", "guild-1", counterName, 6, "counter-changed", "counter-idem"); err == nil || !strings.Contains(err.Error(), "IDEMPOTENCY_CONFLICT") {
+		t.Fatalf("changed counter replay error=%v", err)
+	}
+	if value, exists, err := db.CounterGet(ctx, "test", "guild-1", counterName, "counter-after"); err != nil || !exists || value != 5 {
+		t.Fatalf("counter read value=%d exists=%v err=%v", value, exists, err)
+	}
+	if value, duplicate, _, err := db.CounterAdd(ctx, "test", "guild-1", counterName, -2, "counter-subtract", "counter-negative"); err != nil || duplicate || value != 3 {
+		t.Fatalf("negative counter add value=%d duplicate=%v err=%v", value, duplicate, err)
+	}
+	if value, exists, err := db.CounterGet(ctx, "test", "guild-2", counterName, "counter-guild-isolation"); err != nil || exists || value != 0 {
+		t.Fatalf("guild counter isolation value=%d exists=%v err=%v", value, exists, err)
+	}
+	if _, _, _, err := db.CounterAdd(ctx, "test", "guild-2", counterName, 11, "counter-other-guild", "counter-idem"); err != nil {
+		t.Fatalf("counter idempotency scope did not isolate guilds: %v", err)
+	}
+	if _, _, _, err := db.CounterAdd(ctx, "other", "guild-1", counterName, 13, "counter-other-namespace", "counter-idem"); err != nil {
+		t.Fatalf("counter idempotency scope did not isolate namespaces: %v", err)
+	}
+	if _, _, _, err := otherClient.CounterAdd(ctx, "test", "guild-1", counterName, 17, "counter-other-app", "counter-idem"); err != nil {
+		t.Fatalf("counter idempotency scope did not isolate applications: %v", err)
+	}
+	if _, _, _, err := ungrantedClient.CounterAdd(ctx, "test", "guild-1", counterName, 1, "counter-ungranted", "counter-ungranted"); err == nil || !strings.Contains(err.Error(), "FORBIDDEN") {
+		t.Fatalf("ungranted counter write error=%v", err)
+	}
+	if _, _, _, err := observer.CounterAdd(ctx, "test", "guild-1", counterName, 1, "counter-observer-write", "counter-observer-write"); err == nil || !strings.Contains(err.Error(), "FORBIDDEN") {
+		t.Fatalf("read-only counter write error=%v", err)
+	}
+	if value, exists, err := observer.CounterGet(ctx, "test", "guild-1", counterName, "counter-observer-read"); err != nil || exists || value != 0 {
+		t.Fatalf("read-only app-isolated counter read value=%d exists=%v err=%v", value, exists, err)
+	}
+	otherAppValue, otherAppExists, err := otherClient.CounterGet(ctx, "test", "guild-1", counterName, "counter-other-app-read")
+	if err != nil || !otherAppExists || otherAppValue != 17 {
+		t.Fatalf("application counter isolation value=%d exists=%v err=%v", otherAppValue, otherAppExists, err)
 	}
 	const sortedSetName = "economy/daily/leaderboard"
 	largeScore := int64(9_223_372_036_854_775_000)
