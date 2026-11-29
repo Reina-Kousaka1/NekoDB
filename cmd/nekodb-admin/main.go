@@ -3,6 +3,7 @@
 package main
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -27,7 +28,7 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if out == nil || len(args) == 0 {
-		return errors.New("usage: nekodb-admin <backup|verify|restore|checkpoint|command> [options]")
+		return errors.New("usage: nekodb-admin <backup|verify|restore|checkpoint|rekey|command> [options]")
 	}
 	key, err := readMasterKey(os.Getenv("NEKODB_MASTER_KEY_FILE"))
 	if err != nil {
@@ -130,6 +131,59 @@ func run(args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "Checkpoint verified: id=%s sequence=%d keys=%d receipts=%d bytes=%d\n",
 			checkpoint.CheckpointID, checkpoint.Sequence, checkpoint.LiveKeys, checkpoint.Receipts, checkpoint.PayloadBytes)
 		return err
+	case "rekey":
+		flags := flag.NewFlagSet("rekey", flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
+		source := flags.String("source", "", "closed NekoDB store file encrypted with the current key")
+		destination := flags.String("output", "", "new compact store path encrypted with the replacement key")
+		newKeyPath := flags.String("new-key-file", "", "absolute path to the separately provisioned 32-byte replacement key")
+		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *source == "" || *destination == "" ||
+			!filepath.IsAbs(*newKeyPath) {
+			return errors.New("usage: nekodb-admin rekey --source <closed-store> --output <new-store> --new-key-file <absolute-key-file>")
+		}
+		replacementKey, err := readMasterKey(*newKeyPath)
+		if err != nil || subtle.ConstantTimeCompare(replacementKey, key) == 1 {
+			clear(replacementKey)
+			return errors.New("replacement key must be a distinct valid 32-byte key file")
+		}
+		defer clear(replacementKey)
+		sourcePath, err := filepath.Abs(*source)
+		if err != nil {
+			return errors.New("invalid source store path")
+		}
+		destinationPath, err := filepath.Abs(*destination)
+		if err != nil || strings.EqualFold(sourcePath, destinationPath) {
+			return errors.New("source and output paths must be different")
+		}
+		info, err := os.Lstat(sourcePath)
+		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("source store is missing or not a regular file")
+		}
+		store, err := storage.Open(sourcePath, key)
+		if err != nil {
+			return errors.New("unable to open source store; ensure it is stopped and healthy")
+		}
+		checkpoint, checkpointErr := store.CreateCheckpoint(destinationPath, replacementKey)
+		closeErr := store.Close()
+		if checkpointErr != nil {
+			return fmt.Errorf("rekey checkpoint creation failed: %w", checkpointErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("rekey source close failed: %w", closeErr)
+		}
+		verified, err := storage.Open(destinationPath, replacementKey)
+		if err != nil {
+			return errors.New("rekey output did not reopen with the replacement key")
+		}
+		stats, statsErr := verified.Stats()
+		closeVerifiedErr := verified.Close()
+		if statsErr != nil || closeVerifiedErr != nil || stats.Sequence != checkpoint.Sequence ||
+			stats.LiveKeys != checkpoint.LiveKeys || stats.Receipts != checkpoint.Receipts {
+			return errors.New("rekey output verification failed")
+		}
+		_, err = fmt.Fprintf(out, "Rekeyed checkpoint verified: id=%s sequence=%d keys=%d receipts=%d bytes=%d; source retained\n",
+			checkpoint.CheckpointID, checkpoint.Sequence, checkpoint.LiveKeys, checkpoint.Receipts, checkpoint.PayloadBytes)
+		return err
 	case "command":
 		flags := flag.NewFlagSet("command", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
@@ -175,7 +229,7 @@ func run(args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "Command definition stored: name=%s version=%s duplicate=%t\n", definition.Name, strconv.FormatUint(definition.Version, 10), duplicate)
 		return err
 	default:
-		return errors.New("usage: nekodb-admin <backup|verify|restore|checkpoint|command> [options]")
+		return errors.New("usage: nekodb-admin <backup|verify|restore|checkpoint|rekey|command> [options]")
 	}
 }
 

@@ -57,6 +57,11 @@ store. This is not automatic compaction or WAL pruning; keep the source and its
 recovery files until a separate retention procedure is implemented and
 verified. See [`docs/checkpoint-format.md`](docs/checkpoint-format.md).
 
+The offline `rekey` command can create a verified compact generation under a
+different key while retaining the source store. It does not switch the running
+service or securely erase the old generation, and it does not preserve raw WAL
+frames. Review [`docs/key-migration.md`](docs/key-migration.md) before using it.
+
 The document layer also offers optional ordered range indexes and bounded,
 consistent range queries for booleans, signed 64-bit integers, and UTF-8 strings.
 `document.ApplyAcrossCollections` commits document, index, version, and TTL

@@ -164,6 +164,9 @@ symlink or Windows reparse point and limits bytes while reading, not only from
 a preliminary file-size check. The master key limit is exactly 32 bytes; policy
 and catalog limits remain 64 KiB and 8 KiB respectively. Filesystem ACLs and
 ownership for these configuration files remain the operator's responsibility.
+The offline admin CLI can create a compact logical-state copy using a
+replacement key, but it does not switch active stores, securely erase old key
+material, or preserve raw WAL frames; see `docs/key-migration.md`.
 
 ## Not implemented
 

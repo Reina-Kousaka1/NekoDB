@@ -1,0 +1,41 @@
+# Offline rekey checkpoint
+
+`nekodb-admin rekey` creates a new compact store generation encrypted with a
+separately provisioned 32-byte key. It never changes or replaces the source
+store. The source must be stopped and healthy, and the output path must not
+already exist.
+
+The command reads the current key from `NEKODB_MASTER_KEY_FILE` and the
+replacement from `--new-key-file`. Both are bounded regular-file reads; key
+contents are not accepted on the command line or printed. The keys must differ.
+The operation opens and fully recovers the source using the current key, writes
+an encrypted checkpoint with the replacement key, verifies it before
+publication, then opens the published generation again with the replacement
+key and checks sequence, live-key count, and receipt count. The old source
+remains available if any step fails. The destination is never overwritten.
+
+Example:
+
+```sh
+NEKODB_MASTER_KEY_FILE=/secure/nekodb-old.key nekodb-admin rekey \
+  --source /var/lib/nekodb/store.wal \
+  --output /var/lib/nekodb/store-rekeyed.wal \
+  --new-key-file /secure/nekodb-new.key
+```
+
+This is an offline re-encrypted **compact generation copy**, not an in-place
+key rotation or automatic activation. It preserves the logical key/value state
+and all committed idempotency receipts. It does not preserve the original raw
+WAL frames; applications that require transaction history must store that
+history in the logical database state and verify it after migration. The
+source, old key, and any independent backups must remain available until the
+new file has been reopened by the intended application and the operator has
+confirmed the migration. The command does not securely erase the old store or
+old key, change service configuration, or swap active paths. File deletion is
+not proof of secure erasure on SSDs, copy-on-write filesystems, or backups.
+
+The new key must be backed up independently before switching the application.
+If it is lost, the new generation cannot be opened. Filesystem permissions,
+key custody, and the eventual service cutover remain operator responsibilities.
+The operation has synthetic test coverage; it has not been qualified against
+power loss or storage-device failures.

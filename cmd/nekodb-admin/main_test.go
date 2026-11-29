@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -158,6 +159,105 @@ func TestOfflineCheckpointCommandPublishesVerifiedReopenableStore(t *testing.T) 
 	})
 	if err != nil || !duplicate.Duplicate || duplicate.Sequence != 1 {
 		t.Fatalf("checkpoint duplicate receipt=%+v err=%v", duplicate, err)
+	}
+}
+
+func TestOfflineRekeyPublishesNewGenerationAndRetainsSource(t *testing.T) {
+	root := t.TempDir()
+	oldKey := []byte("0123456789abcdef0123456789abcdef")
+	newKey := []byte("abcdef0123456789abcdef0123456789")
+	oldKeyPath := filepath.Join(root, "old.key")
+	newKeyPath := filepath.Join(root, "new.key")
+	if err := os.WriteFile(oldKeyPath, oldKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newKeyPath, newKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", oldKeyPath)
+	source := filepath.Join(root, "source.wal")
+	store, err := storage.Open(source, oldKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestDigest := strings.Repeat("c", 64)
+	if _, err := store.Transact("stable-claim", requestDigest, func(storage.ReadTx) ([]storage.Mutation, error) {
+		return []storage.Mutation{{Key: "guild/1/user/2/wallet", Value: []byte("250")},
+			{Key: "guild/1/user/2/history/1", Value: []byte("synthetic-claim")}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sourceBefore, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	destination := filepath.Join(root, "new-key-store.wal")
+	var output bytes.Buffer
+	if err := run([]string{"rekey", "--source", source, "--output", destination, "--new-key-file", newKeyPath}, &output); err != nil {
+		t.Fatalf("rekey output=%q err=%v", output.String(), err)
+	}
+	if !strings.Contains(output.String(), "Rekeyed checkpoint verified:") || !strings.Contains(output.String(), "source retained") {
+		t.Fatalf("rekey result=%q", output.String())
+	}
+	rekeyed, err := storage.Open(destination, newKey)
+	if err != nil {
+		t.Fatalf("open rekeyed generation: %v", err)
+	}
+	defer rekeyed.Close()
+	if wallet, ok, err := rekeyed.Get("guild/1/user/2/wallet"); err != nil || !ok || string(wallet) != "250" {
+		t.Fatalf("rekeyed wallet=%q exists=%v err=%v", wallet, ok, err)
+	}
+	if history, ok, err := rekeyed.Get("guild/1/user/2/history/1"); err != nil || !ok || string(history) != "synthetic-claim" {
+		t.Fatalf("rekeyed history=%q exists=%v err=%v", history, ok, err)
+	}
+	replayed, err := rekeyed.Transact("stable-claim", requestDigest, func(storage.ReadTx) ([]storage.Mutation, error) {
+		t.Fatal("rekeyed receipt reran its mutation callback")
+		return nil, nil
+	})
+	if err != nil || !replayed.Duplicate {
+		t.Fatalf("rekeyed receipt=%+v err=%v", replayed, err)
+	}
+	if err := rekeyed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storage.Open(destination, oldKey); !errors.Is(err, storage.ErrInvalidKey) {
+		t.Fatalf("old key opened replacement generation: %v", err)
+	}
+	original, err := storage.Open(source, oldKey)
+	if err != nil {
+		t.Fatalf("source generation was not retained: %v", err)
+	}
+	if _, ok, err := original.Get("guild/1/user/2/wallet"); err != nil || !ok {
+		t.Fatalf("original generation no longer contains wallet: exists=%v err=%v", ok, err)
+	}
+	if err := original.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sourceAfter, err := os.ReadFile(source)
+	if err != nil || !bytes.Equal(sourceAfter, sourceBefore) {
+		t.Fatalf("source changed during rekey: readErr=%v", err)
+	}
+	if err := run([]string{"rekey", "--source", source, "--output", destination, "--new-key-file", newKeyPath}, &output); err == nil {
+		t.Fatal("rekey overwrote an existing generation")
+	}
+}
+
+func TestOfflineRekeyRejectsTheCurrentKeyAsReplacement(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "key")
+	key := []byte("0123456789abcdef0123456789abcdef")
+	if err := os.WriteFile(path, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", path)
+	root := t.TempDir()
+	err := run([]string{"rekey", "--source", filepath.Join(root, "missing.wal"),
+		"--output", filepath.Join(root, "new.wal"), "--new-key-file", path}, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "distinct") {
+		t.Fatalf("same key was accepted for rekey: %v", err)
 	}
 }
 
