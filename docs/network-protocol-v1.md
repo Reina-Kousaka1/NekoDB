@@ -57,7 +57,7 @@ corpus through `go test` and does not run a sustained fuzz campaign.
 | `economy-transfer` | authorized application namespace, `guild_id`, `user_id`, `recipient_id`, positive `amount`, idempotency key | Atomically debits one wallet, credits another, and records transfer history and result. |
 | `moderation-history` | explicitly granted application namespace, `guild_id`, `limit` from 1 to 20 | Returns the newest confirmed/pending moderation cases for that guild, newest first; this operation is not granted to read-only or controller roles. |
 | `command-register` | admin-granted namespace, target application ID, command name, versioned definition JSON | Atomically installs or updates one allowlisted data-only command definition. Definition version and content form its idempotency identity. |
-| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases require `item_id`; wardrobe changes use `slot` and optional `item_id`; refunds require `purchase_reference`; mutations require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog reads and purchases, inventory and wardrobe reads, wardrobe changes, one-time purchase refunds, or moderation-case recording. |
+| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases require `item_id`; wardrobe changes use `slot` and optional `item_id`; refunds require `purchase_reference`; mutations require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog reads and purchases, inventory and wardrobe reads, wardrobe changes, one-time purchase refunds, moderation-case recording, or bounded Modmail lifecycle actions. |
 
 `economy.bank.v1` definitions implement `deposit` and `withdraw` through
 `command-execute` using the bounded `bank_action` field and positive integer
@@ -344,3 +344,19 @@ expires after one hour. Reads report expired looks as inactive without a
 background write. Restore deletes the active state and stores its receipt in a
 single transaction. The database does not modify Discord roles, nicknames, or
 account profile fields, and this command contains no target-member field.
+
+## Modmail session lifecycle
+
+The `modmail.session.v1` command kind stores only a guild/member session state,
+generation, assignment, timestamps, and a bounded 32-event action tail. The
+`modmail_action` request field accepts `receive`, `get`, `assign`, `release`,
+`close`, or `reopen`; `recipient_id` identifies the member whose session is
+addressed. `receive` requires the member as both actor and recipient. Mutations
+require a durable idempotency key; `get` does not. Sessions are updated through
+the same atomic transaction and commit protocol as other NekoDB commands, so
+concurrent moderator assignments are serialized. A changed payload under the
+same action key is rejected. Responses use the typed `modmail_session` object
+and do not contain message bodies or attachment URLs. This is an additive
+protocol-v1 field and does not alter the storage format. See
+[`modmail-sessions.md`](modmail-sessions.md) for provisioning and lifecycle
+semantics.

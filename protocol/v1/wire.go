@@ -50,6 +50,7 @@ type Request struct {
 	ModerationAction     string `json:"moderation_action,omitempty"`
 	ModerationPhase      string `json:"moderation_phase,omitempty"`
 	ModerationOutcome    string `json:"moderation_outcome,omitempty"`
+	ModmailAction        string `json:"modmail_action,omitempty"`
 	TargetID             string `json:"target_id,omitempty"`
 	Reason               string `json:"reason,omitempty"`
 	DurationMS           int64  `json:"duration_ms,omitempty"`
@@ -259,6 +260,27 @@ type CommandResult struct {
 	ActiveCollection     *ActiveCollection     `json:"active_collection,omitempty"`
 	Transformation       *Transformation       `json:"transformation,omitempty"`
 	TransformationActive bool                  `json:"transformation_active,omitempty"`
+	ModmailSession       *ModmailSession       `json:"modmail_session,omitempty"`
+}
+
+// ModmailSession is the protocol representation of privacy-minimal lifecycle state.
+type ModmailSession struct {
+	GuildID      string                `json:"guild_id"`
+	MemberID     string                `json:"member_id"`
+	Generation   uint64                `json:"generation"`
+	State        string                `json:"state"`
+	AssignedTo   string                `json:"assigned_to,omitempty"`
+	CreatedAt    time.Time             `json:"created_at"`
+	UpdatedAt    time.Time             `json:"updated_at"`
+	ClosedAt     time.Time             `json:"closed_at,omitempty"`
+	RecentEvents []ModmailSessionEvent `json:"recent_events"`
+}
+
+// ModmailSessionEvent carries only action metadata, never message content.
+type ModmailSessionEvent struct {
+	Action string    `json:"action"`
+	Actor  string    `json:"actor_id"`
+	At     time.Time `json:"at"`
 }
 
 type Transformation struct {
@@ -473,7 +495,7 @@ func ValidateRequest(req Request) error {
 		len(req.ItemID) > 32 || len(req.Slot) > 16 || len(req.PresetAction) > 8 || len(req.PresetName) > 24 || len(req.DataTypeAction) > 16 ||
 		len(req.Member) > 192 || len(req.BankAction) > 8 ||
 		req.Limit < 0 || req.Limit > maxLimit ||
-		len(req.ModerationAction) > 32 || len(req.ModerationPhase) > 16 || len(req.ModerationOutcome) > 16 ||
+		len(req.ModerationAction) > 32 || len(req.ModerationPhase) > 16 || len(req.ModerationOutcome) > 16 || len(req.ModmailAction) > 16 ||
 		len(req.TargetID) > maxNameBytes || len(req.Reason) > 512 || req.DurationMS < 0 ||
 		len(req.Value) > maxValueBytes || len(req.IdempotencyKey) > maxIDBytes {
 		return ErrInvalidFrame

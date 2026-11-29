@@ -26,6 +26,7 @@ import (
 	"github.com/Reina-Kousaka1/NekoDB/datatype"
 	"github.com/Reina-Kousaka1/NekoDB/economy"
 	"github.com/Reina-Kousaka1/NekoDB/moderation"
+	"github.com/Reina-Kousaka1/NekoDB/modmail"
 	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
@@ -359,7 +360,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		response.Code, response.Message = "FORBIDDEN", "operation is not authorized"
 		return response
 	}
-	if req.Operation != "command-execute" && (req.BankAction != "" || req.TransformationAction != "" || req.ModerationAction != "" || req.ModerationPhase != "" ||
+	if req.Operation != "command-execute" && (req.BankAction != "" || req.TransformationAction != "" || req.ModerationAction != "" || req.ModmailAction != "" || req.ModerationPhase != "" ||
 		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0) {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
@@ -510,7 +511,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			PurchaseReference: req.PurchaseReference,
 			BankAction:        req.BankAction, Amount: req.Amount, ModerationAction: req.ModerationAction, ModerationPhase: req.ModerationPhase,
 			ModerationOutcome: req.ModerationOutcome, TargetID: req.TargetID,
-			Reason: req.Reason, DurationMS: req.DurationMS, IdempotencyKey: req.IdempotencyKey})
+			Reason: req.Reason, DurationMS: req.DurationMS, ModmailAction: req.ModmailAction, IdempotencyKey: req.IdempotencyKey})
 		if err != nil {
 			switch {
 			case errors.Is(err, command.ErrNotFound):
@@ -547,9 +548,15 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
 			case errors.Is(err, moderation.ErrInvalidTransition):
 				response.Code, response.Message = "INVALID_TRANSITION", "moderation case outcome is already final or belongs to another actor"
+			case errors.Is(err, modmail.ErrAssigned), errors.Is(err, modmail.ErrClosed):
+				response.Code, response.Message = "INVALID_TRANSITION", "Modmail session is closed or assigned to another moderator"
+			case errors.Is(err, modmail.ErrNotFound):
+				response.Code, response.Message = "NOT_FOUND", "Modmail session does not exist"
+			case errors.Is(err, modmail.ErrIdempotency):
+				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
 			case errors.Is(err, storage.ErrOutcomeUnknown):
 				response.Code, response.Message = "COMMIT_UNKNOWN", "commit outcome is unknown; retry only with the same idempotency key"
-			case errors.Is(err, command.ErrInvalid), errors.Is(err, economy.ErrInvalidRequest), errors.Is(err, moderation.ErrInvalidRequest):
+			case errors.Is(err, command.ErrInvalid), errors.Is(err, economy.ErrInvalidRequest), errors.Is(err, moderation.ErrInvalidRequest), errors.Is(err, modmail.ErrInvalidRequest):
 				response.Code, response.Message = "INVALID_REQUEST", "command invocation is invalid"
 			default:
 				response.Code, response.Message = "UNAVAILABLE", "command execution is unavailable"
@@ -669,6 +676,15 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			response.CommandResult.ModerationCase = &v1.ModerationCase{GuildID: item.GuildID, Number: item.Number,
 				ActorID: item.ActorID, TargetID: item.TargetID, Action: string(item.Action), Reason: item.Reason,
 				Duration: item.Duration, CreatedAt: item.CreatedAt, Status: v1.ModerationCaseStatus(item.Status), CompletedAt: item.CompletedAt}
+		}
+		if item := result.ModmailSession; item != nil {
+			session := &v1.ModmailSession{GuildID: item.GuildID, MemberID: item.MemberID, Generation: item.Generation,
+				State: string(item.State), AssignedTo: item.AssignedTo, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt,
+				ClosedAt: item.ClosedAt, RecentEvents: make([]v1.ModmailSessionEvent, len(item.RecentEvents))}
+			for i, event := range item.RecentEvents {
+				session.RecentEvents[i] = v1.ModmailSessionEvent{Action: string(event.Action), Actor: event.Actor, At: event.At}
+			}
+			response.CommandResult.ModmailSession = session
 		}
 		return response
 	case "economy-balance":
@@ -1369,6 +1385,8 @@ func validCommandExecution(req v1.Request) bool {
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
 		validModerationPhase && validModerationOutcome && len(req.BankAction) <= 8 && len(req.ModerationAction) <= 32 && len(req.TargetID) <= 64 &&
 		len(req.Reason) <= 512 && req.DurationMS >= 0 && req.DurationMS <= int64((28*24*time.Hour)/time.Millisecond) &&
+		(req.ModmailAction == "" || req.ModmailAction == "get" || req.ModmailAction == "receive" || req.ModmailAction == "assign" ||
+			req.ModmailAction == "release" || req.ModmailAction == "close" || req.ModmailAction == "reopen") &&
 		(req.ModerationPhase != "complete" || req.ModerationOutcome != "") &&
 		(req.ModerationPhase == "complete" || req.ModerationOutcome == "")
 }

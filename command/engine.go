@@ -16,6 +16,7 @@ import (
 
 	"github.com/Reina-Kousaka1/NekoDB/economy"
 	"github.com/Reina-Kousaka1/NekoDB/moderation"
+	"github.com/Reina-Kousaka1/NekoDB/modmail"
 	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
@@ -51,6 +52,8 @@ const (
 	KindFashionCalendar = "boutique.calendar.v1"
 	// KindTransformation stores voluntary, temporary cosmetic looks per guild member.
 	KindTransformation = "persona.transformation.v1"
+	// KindModmailSession manages durable, privacy-minimal Modmail lifecycle state.
+	KindModmailSession = "modmail.session.v1"
 	maxDefinitionBytes = 8 << 10
 )
 
@@ -147,6 +150,7 @@ type Invocation struct {
 	TargetID             string
 	Reason               string
 	DurationMS           int64
+	ModmailAction        string
 	IdempotencyKey       string
 }
 
@@ -175,6 +179,7 @@ type Result struct {
 	ActiveCollection     *ActiveCollection             `json:"active_collection,omitempty"`
 	Transformation       *economy.Transformation       `json:"transformation,omitempty"`
 	TransformationActive bool                          `json:"transformation_active,omitempty"`
+	ModmailSession       *modmail.Session              `json:"modmail_session,omitempty"`
 }
 
 // Engine stores command definitions and delegates execution only to its
@@ -295,6 +300,11 @@ func ValidateDefinition(definition Definition) error {
 				return ErrInvalid
 			}
 			seen[variant.ID] = struct{}{}
+		}
+	case KindModmailSession:
+		if definition.CalendarCommand != "" || definition.Calendar != nil || definition.DailyReward != 0 || definition.RewardAmount != 0 ||
+			definition.CooldownMS != 0 || len(definition.Products) != 0 || len(definition.Transformations) != 0 {
+			return ErrInvalid
 		}
 	default:
 		return ErrInvalid
@@ -427,6 +437,9 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 	}
 	if definition.Kind != KindModerationCase && (invocation.ModerationAction != "" || invocation.ModerationPhase != "" ||
 		invocation.ModerationOutcome != "" || invocation.TargetID != "" || invocation.Reason != "" || invocation.DurationMS != 0) {
+		return Result{}, ErrInvalid
+	}
+	if definition.Kind != KindModmailSession && invocation.ModmailAction != "" {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindRefund && invocation.PurchaseReference != "" {
@@ -784,6 +797,39 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 			return Result{}, err
 		}
 		result.Duplicate, result.ModerationCase = duplicate, &recorded
+	case KindModmailSession:
+		if invocation.RecipientID == "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.ModerationAction != "" ||
+			invocation.IdempotencyKey == "" && invocation.ModmailAction != "get" {
+			return Result{}, ErrInvalid
+		}
+		sessionEngine, err := modmail.NewScoped(e.store, invocation.ApplicationID+"\x00"+invocation.Namespace)
+		if err != nil {
+			return Result{}, err
+		}
+		if invocation.ModmailAction == "get" {
+			if invocation.IdempotencyKey != "" {
+				return Result{}, ErrInvalid
+			}
+			session, found, getErr := sessionEngine.Get(invocation.GuildID, invocation.RecipientID)
+			if getErr != nil {
+				return Result{}, getErr
+			}
+			if !found {
+				return Result{}, modmail.ErrNotFound
+			}
+			result.ModmailSession = &session
+			break
+		}
+		action := modmail.Action(invocation.ModmailAction)
+		if !identifier.MatchString(invocation.IdempotencyKey) {
+			return Result{}, ErrInvalid
+		}
+		session, duplicate, transitionErr := sessionEngine.Transition(invocation.GuildID, invocation.UserID,
+			invocation.RecipientID, action, invocation.IdempotencyKey)
+		if transitionErr != nil {
+			return Result{}, transitionErr
+		}
+		result.Duplicate, result.ModmailSession = duplicate, &session
 	case KindWeekly, KindWork:
 		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
 			return Result{}, ErrInvalid

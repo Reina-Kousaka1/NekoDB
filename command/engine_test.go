@@ -9,6 +9,7 @@ import (
 
 	"github.com/Reina-Kousaka1/NekoDB/economy"
 	"github.com/Reina-Kousaka1/NekoDB/moderation"
+	"github.com/Reina-Kousaka1/NekoDB/modmail"
 	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
@@ -43,6 +44,7 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "pay", Version: 1, Kind: KindTransfer, Enabled: true},
 		{Name: "bank", Version: 1, Kind: KindBank, Enabled: true},
 		{Name: "moderation-case", Version: 1, Kind: KindModerationCase, Enabled: true},
+		{Name: "modmail", Version: 1, Kind: KindModmailSession, Enabled: true},
 	}
 	for _, definition := range valid {
 		if err := ValidateDefinition(definition); err != nil {
@@ -88,6 +90,68 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		if err := ValidateDefinition(definition); !errors.Is(err, ErrInvalid) {
 			t.Errorf("invalid definition %+v error=%v", definition, err)
 		}
+	}
+}
+
+func TestModmailCommandLifecycleIsDurableAndScoped(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "modmail-command.wal")
+	store := openCommandStore(t, path)
+	defer func() {
+		if store != nil {
+			_ = store.Close()
+		}
+	}()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition := Definition{Name: "modmail", Version: 1, Kind: KindModmailSession, Enabled: true}
+	if _, err := engine.PutDefinition("nekotori", "nekotori", definition); err != nil {
+		t.Fatal(err)
+	}
+	request := Invocation{ApplicationID: "nekotori", Namespace: "nekotori", Name: "modmail", GuildID: "100", UserID: "300",
+		RecipientID: "300", ModmailAction: "receive", IdempotencyKey: "500"}
+	opened, err := engine.Execute(request)
+	if err != nil || opened.ModmailSession == nil || opened.ModmailSession.Generation != 1 || opened.ModmailSession.State != "open" {
+		t.Fatalf("open=%+v err=%v", opened, err)
+	}
+	changedAction := request
+	changedAction.UserID, changedAction.ModmailAction = "900", "close"
+	if _, err := engine.Execute(changedAction); !errors.Is(err, modmail.ErrIdempotency) {
+		t.Fatalf("reused Modmail idempotency key with a different action: %v", err)
+	}
+	replay, err := engine.Execute(request)
+	if err != nil || !replay.Duplicate || replay.ModmailSession == nil || replay.ModmailSession.Generation != 1 {
+		t.Fatalf("replay=%+v err=%v", replay, err)
+	}
+	assign := Invocation{ApplicationID: "nekotori", Namespace: "nekotori", Name: "modmail", GuildID: "100", UserID: "900",
+		RecipientID: "300", ModmailAction: "assign", IdempotencyKey: "501"}
+	assigned, err := engine.Execute(assign)
+	if err != nil || assigned.ModmailSession == nil || assigned.ModmailSession.AssignedTo != "900" {
+		t.Fatalf("assigned=%+v err=%v", assigned, err)
+	}
+	assign.UserID, assign.IdempotencyKey = "901", "502"
+	if _, err := engine.Execute(assign); !errors.Is(err, modmail.ErrAssigned) {
+		t.Fatalf("second moderator assignment error=%v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store = nil
+	store = openCommandStore(t, path)
+	engine, err = New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := Invocation{ApplicationID: "nekotori", Namespace: "nekotori", Name: "modmail", GuildID: "100", UserID: "900",
+		RecipientID: "300", ModmailAction: "get"}
+	recovered, err := engine.Execute(query)
+	if err != nil || recovered.ModmailSession == nil || recovered.ModmailSession.AssignedTo != "900" || len(recovered.ModmailSession.RecentEvents) != 2 {
+		t.Fatalf("recovered=%+v err=%v", recovered, err)
+	}
+	query.GuildID = "101"
+	if _, err := engine.Execute(query); !errors.Is(err, modmail.ErrNotFound) {
+		t.Fatalf("cross-guild read error=%v", err)
 	}
 }
 
