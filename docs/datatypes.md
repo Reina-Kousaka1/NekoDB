@@ -71,9 +71,21 @@ unsorted persisted members are treated as corruption. Callers should include
 application and guild identifiers in set names. Do not write directly to the
 reserved `_datatype/set/` or `_datatype/set-result/` key prefixes.
 
+## Lists
+
+`datatype.NewLists(store)` creates a bounded byte-list view. `Lists.PushFront`
+and `Lists.PushBack` copy and add an item; `Lists.PopFront` and `Lists.PopBack`
+remove an item and return its value and a presence flag; `Lists.Items` returns a
+deep copy in front-to-back order. Lists are limited to 256 items, 64 KiB per
+item, and 1 MiB of encoded data. Each pop persists its exact item and presence
+result with the list mutation and receipt, so replay remains stable after
+subsequent pushes or pops. Empty lists are represented by an absent key. Do
+not write directly to the reserved `_datatype/list/` or
+`_datatype/list-result/` key prefixes.
+
 ## Remaining data types
 
-Persistent lists and sorted sets are not implemented yet. They must use
+Persistent sorted sets are not implemented yet. They must use
 transactional bounded operations and restart-recovery tests before being
 described as supported. NekoDB currently does not provide a general query
 planner or MVCC snapshots. Counters and hashes are local Go storage primitives

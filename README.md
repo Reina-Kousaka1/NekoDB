@@ -73,9 +73,9 @@ changes across collections sharing one store in a single WAL transaction.
 page and skips expired documents while advancing its cursor.
 
 The `datatype` package provides persistent signed 64-bit counters, bounded
-hashes, and bounded string sets. Mutations commit through the Store's
+hashes, string sets, and byte lists. Mutations commit through the Store's
 validated transaction path, with stable idempotent results for counter,
-hash-delete, and set membership operations. Lists and sorted sets remain
+hash-delete, set membership, and list-pop operations. Sorted sets remain
 unimplemented.
 
 Not implemented yet: MVCC,
