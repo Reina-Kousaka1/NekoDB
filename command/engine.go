@@ -73,27 +73,29 @@ var nailColor = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
 // Definition describes a supported business operation without executable code.
 // Version must increase whenever a stored definition changes.
 type Definition struct {
-	Name         string           `json:"name"`
-	Version      uint64           `json:"version"`
-	Kind         string           `json:"kind"`
-	Enabled      bool             `json:"enabled"`
-	DailyReward  int64            `json:"daily_reward,omitempty"`
-	RewardAmount int64            `json:"reward_amount,omitempty"`
-	CooldownMS   int64            `json:"cooldown_ms,omitempty"`
-	Products     []Product        `json:"products,omitempty"`
-	Calendar     *FashionCalendar `json:"calendar,omitempty"`
+	Name            string           `json:"name"`
+	Version         uint64           `json:"version"`
+	Kind            string           `json:"kind"`
+	Enabled         bool             `json:"enabled"`
+	DailyReward     int64            `json:"daily_reward,omitempty"`
+	RewardAmount    int64            `json:"reward_amount,omitempty"`
+	CooldownMS      int64            `json:"cooldown_ms,omitempty"`
+	Products        []Product        `json:"products,omitempty"`
+	CalendarCommand string           `json:"calendar_command,omitempty"`
+	Calendar        *FashionCalendar `json:"calendar,omitempty"`
 }
 
 // Product defines a fixed or stock-dependent catalog entry for a purchase command.
 type Product struct {
-	ID         string             `json:"id"`
-	Name       string             `json:"name"`
-	Price      int64              `json:"price"`
-	StockLimit int64              `json:"stock_limit,omitempty"`
-	Pricing    *economy.PriceRule `json:"pricing,omitempty"`
-	Slot       string             `json:"slot,omitempty"`
-	Category   string             `json:"category,omitempty"`
-	NailDesign *v1.NailDesign     `json:"nail_design,omitempty"`
+	ID           string             `json:"id"`
+	Name         string             `json:"name"`
+	Price        int64              `json:"price"`
+	StockLimit   int64              `json:"stock_limit,omitempty"`
+	Pricing      *economy.PriceRule `json:"pricing,omitempty"`
+	CollectionID string             `json:"collection_id,omitempty"`
+	Slot         string             `json:"slot,omitempty"`
+	Category     string             `json:"category,omitempty"`
+	NailDesign   *v1.NailDesign     `json:"nail_design,omitempty"`
 }
 
 // CatalogEntry is a configured product with stock availability from one
@@ -104,6 +106,7 @@ type CatalogEntry struct {
 	Price          int64          `json:"price"`
 	StockLimit     int64          `json:"stock_limit,omitempty"`
 	RemainingStock int64          `json:"remaining_stock,omitempty"`
+	CollectionID   string         `json:"collection_id,omitempty"`
 	Slot           string         `json:"slot,omitempty"`
 	Category       string         `json:"category,omitempty"`
 	NailDesign     *v1.NailDesign `json:"nail_design,omitempty"`
@@ -179,6 +182,10 @@ func ValidateDefinition(definition Definition) error {
 	if !commandName.MatchString(definition.Name) || definition.Version == 0 {
 		return ErrInvalid
 	}
+	if definition.CalendarCommand != "" && (definition.Kind != KindPurchase || !commandName.MatchString(definition.CalendarCommand) ||
+		definition.CalendarCommand == definition.Name) {
+		return ErrInvalid
+	}
 	if definition.Kind != KindFashionCalendar && definition.Calendar != nil {
 		return ErrInvalid
 	}
@@ -204,9 +211,11 @@ func ValidateDefinition(definition Definition) error {
 			return ErrInvalid
 		}
 		seen := make(map[string]struct{}, len(definition.Products))
+		hasExclusiveProduct := false
 		for _, product := range definition.Products {
 			if !productID.MatchString(product.ID) || !validProductName(product.Name) ||
 				!economy.ValidatePurchasePricing(product.Price, product.StockLimit, product.Pricing) ||
+				(product.CollectionID != "" && !productID.MatchString(product.CollectionID)) ||
 				product.StockLimit < 0 || product.StockLimit > economy.MaxCatalogStockLimit || product.Slot != "" ||
 				!validProductCategory(product.Category, product.NailDesign) {
 				return ErrInvalid
@@ -215,9 +224,13 @@ func ValidateDefinition(definition Definition) error {
 				return ErrInvalid
 			}
 			seen[product.ID] = struct{}{}
+			hasExclusiveProduct = hasExclusiveProduct || product.CollectionID != ""
+		}
+		if hasExclusiveProduct != (definition.CalendarCommand != "") {
+			return ErrInvalid
 		}
 	case KindWardrobe:
-		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 ||
+		if definition.CalendarCommand != "" || definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 ||
 			len(definition.Products) == 0 || len(definition.Products) > 64 {
 			return ErrInvalid
 		}
@@ -233,19 +246,19 @@ func ValidateDefinition(definition Definition) error {
 			seen[product.ID] = struct{}{}
 		}
 	case KindInventory, KindRefund:
-		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 || len(definition.Products) != 0 {
+		if definition.CalendarCommand != "" || definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 || len(definition.Products) != 0 {
 			return ErrInvalid
 		}
 	case KindBalance, KindProfile, KindTransfer, KindBank:
-		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 || len(definition.Products) != 0 {
+		if definition.CalendarCommand != "" || definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 || len(definition.Products) != 0 {
 			return ErrInvalid
 		}
 	case KindModerationCase:
-		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 || len(definition.Products) != 0 {
+		if definition.CalendarCommand != "" || definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 || len(definition.Products) != 0 {
 			return ErrInvalid
 		}
 	case KindFashionCalendar:
-		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 || len(definition.Products) != 0 ||
+		if definition.CalendarCommand != "" || definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 || len(definition.Products) != 0 ||
 			definition.Calendar == nil || definition.Calendar.Validate() != nil {
 			return ErrInvalid
 		}
@@ -386,6 +399,21 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		return Result{}, ErrInvalid
 	}
 	result := Result{Name: definition.Name, DefinitionVersion: definition.Version, Kind: definition.Kind}
+	activeCollectionID := ""
+	if definition.Kind == KindPurchase && definition.CalendarCommand != "" {
+		calendarDefinition, exists, err := e.Definition(invocation.ApplicationID, invocation.Namespace, definition.CalendarCommand)
+		if err != nil {
+			return Result{}, err
+		}
+		if !exists || !calendarDefinition.Enabled || calendarDefinition.Kind != KindFashionCalendar || calendarDefinition.Calendar == nil {
+			return Result{}, ErrInvalid
+		}
+		active, err := calendarDefinition.Calendar.EvaluateForGuild(e.now(), invocation.GuildID)
+		if err != nil {
+			return Result{}, err
+		}
+		activeCollectionID = active.CollectionID
+	}
 	dailyConfig := economy.DailyConfig{Reward: 1, Cooldown: time.Millisecond, DefinitionVersion: definition.Version}
 	if definition.Kind == KindDaily {
 		dailyConfig = economy.DailyConfig{Reward: definition.DailyReward, Cooldown: time.Duration(definition.CooldownMS) * time.Millisecond,
@@ -549,19 +577,27 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 			if invocation.IdempotencyKey != "" {
 				return Result{}, ErrInvalid
 			}
-			products := make([]economy.PurchaseConfig, len(definition.Products))
-			for i, product := range definition.Products {
-				products[i] = economy.PurchaseConfig{ItemID: product.ID, Name: product.Name, Price: product.Price, Pricing: product.Pricing,
-					StockLimit: product.StockLimit, DefinitionVersion: definition.Version}
+			visibleProducts := make([]Product, 0, len(definition.Products))
+			products := make([]economy.PurchaseConfig, 0, len(definition.Products))
+			for _, product := range definition.Products {
+				if product.CollectionID != "" && product.CollectionID != activeCollectionID {
+					continue
+				}
+				visibleProducts = append(visibleProducts, product)
+				products = append(products, economy.PurchaseConfig{ItemID: product.ID, Name: product.Name, Price: product.Price,
+					Pricing: product.Pricing, StockLimit: product.StockLimit, DefinitionVersion: definition.Version})
 			}
-			availability, err := economyEngine.CatalogAvailability(invocation.GuildID, products)
-			if err != nil {
-				return Result{}, err
+			availability := make([]economy.StockAvailability, 0, len(products))
+			if len(products) > 0 {
+				availability, err = economyEngine.CatalogAvailability(invocation.GuildID, products)
+				if err != nil {
+					return Result{}, err
+				}
 			}
-			result.Catalog = make([]CatalogEntry, len(definition.Products))
-			for i, product := range definition.Products {
+			result.Catalog = make([]CatalogEntry, len(visibleProducts))
+			for i, product := range visibleProducts {
 				result.Catalog[i] = CatalogEntry{ID: product.ID, Name: product.Name, Price: availability[i].Price,
-					StockLimit: product.StockLimit, RemainingStock: availability[i].Remaining,
+					StockLimit: product.StockLimit, RemainingStock: availability[i].Remaining, CollectionID: product.CollectionID,
 					Category: product.Category, NailDesign: cloneNailDesign(product.NailDesign)}
 			}
 			sort.Slice(result.Catalog, func(i, j int) bool { return result.Catalog[i].ID < result.Catalog[j].ID })
@@ -581,7 +617,8 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 			return Result{}, economy.ErrItemNotFound
 		}
 		purchase, err := economyEngine.Purchase(invocation.GuildID, invocation.UserID, invocation.IdempotencyKey,
-			economy.PurchaseConfig{ItemID: selected.ID, Name: selected.Name, Price: selected.Price, Pricing: selected.Pricing, StockLimit: selected.StockLimit,
+			economy.PurchaseConfig{ItemID: selected.ID, Name: selected.Name, Price: selected.Price, Pricing: selected.Pricing,
+				AvailabilityRequired: selected.CollectionID != "", Available: selected.CollectionID == activeCollectionID, StockLimit: selected.StockLimit,
 				DefinitionVersion: definition.Version})
 		if err != nil {
 			return Result{}, err

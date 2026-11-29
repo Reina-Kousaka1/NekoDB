@@ -92,15 +92,16 @@ type SortedSetEntry struct {
 // CommandDefinition is the bounded, data-only command schema accepted by the
 // native command engine. Its Kind must match a compiled operation.
 type CommandDefinition struct {
-	Name         string           `json:"name"`
-	Version      uint64           `json:"version"`
-	Kind         string           `json:"kind"`
-	Enabled      bool             `json:"enabled"`
-	DailyReward  int64            `json:"daily_reward,omitempty"`
-	RewardAmount int64            `json:"reward_amount,omitempty"`
-	CooldownMS   int64            `json:"cooldown_ms,omitempty"`
-	Products     []CatalogProduct `json:"products,omitempty"`
-	Calendar     *FashionCalendar `json:"calendar,omitempty"`
+	Name            string           `json:"name"`
+	Version         uint64           `json:"version"`
+	Kind            string           `json:"kind"`
+	Enabled         bool             `json:"enabled"`
+	DailyReward     int64            `json:"daily_reward,omitempty"`
+	RewardAmount    int64            `json:"reward_amount,omitempty"`
+	CooldownMS      int64            `json:"cooldown_ms,omitempty"`
+	Products        []CatalogProduct `json:"products,omitempty"`
+	CalendarCommand string           `json:"calendar_command,omitempty"`
+	Calendar        *FashionCalendar `json:"calendar,omitempty"`
 }
 
 // FashionCalendar is the bounded data contract for a configured collection schedule.
@@ -174,6 +175,7 @@ type CatalogProduct struct {
 	Price          int64       `json:"price"`
 	StockLimit     int64       `json:"stock_limit,omitempty"`
 	Pricing        *PriceRule  `json:"pricing,omitempty"`
+	CollectionID   string      `json:"collection_id,omitempty"`
 	RemainingStock int64       `json:"remaining_stock,omitempty"`
 	Slot           string      `json:"slot,omitempty"`
 	Category       string      `json:"category,omitempty"`

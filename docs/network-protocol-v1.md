@@ -219,8 +219,12 @@ rules can also be scoped to a guild and match season, local weekday, time
 segment, and/or an explicitly configured event. The highest priority matching
 rule wins, with collection ID as a stable tie-break. The result is recomputed
 from the current instant, so restarts do not reset or shift a rotation timer.
-This command reports the selected collection; it does not yet gate purchase
-availability or mutate catalog definitions.
+A purchase definition may name one calendar command and assign selected
+products to collection IDs. The catalog then exposes only unscoped products
+and products in the guild's active collection. A new purchase of an inactive
+collection item is rejected; an already committed idempotent retry still
+returns its original receipt after the collection changes. Availability uses
+the active versioned calendar definition but does not mutate catalog data.
 
 Command definitions are stored separately for each application identity and
 namespace. Only `admin` principals with the explicit `command-register`

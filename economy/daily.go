@@ -132,12 +132,14 @@ type ExperienceResult struct {
 
 // PurchaseConfig defines one catalog item and the version that authorizes it.
 type PurchaseConfig struct {
-	ItemID            string
-	Name              string
-	Price             int64
-	StockLimit        int64
-	Pricing           *PriceRule
-	DefinitionVersion uint64
+	ItemID               string
+	Name                 string
+	Price                int64
+	StockLimit           int64
+	Pricing              *PriceRule
+	AvailabilityRequired bool
+	Available            bool
+	DefinitionVersion    uint64
 }
 
 // PriceRule adjusts a limited-stock item's price by Step for each prior sale,
@@ -674,6 +676,9 @@ func (e *Engine) Purchase(guildID, userID, requestID string, config PurchaseConf
 	}
 	var result PurchaseResult
 	receipt, err := e.store.Transact(txID, fingerprint, func(tx storage.ReadTx) ([]storage.Mutation, error) {
+		if config.AvailabilityRequired && !config.Available {
+			return nil, ErrItemNotFound
+		}
 		var current account
 		if encoded, ok := tx.Get(accountKey); ok && json.Unmarshal(encoded, &current) != nil {
 			return nil, storage.ErrCorrupt

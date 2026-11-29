@@ -227,11 +227,12 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	experienceDefinition := v1.CommandDefinition{Name: "experience", Version: 1, Kind: "economy.experience.v1", Enabled: true,
 		RewardAmount: 10, CooldownMS: int64(time.Minute / time.Millisecond)}
 	purchaseDefinition := v1.CommandDefinition{Name: "buy", Version: 1, Kind: "economy.purchase.v1", Enabled: true,
+		CalendarCommand: "collection",
 		Products: []v1.CatalogProduct{{ID: "dynamic-cup", Name: "Dynamic Tea Cup", Price: 10, StockLimit: 5,
 			Pricing: &v1.PriceRule{Step: 2, Floor: 5, Ceiling: 20}},
 			{ID: "tea-cup", Name: "Royal Tea Cup", Price: 30},
 			{ID: "storybook", Name: "Storybook", Price: 45},
-			{ID: "zz-nails", Name: "Ribbon Nails", Price: 40, Category: "nails",
+			{ID: "zz-nails", Name: "Ribbon Nails", Price: 40, CollectionID: "always", Category: "nails",
 				NailDesign: &v1.NailDesign{Colors: []string{"#B7D6F2"}, Shape: "almond", Length: "short",
 					Design: "Ribbon shimmer", Finish: "pearl", Rarity: "rare", Season: "winter"}}}}
 	inventoryDefinition := v1.CommandDefinition{Name: "inventory", Version: 1, Kind: "economy.inventory.v1", Enabled: true}
@@ -239,11 +240,13 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		Products: []v1.CatalogProduct{{ID: "tea-cup", Name: "Royal Tea Cup", Slot: "accessory"}}}
 	calendarDefinition := v1.CommandDefinition{Name: "collection", Version: 1, Kind: "boutique.calendar.v1", Enabled: true,
 		Calendar: &v1.FashionCalendar{TimeZone: "Europe/Berlin", Region: "de", DefaultCollection: "everyday",
+			Guilds:  []v1.GuildCalendarSettings{{GuildID: "guild-rotated", TimeZone: "Europe/Berlin", DefaultCollection: "autumn"}},
 			Seasons: []v1.SeasonRange{{Name: "winter", StartDate: "10-01", EndDate: "03-31"}},
 			Segments: []v1.DaySegment{{Name: "day", StartTime: "06:00", EndTime: "18:00"},
 				{Name: "evening", StartTime: "18:00", EndTime: "22:00"}, {Name: "night", StartTime: "22:00", EndTime: "06:00"}},
 			Events: []v1.CalendarEvent{{ID: "halloween", Name: "Halloween", Date: "2026-10-31", Region: "de"}},
-			Rules:  []v1.CollectionRule{{CollectionID: "always", Name: "Royal Season", Priority: 100}}}}
+			Rules: []v1.CollectionRule{{CollectionID: "always", Name: "Royal Season", Priority: 100},
+				{GuildID: "guild-rotated", CollectionID: "autumn", Name: "Autumn Capsule", Priority: 200}}}}
 	moderationDefinition := v1.CommandDefinition{Name: "moderation-case", Version: 1, Kind: "moderation.case.v1", Enabled: true}
 	for _, definition := range []v1.CommandDefinition{balanceDefinition, profileDefinition, purchaseDefinition, inventoryDefinition,
 		wardrobeDefinition, calendarDefinition, moderationDefinition} {
@@ -341,8 +344,20 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	catalog, err := db.ExecuteCatalog(ctx, "test", "buy", "guild-command", "user-command", "catalog-read-1")
 	if err != nil || len(catalog) != 4 || catalog[0].ID != "dynamic-cup" || catalog[0].Price != 10 ||
 		catalog[1].ID != "storybook" || catalog[2].ID != "tea-cup" ||
-		catalog[3].Category != "nails" || catalog[3].NailDesign == nil || catalog[3].NailDesign.Finish != "pearl" {
+		catalog[3].Category != "nails" || catalog[3].CollectionID != "always" || catalog[3].NailDesign == nil || catalog[3].NailDesign.Finish != "pearl" {
 		t.Fatalf("catalog=%+v err=%v", catalog, err)
+	}
+	rotatedCatalog, err := db.ExecuteCatalog(ctx, "test", "buy", "guild-rotated", "user-command", "catalog-read-rotated")
+	if err != nil || len(rotatedCatalog) != 3 {
+		t.Fatalf("guild collection catalog=%+v err=%v", rotatedCatalog, err)
+	}
+	if _, err := db.ExecuteCommand(ctx, "test", "daily", "guild-rotated", "user-command", "", 0,
+		"fund-rotated-guild", "fund-rotated-guild"); err != nil {
+		t.Fatalf("fund rotated guild purchase check: %v", err)
+	}
+	if _, err := db.ExecuteCommandWithItem(ctx, "test", "buy", "guild-rotated", "user-command", "zz-nails",
+		"inactive-nail-purchase", "inactive-nail-purchase"); err == nil || !strings.Contains(err.Error(), "ITEM_NOT_FOUND") {
+		t.Fatalf("inactive collection purchase error=%v", err)
 	}
 	collection, err := db.ExecuteCommand(ctx, "test", "collection", "guild-command", "user-command", "", 0,
 		"collection-request-1", "")

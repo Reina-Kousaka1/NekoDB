@@ -481,7 +481,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		duplicate, err := s.commands.PutDefinition(req.TargetApplicationID, req.Namespace, command.Definition{
 			Name: definition.Name, Version: definition.Version, Kind: definition.Kind, Enabled: definition.Enabled,
 			DailyReward: definition.DailyReward, RewardAmount: definition.RewardAmount, CooldownMS: definition.CooldownMS,
-			Products: commandProducts(definition.Products), Calendar: commandCalendar(definition.Calendar),
+			Products: commandProducts(definition.Products), CalendarCommand: definition.CalendarCommand, Calendar: commandCalendar(definition.Calendar),
 		})
 		if err != nil {
 			switch {
@@ -607,7 +607,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			for i, product := range result.Catalog {
 				response.CommandResult.Catalog[i] = v1.CatalogProduct{ID: product.ID, Name: product.Name, Price: product.Price,
 					StockLimit: product.StockLimit, RemainingStock: product.RemainingStock,
-					Category: product.Category, NailDesign: product.NailDesign}
+					CollectionID: product.CollectionID, Category: product.Category, NailDesign: product.NailDesign}
 			}
 		}
 		if result.Inventory != nil {
@@ -1340,7 +1340,7 @@ func commandProducts(products []v1.CatalogProduct) []command.Product {
 			pricing = &economy.PriceRule{Step: product.Pricing.Step, Floor: product.Pricing.Floor, Ceiling: product.Pricing.Ceiling}
 		}
 		result[i] = command.Product{ID: product.ID, Name: product.Name, Price: product.Price, Pricing: pricing, StockLimit: product.StockLimit,
-			Slot: product.Slot, Category: product.Category, NailDesign: product.NailDesign}
+			CollectionID: product.CollectionID, Slot: product.Slot, Category: product.Category, NailDesign: product.NailDesign}
 	}
 	return result
 }

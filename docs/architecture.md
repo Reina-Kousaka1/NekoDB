@@ -102,6 +102,10 @@ and compatibility references only.
   recurring month/day seasons, explicit regional event dates, and guild-specific
   time-zone/default overrides. It is read-only and deterministic at a given
   instant; changing a definition requires an authorized versioned registration.
+  Purchase definitions may reference a calendar command and scope products to
+  collection IDs. Catalog reads filter by the active guild collection, and new
+  purchases fail closed when that collection is inactive. A committed replay
+  still returns its original receipt after a rotation.
 - Experience awards atomically update the guild-scoped account, award history,
   and durable idempotency receipt. The configured award is fixed per event,
   and command definitions enforce at least a 60-second per-user cooldown.

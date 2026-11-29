@@ -73,6 +73,9 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 			Products: []Product{{ID: "invalid-bounds", Name: "Limited Item", Price: 10, StockLimit: 10, Pricing: &economy.PriceRule{Step: 1, Floor: 11, Ceiling: 20}}}},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true,
 			Products: []Product{{ID: "invalid-step", Name: "Limited Item", Price: 10, StockLimit: 10, Pricing: &economy.PriceRule{Step: 0, Floor: 5, Ceiling: 20}}}},
+		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true,
+			Products: []Product{{ID: "orphaned-collection", Name: "Limited Item", Price: 10, CollectionID: "winter-capsule"}}},
+		{Name: "balance", Version: 1, Kind: KindBalance, Enabled: true, CalendarCommand: "collection"},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "nail", Name: "Nail", Price: 1, Category: "nails"}}},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "nail", Name: "Nail", Price: 1,
 			Category: "nails", NailDesign: &v1.NailDesign{Colors: []string{"red"}, Shape: "almond", Length: "short", Design: "Bright", Finish: "glossy", Rarity: "common"}}}},
@@ -174,6 +177,63 @@ func TestLimitedStockPricingIsDisplayedChargedAndIdempotent(t *testing.T) {
 	}
 	if got := catalog("guild-2", "alice").Price; got != 10 {
 		t.Fatalf("pricing leaked between guilds: price=%d", got)
+	}
+}
+
+func TestFashionCalendarGatesExclusiveCatalogItemsWithoutBreakingReplays(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "collection-gating.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, time.January, 15, 12, 0, 0, 0, time.UTC)
+	engine.now = func() time.Time { return now }
+	definitions := []Definition{
+		{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 100, CooldownMS: int64(24 * time.Hour / time.Millisecond)},
+		{Name: "collection", Version: 1, Kind: KindFashionCalendar, Enabled: true,
+			Calendar: &FashionCalendar{TimeZone: "UTC", DefaultCollection: "everyday",
+				Seasons: []SeasonRange{{Name: "winter", StartDate: "10-01", EndDate: "03-31"}},
+				Segments: []DaySegment{{Name: "day", StartTime: "06:00", EndTime: "18:00"},
+					{Name: "evening", StartTime: "18:00", EndTime: "22:00"}, {Name: "night", StartTime: "22:00", EndTime: "06:00"}},
+				Rules: []CollectionRule{{CollectionID: "winter-capsule", Name: "Winter Capsule", Priority: 10, Season: "winter"}}}},
+		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, CalendarCommand: "collection",
+			Products: []Product{{ID: "everyday-bow", Name: "Everyday Bow", Price: 5},
+				{ID: "winter-scarf", Name: "Winter Scarf", Price: 15, StockLimit: 2, CollectionID: "winter-capsule"}}},
+	}
+	for _, definition := range definitions {
+		if _, err := engine.PutDefinition("nekotori", "boutique", definition); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "daily",
+		GuildID: "guild-1", UserID: "member-1", IdempotencyKey: "daily-member"}); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "buy",
+		GuildID: "guild-1", UserID: "member-1"})
+	if err != nil || len(catalog.Catalog) != 2 || catalog.Catalog[1].ID != "winter-scarf" || catalog.Catalog[1].CollectionID != "winter-capsule" {
+		t.Fatalf("winter catalog=%+v err=%v", catalog.Catalog, err)
+	}
+	purchase, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "buy",
+		GuildID: "guild-1", UserID: "member-1", ItemID: "winter-scarf", IdempotencyKey: "winter-purchase"})
+	if err != nil || purchase.Purchase == nil || purchase.Purchase.Price != 15 {
+		t.Fatalf("winter purchase=%+v err=%v", purchase.Purchase, err)
+	}
+	now = time.Date(2026, time.July, 15, 12, 0, 0, 0, time.UTC)
+	catalog, err = engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "buy",
+		GuildID: "guild-1", UserID: "member-1"})
+	if err != nil || len(catalog.Catalog) != 1 || catalog.Catalog[0].ID != "everyday-bow" {
+		t.Fatalf("summer catalog=%+v err=%v", catalog.Catalog, err)
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "buy",
+		GuildID: "guild-1", UserID: "member-1", ItemID: "winter-scarf", IdempotencyKey: "new-summer-purchase"}); !errors.Is(err, economy.ErrItemNotFound) {
+		t.Fatalf("inactive collection purchase error=%v", err)
+	}
+	replay, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "buy",
+		GuildID: "guild-1", UserID: "member-1", ItemID: "winter-scarf", IdempotencyKey: "winter-purchase"})
+	if err != nil || replay.Purchase == nil || !replay.Purchase.Duplicate || replay.Purchase.Price != 15 {
+		t.Fatalf("winter purchase replay after rotation=%+v err=%v", replay.Purchase, err)
 	}
 }
 
