@@ -62,6 +62,11 @@ scores, err := users.FindRange("score",
   ordering is boolean, integer, string. Fractional and out-of-range numbers
   are rejected for range-indexed fields, and bounds should use `json.Number`
   for numeric values.
+- `Collection.VerifyIndexes` compares the persisted schema and all secondary,
+  unique, and range entries with collection documents in one consistent read
+  view. It reports counters without returning identifiers or values. The check
+  is read-only and takes time proportional to the collection and its indexes;
+  it diagnoses inconsistencies but does not repair them.
 - Collection schema is persisted on first open and must match on subsequent
   opens. There is not yet a schema migration or index rebuild facility.
 - `Apply` atomically mutates several documents in one collection, up to the
