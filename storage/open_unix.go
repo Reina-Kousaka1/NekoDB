@@ -34,6 +34,28 @@ func openExistingStoreFile(path string) (*os.File, error) {
 	return file, nil
 }
 
+func openReadOnlyRegularFile(path string) (*os.File, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open regular file without following symlinks: %w", err)
+	}
+	file := os.NewFile(uintptr(fd), path)
+	if file == nil {
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("open returned an invalid file handle")
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("inspect opened file: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, fmt.Errorf("path must be a regular non-symlink file")
+	}
+	return file, nil
+}
+
 func secureStoreFile(file *os.File) error {
 	return file.Chmod(0o600)
 }

@@ -109,6 +109,46 @@ func TestStandaloneBackupRestoreWithoutSourceStore(t *testing.T) {
 	}
 }
 
+func TestBackupReadersRejectSymlinkPaths(t *testing.T) {
+	root := t.TempDir()
+	source, err := Open(filepath.Join(root, "source.wal"), testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.Commit("backup-symlink-seed", []Mutation{{Key: "synthetic", Value: []byte("value")}}); err != nil {
+		_ = source.Close()
+		t.Fatal(err)
+	}
+	backupPath := filepath.Join(root, "valid.backup")
+	if _, err := source.CreateBackup(backupPath, testKey()); err != nil {
+		_ = source.Close()
+		t.Fatal(err)
+	}
+	if err := source.Close(); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(root, "backup-link")
+	if err := os.Symlink(backupPath, linkPath); err != nil {
+		t.Skipf("symlinks are unavailable in this environment: %v", err)
+	}
+	if _, err := VerifyBackup(linkPath, testKey()); !errors.Is(err, ErrBackupCorrupt) {
+		t.Fatalf("VerifyBackup followed symlink: %v", err)
+	}
+	if _, err := RestoreBackup(linkPath, filepath.Join(root, "restored.wal"), testKey()); !errors.Is(err, ErrBackupCorrupt) {
+		t.Fatalf("RestoreBackup followed symlink: %v", err)
+	}
+}
+
+func TestBackupReadersRejectDirectoryPaths(t *testing.T) {
+	root := t.TempDir()
+	if _, err := VerifyBackup(root, testKey()); !errors.Is(err, ErrBackupCorrupt) {
+		t.Fatalf("VerifyBackup accepted a directory: %v", err)
+	}
+	if _, err := RestoreBackup(root, filepath.Join(root, "restored.wal"), testKey()); !errors.Is(err, ErrBackupCorrupt) {
+		t.Fatalf("RestoreBackup accepted a directory: %v", err)
+	}
+}
+
 func TestCreateBackupRejectsExternallyCorruptedWALBeforePublication(t *testing.T) {
 	root := t.TempDir()
 	sourcePath := filepath.Join(root, "store.wal")

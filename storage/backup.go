@@ -160,7 +160,7 @@ func VerifyBackup(path string, masterKey []byte) (BackupInfo, error) {
 	if len(masterKey) != 32 {
 		return BackupInfo{}, ErrInvalidKey
 	}
-	file, err := os.Open(path)
+	file, err := openReadOnlyRegularFile(path)
 	if err != nil {
 		return BackupInfo{}, ErrBackupCorrupt
 	}
@@ -231,7 +231,7 @@ func RestoreBackup(backupPath, destination string, masterKey []byte) (BackupInfo
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return BackupInfo{}, fmt.Errorf("inspect restore destination: %w", err)
 	}
-	backup, err := os.Open(backupPath)
+	backup, err := openReadOnlyRegularFile(backupPath)
 	if err != nil {
 		return BackupInfo{}, ErrBackupCorrupt
 	}

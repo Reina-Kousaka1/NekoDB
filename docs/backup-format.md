@@ -13,6 +13,13 @@ while no daemon owns the source WAL, because the exclusive storage lock is
 intentional. It refuses a missing/non-regular source and never replaces an
 existing backup. `restore` publishes only to a new destination.
 
+`verify` and `restore` open the artifact through a no-follow regular-file
+reader. Unix builds use `O_NOFOLLOW`; Windows builds open the reparse point
+itself and reject reparse points and directories. The opened handle is used for
+the entire authentication and restore pass, so replacing the pathname after
+open does not redirect the reader. Parent-directory trust and hard-link
+ownership remain filesystem responsibilities.
+
 The `command` subcommand writes one versioned built-in command definition to an
 existing store while holding its normal exclusive file lock. The database
 process must be stopped; a running process causes registration to fail with
