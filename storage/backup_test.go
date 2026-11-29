@@ -109,6 +109,81 @@ func TestStandaloneBackupRestoreWithoutSourceStore(t *testing.T) {
 	}
 }
 
+func FuzzVerifyBackup(f *testing.F) {
+	f.Add([]byte{})
+	f.Add([]byte("NEKOBK01"))
+	f.Add(makeFuzzBackup(f))
+
+	f.Fuzz(func(t *testing.T, artifact []byte) {
+		// Keep fuzz cases small; the format's full 256 MiB bound is covered by
+		// regular size-limit tests rather than allocating that amount per input.
+		if len(artifact) > 1<<20 {
+			t.Skip()
+		}
+		path := filepath.Join(t.TempDir(), "candidate.nekobak")
+		if err := os.WriteFile(path, artifact, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = VerifyBackup(path, testKey())
+	})
+}
+
+func FuzzRestoreBackup(f *testing.F) {
+	f.Add([]byte{})
+	f.Add(makeFuzzBackup(f))
+
+	f.Fuzz(func(t *testing.T, artifact []byte) {
+		if len(artifact) > 1<<20 {
+			t.Skip()
+		}
+		dir := t.TempDir()
+		backupPath := filepath.Join(dir, "candidate.nekobak")
+		destination := filepath.Join(dir, "restored.wal")
+		if err := os.WriteFile(backupPath, artifact, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, restoreErr := RestoreBackup(backupPath, destination, testKey())
+		if restoreErr != nil {
+			if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("failed restore left a destination behind: %v", err)
+			}
+			return
+		}
+		store, err := Open(destination, testKey())
+		if err != nil {
+			t.Fatalf("successful restore could not be reopened: %v", err)
+		}
+		if err := store.Close(); err != nil {
+			t.Fatalf("restored store could not close cleanly: %v", err)
+		}
+	})
+}
+
+func makeFuzzBackup(f *testing.F) []byte {
+	f.Helper()
+	dir := f.TempDir()
+	store, err := Open(filepath.Join(dir, "source.wal"), testKey())
+	if err != nil {
+		f.Fatal(err)
+	}
+	if _, err := store.Commit("fuzz-backup-seed", []Mutation{{Key: "seed", Value: []byte("synthetic")}}); err != nil {
+		_ = store.Close()
+		f.Fatal(err)
+	}
+	if _, err := store.CreateBackup(filepath.Join(dir, "seed.nekobak"), testKey()); err != nil {
+		_ = store.Close()
+		f.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		f.Fatal(err)
+	}
+	seed, err := os.ReadFile(filepath.Join(dir, "seed.nekobak"))
+	if err != nil {
+		f.Fatal(err)
+	}
+	return seed
+}
+
 func TestBackupReadersRejectSymlinkPaths(t *testing.T) {
 	root := t.TempDir()
 	source, err := Open(filepath.Join(root, "source.wal"), testKey())
