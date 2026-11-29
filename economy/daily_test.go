@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -110,6 +111,132 @@ func TestLedgerPagesAreAtomicNewestFirstAndGuildIsolated(t *testing.T) {
 	}
 	if _, _, _, err := engine.LedgerPage("guild-1", "user-1", otherUser[0].ID, 10); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("cross-user cursor error=%v", err)
+	}
+}
+
+func TestReconcileWalletVerifiesLedgerBalancesAndPersistence(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "reconcile.wal")
+	store, engine := openTestEngine(t, path, &now)
+	if _, err := engine.ClaimDaily("guild-1", "user-1", "daily-audit"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Purchase("guild-1", "user-1", "purchase-audit", PurchaseConfig{
+		ItemID: "ribbon", Name: "Ribbon", Price: 25, DefinitionVersion: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.MoveBank("deposit", "guild-1", "user-1", 20, "bank-audit", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Transfer("guild-1", "user-1", "user-2", 5, "transfer-audit"); err != nil {
+		t.Fatal(err)
+	}
+	report, err := engine.ReconcileWallet("guild-1", "user-1")
+	if err != nil || !report.Consistent || report.LedgerEntries != 4 || report.WalletBalance != 50 || report.BankBalance != 20 {
+		t.Fatalf("reconciliation=%+v err=%v", report, err)
+	}
+	recipient, err := engine.ReconcileWallet("guild-1", "user-2")
+	if err != nil || !recipient.Consistent || recipient.LedgerEntries != 1 || recipient.WalletBalance != 5 {
+		t.Fatalf("recipient reconciliation=%+v err=%v", recipient, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store, engine = openTestEngine(t, path, &now)
+	defer store.Close()
+	report, err = engine.ReconcileWallet("guild-1", "user-1")
+	if err != nil || !report.Consistent || report.LedgerEntries != 4 {
+		t.Fatalf("reopened reconciliation=%+v err=%v", report, err)
+	}
+}
+
+func TestReconcileWalletFailsClosedOnBalanceMismatchAndMissingHistory(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "reconcile-mismatch.wal"), &now)
+	defer store.Close()
+	if _, err := engine.ClaimDaily("guild-1", "user-1", "daily-audit"); err != nil {
+		t.Fatal(err)
+	}
+	accountKey := engine.key("account:guild-1:user-1")
+	if _, err := store.Transact("tamper-account", strings.Repeat("b", 64), func(tx storage.ReadTx) ([]storage.Mutation, error) {
+		var value account
+		encoded, ok := tx.Get(accountKey)
+		if !ok || json.Unmarshal(encoded, &value) != nil {
+			return nil, storage.ErrCorrupt
+		}
+		value.Balance++
+		replacement, marshalErr := json.Marshal(value)
+		if marshalErr != nil {
+			return nil, marshalErr
+		}
+		return []storage.Mutation{{Key: accountKey, Value: replacement}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	report, err := engine.ReconcileWallet("guild-1", "user-1")
+	if !errors.Is(err, ErrLedgerMismatch) || report.Consistent {
+		t.Fatalf("mismatch report=%+v err=%v", report, err)
+	}
+
+	legacyStore, legacy := openTestEngine(t, filepath.Join(t.TempDir(), "legacy-account.wal"), &now)
+	defer legacyStore.Close()
+	legacyKey := legacy.key("account:guild-legacy:user-legacy")
+	if _, err := legacyStore.Transact("legacy-account", strings.Repeat("c", 64), func(storage.ReadTx) ([]storage.Mutation, error) {
+		encoded, marshalErr := json.Marshal(account{Balance: 50})
+		return []storage.Mutation{{Key: legacyKey, Value: encoded}}, marshalErr
+	}); err != nil {
+		t.Fatal(err)
+	}
+	legacyReport, err := legacy.ReconcileWallet("guild-legacy", "user-legacy")
+	if !errors.Is(err, ErrLedgerBaselineUnknown) || legacyReport.Consistent {
+		t.Fatalf("legacy report=%+v err=%v", legacyReport, err)
+	}
+
+	seededStore, seeded := openTestEngine(t, filepath.Join(t.TempDir(), "seeded-account.wal"), &now)
+	defer seededStore.Close()
+	seededKey := seeded.key("account:guild-seeded:user-seeded")
+	if _, err := seededStore.Transact("seed-account", strings.Repeat("e", 64), func(storage.ReadTx) ([]storage.Mutation, error) {
+		encoded, marshalErr := json.Marshal(account{Balance: 50})
+		return []storage.Mutation{{Key: seededKey, Value: encoded}}, marshalErr
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seeded.ClaimDaily("guild-seeded", "user-seeded", "daily-seeded"); err != nil {
+		t.Fatal(err)
+	}
+	seededReport, err := seeded.ReconcileWallet("guild-seeded", "user-seeded")
+	if !errors.Is(err, ErrLedgerBaselineUnknown) || seededReport.Consistent {
+		t.Fatalf("seeded report=%+v err=%v", seededReport, err)
+	}
+}
+
+func TestReconcileWalletRejectsLedgerSequenceGap(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "reconcile-gap.wal"), &now)
+	defer store.Close()
+	if _, err := engine.ClaimDaily("guild-1", "user-1", "daily-gap"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Purchase("guild-1", "user-1", "purchase-gap", PurchaseConfig{
+		ItemID: "ribbon", Name: "Ribbon", Price: 1, DefinitionVersion: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	prefix := engine.key("ledger:guild-1:user-1:")
+	entries, _, more, err := store.Scan(prefix, "", 10)
+	if err != nil || more || len(entries) != 2 {
+		t.Fatalf("ledger rows=%d more=%v err=%v", len(entries), more, err)
+	}
+	if _, err := store.Transact("remove-ledger-row", strings.Repeat("d", 64), func(storage.ReadTx) ([]storage.Mutation, error) {
+		return []storage.Mutation{{Key: entries[0].Key, Delete: true}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	report, err := engine.ReconcileWallet("guild-1", "user-1")
+	if !errors.Is(err, storage.ErrCorrupt) || report.Consistent {
+		t.Fatalf("gap report=%+v err=%v", report, err)
 	}
 }
 

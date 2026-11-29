@@ -162,6 +162,13 @@ and compatibility references only.
   operation returns a bounded newest-first view from one consistent store
   snapshot and fails closed on missing or corrupt numbered records. It does not
   authorize or execute Discord actions.
+- `economy.Engine.ReconcileWallet` performs a bounded, consistent read of one
+  guild wallet, validates every ledger sequence and the chained wallet/bank
+  balances, and compares the final ledger values with the stored account. It
+  fails closed on gaps, duplicate entry IDs, corrupt records, mismatches, or a
+  nonzero legacy account whose pre-ledger baseline is unavailable. The offline
+  `nekodb-admin reconcile` command exposes this check for a stopped store; it
+  never repairs or changes economy data.
 - `cmd/nekodb-server` provides a daemon entry point with strict, size-limited
   principal-policy loading, absolute-path configuration, raw 32-byte key-file
   input, loopback binding by default, JSON structured logs, and bounded

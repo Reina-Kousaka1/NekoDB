@@ -3,6 +3,7 @@ package economy
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -13,6 +14,182 @@ import (
 )
 
 const maxLedgerPageSize = 19
+
+// MaxLedgerReconciliationEntries bounds the memory and read work of a full
+// per-wallet audit. A wallet whose ledger exceeds this limit must be audited
+// through a future streaming/offline verifier rather than partially accepted.
+const MaxLedgerReconciliationEntries = 100_000
+
+var (
+	ErrLedgerMismatch        = errors.New("economy ledger does not match account state")
+	ErrLedgerBaselineUnknown = errors.New("account predates the available ledger")
+	ErrLedgerAuditLimit      = fmt.Errorf("%w: economy ledger exceeds reconciliation limit", storage.ErrLimit)
+)
+
+// Auditor exposes read-only economy integrity checks without constructing a
+// reward-capable Engine.
+type Auditor struct {
+	store *storage.Store
+	scope string
+}
+
+// NewAuditor creates a read-only wallet auditor. Pass an empty scope for the
+// original unscoped layout, or the same applicationID + NUL + namespace value
+// used by NewScoped.
+func NewAuditor(store *storage.Store, scope string) (*Auditor, error) {
+	if store == nil || len(scope) > 256 {
+		return nil, ErrInvalidRequest
+	}
+	if scope != "" {
+		scope = hashID(scope)
+	}
+	return &Auditor{store: store, scope: scope}, nil
+}
+
+// ReconcileWallet performs the read-only consistency check for one wallet.
+func (a *Auditor) ReconcileWallet(guildID, userID string) (WalletReconciliation, error) {
+	if a == nil || a.store == nil {
+		return WalletReconciliation{}, ErrInvalidRequest
+	}
+	engine := Engine{store: a.store, scope: a.scope}
+	return engine.ReconcileWallet(guildID, userID)
+}
+
+// WalletReconciliation contains only aggregate audit evidence. It does not
+// expose individual ledger records or transaction references.
+type WalletReconciliation struct {
+	GuildID       string
+	UserID        string
+	LedgerEntries uint64
+	WalletBalance int64
+	BankBalance   int64
+	Consistent    bool
+}
+
+// ReconcileWallet checks one guild-scoped wallet against its complete ledger
+// and sequence counter from a single consistent store view. It verifies every
+// sequence from 1 through the persisted counter, the balance chain, and the
+// current account. Missing legacy history is reported as an unknown baseline;
+// it is never silently treated as a successful reconciliation.
+func (e *Engine) ReconcileWallet(guildID, userID string) (WalletReconciliation, error) {
+	result := WalletReconciliation{GuildID: guildID, UserID: userID}
+	if e == nil || e.store == nil || !safeID.MatchString(guildID) || !safeID.MatchString(userID) {
+		return WalletReconciliation{}, ErrInvalidRequest
+	}
+	err := e.store.View(func(tx storage.ReadTx) error {
+		var current account
+		if encoded, exists := tx.Get(e.key("account:" + guildID + ":" + userID)); exists {
+			if json.Unmarshal(encoded, &current) != nil || invalidAccount(current) {
+				return storage.ErrCorrupt
+			}
+		}
+		result.WalletBalance = current.Balance
+		result.BankBalance = current.BankBalance
+
+		var latest uint64
+		if encoded, exists := tx.Get(e.key("ledger-sequence:" + guildID + ":" + userID)); exists {
+			if len(encoded) != 8 {
+				return storage.ErrCorrupt
+			}
+			latest = binary.BigEndian.Uint64(encoded)
+		}
+		if latest > MaxLedgerReconciliationEntries {
+			return ErrLedgerAuditLimit
+		}
+		prefix := e.key("ledger:" + guildID + ":" + userID + ":")
+		entries := make([]LedgerEntry, 0, latest)
+		after := ""
+		for {
+			page, next, more, scanErr := tx.Scan(prefix, after, 1_000)
+			if scanErr != nil {
+				return scanErr
+			}
+			for _, row := range page {
+				var entry LedgerEntry
+				if json.Unmarshal(row.Value, &entry) != nil || entry.GuildID != guildID || entry.UserID != userID ||
+					entry.Sequence == 0 || entry.ID == "" || entry.Reference == "" || entry.OccurredAt.IsZero() ||
+					entry.WalletBalance < 0 || entry.BankBalance < 0 || !validLedgerKind(entry.Kind) ||
+					row.Key != ledgerKey(prefix, entry.Sequence) {
+					return storage.ErrCorrupt
+				}
+				if len(entries) == MaxLedgerReconciliationEntries {
+					return ErrLedgerAuditLimit
+				}
+				entries = append(entries, entry)
+			}
+			if !more {
+				break
+			}
+			if next == "" || next == after {
+				return storage.ErrCorrupt
+			}
+			after = next
+		}
+		result.LedgerEntries = uint64(len(entries))
+		if uint64(len(entries)) != latest {
+			if latest == 0 && len(entries) == 0 && (current.Balance != 0 || current.BankBalance != 0) {
+				return ErrLedgerBaselineUnknown
+			}
+			return storage.ErrCorrupt
+		}
+		if latest == 0 {
+			if current.Balance != 0 || current.BankBalance != 0 {
+				return ErrLedgerBaselineUnknown
+			}
+			result.Consistent = true
+			return nil
+		}
+
+		wallet, bank := current.Balance, current.BankBalance
+		seenIDs := make(map[string]struct{}, len(entries))
+		expectedSequence := latest
+		for _, entry := range entries { // Storage order is newest first.
+			if entry.Sequence != expectedSequence {
+				return storage.ErrCorrupt
+			}
+			if _, duplicate := seenIDs[entry.ID]; duplicate {
+				return storage.ErrCorrupt
+			}
+			seenIDs[entry.ID] = struct{}{}
+			if entry.WalletBalance != wallet || entry.BankBalance != bank {
+				return ErrLedgerMismatch
+			}
+			var ok bool
+			wallet, ok = previousBalance(entry.WalletBalance, entry.WalletDelta)
+			if !ok {
+				return storage.ErrCorrupt
+			}
+			bank, ok = previousBalance(entry.BankBalance, entry.BankDelta)
+			if !ok {
+				return storage.ErrCorrupt
+			}
+			expectedSequence--
+		}
+		if expectedSequence != 0 || wallet < 0 || bank < 0 {
+			return storage.ErrCorrupt
+		}
+		if wallet != 0 || bank != 0 {
+			return ErrLedgerBaselineUnknown
+		}
+		result.Consistent = true
+		return nil
+	})
+	if err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
+func previousBalance(balance, delta int64) (int64, bool) {
+	if delta > 0 && balance < delta {
+		return 0, false
+	}
+	if delta < 0 && balance > math.MaxInt64+delta {
+		return 0, false
+	}
+	previous := balance - delta
+	return previous, previous >= 0
+}
 
 // LedgerEntry is one wallet's durable view of a committed virtual-currency
 // operation. Transfers produce one balanced entry for each participant.

@@ -52,8 +52,9 @@ ledger was introduced is not backfilled.
 
 The offline `nekodb-admin` utility provides bounded store statistics,
 authenticated backup creation, artifact verification, restore to a new store
-path, and versioned built-in command-definition registration while the database
-is stopped. `nekodb-admin stats --store <wal>` reports sequence, live keys,
+path, per-wallet economy reconciliation, and versioned built-in
+command-definition registration while the database is stopped.
+`nekodb-admin stats --store <wal>` reports sequence, live keys,
 receipts, WAL bytes, their fixed storage limits, and readiness without printing
 keys, values, or filesystem paths. The command requires the store to be stopped.
 Purchase definitions load a strict JSON catalog with `--products-file`
@@ -80,6 +81,11 @@ all managed generations before pruning, retains at least two generations, and
 fails closed on damaged or unfinished files. The source service must be stopped
 when using the offline CLI. This does not schedule backups or protect against
 loss of the backup device; see [`docs/backup-generations.md`](docs/backup-generations.md).
+
+`nekodb-admin reconcile` checks one guild wallet's stored balances against its
+complete durable ledger without modifying data. It fails closed if the ledger
+is incomplete, inconsistent, or exceeds the bounded audit size. See
+[`docs/economy-reconciliation.md`](docs/economy-reconciliation.md).
 
 The typed command engine also supports voluntary, guild-scoped temporary Neko
 looks. Configured variants are allowlisted, stored with idempotent receipts,

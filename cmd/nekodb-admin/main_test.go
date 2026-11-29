@@ -7,10 +7,45 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Reina-Kousaka1/NekoDB/command"
+	"github.com/Reina-Kousaka1/NekoDB/economy"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
+
+func TestOfflineEconomyReconciliationCommand(t *testing.T) {
+	root := t.TempDir()
+	key := []byte("0123456789abcdef0123456789abcdef")
+	keyPath := filepath.Join(root, "test.key")
+	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
+	storePath := filepath.Join(root, "economy.wal")
+	store, err := storage.Open(storePath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	economyEngine, err := economy.NewScoped(store, economy.DailyConfig{Reward: 10, Cooldown: time.Hour}, "nekotori\x00primary")
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if _, err := economyEngine.ClaimDaily("guild-1", "user-1", "claim-1"); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	err = run([]string{"reconcile", "--store", storePath, "--guild", "guild-1", "--user", "user-1",
+		"--application", "nekotori", "--namespace", "primary"}, &output)
+	if err != nil || !strings.Contains(output.String(), "entries=1 consistent=true") {
+		t.Fatalf("reconcile output=%q err=%v", output.String(), err)
+	}
+}
 
 func TestOfflineBackupVerifyAndRestoreCommands(t *testing.T) {
 	root := t.TempDir()

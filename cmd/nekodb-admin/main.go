@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/Reina-Kousaka1/NekoDB/command"
+	"github.com/Reina-Kousaka1/NekoDB/economy"
 	"github.com/Reina-Kousaka1/NekoDB/internal/securefile"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
@@ -28,7 +29,7 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if out == nil || len(args) == 0 {
-		return errors.New("usage: nekodb-admin <stats|backup|backup-set|verify|restore|checkpoint|rekey|command> [options]")
+		return errors.New("usage: nekodb-admin <stats|reconcile|backup|backup-set|verify|restore|checkpoint|rekey|command> [options]")
 	}
 	key, err := readMasterKey(os.Getenv("NEKODB_MASTER_KEY_FILE"))
 	if err != nil {
@@ -60,6 +61,45 @@ func run(args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "Store stats: sequence=%d live_keys=%d/%d receipts=%d/%d wal_bytes=%d/%d ready=%t\n",
 			stats.Sequence, stats.LiveKeys, stats.MaxLiveKeys, stats.Receipts, stats.MaxReceipts,
 			stats.WALBytes, stats.MaxWALBytes, stats.Ready)
+		return err
+	case "reconcile":
+		flags := flag.NewFlagSet("reconcile", flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
+		storePath := flags.String("store", "", "existing stopped NekoDB WAL path")
+		guildID := flags.String("guild", "", "Discord guild ID")
+		userID := flags.String("user", "", "Discord user ID")
+		applicationID := flags.String("application", "", "application identity for scoped data")
+		namespace := flags.String("namespace", "", "application namespace for scoped data")
+		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *storePath == "" || *guildID == "" || *userID == "" ||
+			((*applicationID == "") != (*namespace == "")) {
+			return errors.New("usage: nekodb-admin reconcile --store <stopped-wal> --guild <id> --user <id> [--application <id> --namespace <name>]")
+		}
+		info, err := os.Lstat(*storePath)
+		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("reconcile target must be an existing regular store file")
+		}
+		store, err := storage.Open(*storePath, key)
+		if err != nil {
+			return errors.New("unable to open stopped NekoDB store for economy reconciliation")
+		}
+		scope := ""
+		if *applicationID != "" {
+			scope = *applicationID + "\x00" + *namespace
+		}
+		auditor, err := economy.NewAuditor(store, scope)
+		if err != nil {
+			_ = store.Close()
+			return errors.New("unable to initialize economy reconciliation")
+		}
+		report, reconcileErr := auditor.ReconcileWallet(*guildID, *userID)
+		closeErr := store.Close()
+		if reconcileErr != nil {
+			return errors.New("economy reconciliation failed; inspect the store and ledger before further writes")
+		}
+		if closeErr != nil {
+			return errors.New("economy reconciliation succeeded but the stopped store did not close cleanly")
+		}
+		_, err = fmt.Fprintf(out, "Economy wallet reconciled: entries=%d consistent=%t\n", report.LedgerEntries, report.Consistent)
 		return err
 	case "backup":
 		flags := flag.NewFlagSet("backup", flag.ContinueOnError)
@@ -287,7 +327,7 @@ func run(args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "Command definition stored: name=%s version=%s duplicate=%t\n", definition.Name, strconv.FormatUint(definition.Version, 10), duplicate)
 		return err
 	default:
-		return errors.New("usage: nekodb-admin <stats|backup|backup-set|verify|restore|checkpoint|rekey|command> [options]")
+		return errors.New("usage: nekodb-admin <stats|reconcile|backup|backup-set|verify|restore|checkpoint|rekey|command> [options]")
 	}
 }
 
