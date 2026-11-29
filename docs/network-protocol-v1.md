@@ -70,8 +70,18 @@ Replaying a transfer with the same idempotency key returns the original result;
 reusing that key for a different transfer is rejected.
 
 The `economy.purchase.v1` command uses a bounded, versioned catalog of at most
-64 fixed-price products. A purchase debits the wallet, increments the
-guild-scoped item quantity, records history, and stores its idempotency receipt
+64 fixed-price products. Each product may set `stock_limit` from 1 through
+1,000,000,000; omitted or zero means unlimited. Limited-stock counters are
+per guild and item, and begin counting purchases when the limited-stock
+definition is first used. Reducing a limit below the already sold count leaves
+the item sold out until refunds reduce that count or a later definition raises
+the limit. A read-only catalog execution returns the configured limit and the
+remaining count from one consistent store view. That view is informational;
+the purchase transaction is authoritative if another user buys at the same
+time.
+
+A purchase debits the wallet, checks and decrements limited stock, increments
+the guild-scoped item quantity, records history, and stores its idempotency receipt
 in one transaction. Replaying the same item and key returns the original
 receipt; using that key for a different item is rejected. Product names use a
 restricted plain-text character set to prevent mentions and markup injection.
@@ -81,7 +91,8 @@ guild, application namespace, and user. It atomically credits the original
 price, decrements one matching inventory unit, and records refund history,
 idempotency receipt, and a permanent one-refund marker. Replaying the same
 refund key returns its original result; a different key cannot refund the same
-purchase again. A reference is not a bearer credential: callers are still
+purchase again. Refunding a limited-stock purchase also returns one unit to
+its guild stock counter in that transaction. A reference is not a bearer credential: callers are still
 scoped by their authenticated application identity and the supplied guild/user.
 Refunds are not available through the legacy `economy-purchase` operation.
 The `economy.inventory.v1` command reads a consistent, sorted inventory with

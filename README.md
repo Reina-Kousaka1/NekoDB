@@ -24,9 +24,9 @@ recovery, bounded prefix scans, operational counters, and durable idempotency
 receipts. A small guild-scoped virtual-economy slice supports daily, weekly,
 and work rewards with independent configured cooldowns, daily streaks, history,
 overflow protection, and idempotent retries. Versioned experience awards add
-guild-scoped XP and levels with a server-enforced cooldown. Fixed-price catalog purchases
-atomically debit wallets, update per-guild inventories, and preserve purchase
-history and idempotency receipts; a purchase can be refunded exactly once with
+guild-scoped XP and levels with a server-enforced cooldown. Fixed-price catalog
+purchases atomically debit wallets, enforce optional per-guild limited stock,
+update inventories, and preserve purchase history and idempotency receipts; a purchase can be refunded exactly once with
 an atomic wallet credit, inventory decrement, and durable refund receipt.
 Catalog, inventory, and refund data are bounded. The
 repository also contains a development protocol v1 library, a TLS 1.3/mTLS

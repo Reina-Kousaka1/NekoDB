@@ -56,11 +56,73 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "weekly", Version: 1, Kind: KindWeekly, Enabled: true, RewardAmount: 0, CooldownMS: 1000},
 		{Name: "experience", Version: 1, Kind: KindExperience, Enabled: true, RewardAmount: 0, CooldownMS: 60000},
 		{Name: "experience", Version: 1, Kind: KindExperience, Enabled: true, RewardAmount: 10, CooldownMS: 59999},
+		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "limited", Name: "Limited Item", Price: 1, StockLimit: -1}}},
+		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true,
+			Products: []Product{{ID: "limited", Name: "Limited Item", Price: 1, StockLimit: economy.MaxCatalogStockLimit + 1}}},
 	}
 	for _, definition := range invalid {
 		if err := ValidateDefinition(definition); !errors.Is(err, ErrInvalid) {
 			t.Errorf("invalid definition %+v error=%v", definition, err)
 		}
+	}
+}
+
+func TestCommandCatalogReportsGuildStockAndPurchaseEnforcesIt(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "boutique-stock.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shop := Definition{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true,
+		Products: []Product{{ID: "moon-bow", Name: "Moon Bow", Price: 20, StockLimit: 1}}}
+	for _, definition := range []Definition{
+		shop,
+		{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 100, CooldownMS: 86_400_000},
+		{Name: "refund", Version: 1, Kind: KindRefund, Enabled: true},
+	} {
+		if _, err := engine.PutDefinition("nekotori", "boutique", definition); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, entry := range []struct{ guild, user string }{{"guild-1", "alice"}, {"guild-1", "bob"}, {"guild-2", "alice"}} {
+		if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "daily",
+			GuildID: entry.guild, UserID: entry.user, IdempotencyKey: "seed"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(guild, user string) CatalogEntry {
+		t.Helper()
+		result, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "buy", GuildID: guild, UserID: user})
+		if err != nil || len(result.Catalog) != 1 {
+			t.Fatalf("catalog result=%+v err=%v", result, err)
+		}
+		return result.Catalog[0]
+	}
+	if available := read("guild-1", "alice"); available.StockLimit != 1 || available.RemainingStock != 1 {
+		t.Fatalf("initial catalog stock=%+v", available)
+	}
+	if available := read("guild-2", "alice"); available.RemainingStock != 1 {
+		t.Fatalf("catalog stock leaked between guilds: %+v", available)
+	}
+	purchase, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "buy",
+		GuildID: "guild-1", UserID: "alice", ItemID: "moon-bow", IdempotencyKey: "purchase-alice"})
+	if err != nil || purchase.Purchase == nil || purchase.Purchase.RemainingStock != 0 {
+		t.Fatalf("limited purchase=%+v err=%v", purchase, err)
+	}
+	if available := read("guild-1", "bob"); available.RemainingStock != 0 {
+		t.Fatalf("catalog did not report sold out: %+v", available)
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "buy",
+		GuildID: "guild-1", UserID: "bob", ItemID: "moon-bow", IdempotencyKey: "purchase-bob"}); !errors.Is(err, economy.ErrSoldOut) {
+		t.Fatalf("sold-out command error=%v", err)
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "refund",
+		GuildID: "guild-1", UserID: "alice", PurchaseReference: purchase.Purchase.Reference, IdempotencyKey: "refund-alice"}); err != nil {
+		t.Fatal(err)
+	}
+	if available := read("guild-1", "bob"); available.RemainingStock != 1 {
+		t.Fatalf("refund did not restock the item: %+v", available)
 	}
 }
 

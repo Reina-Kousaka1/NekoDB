@@ -62,6 +62,10 @@ and compatibility references only.
   per-user inventory, append purchase history, and persist a stable
   idempotency result. Inventory reads are consistent, sorted, and fail closed
   above the fixed 64-item bound. Product labels are validated plain text.
+  Optional limited stock is counted per guild and item, checked and decremented
+  in the same WAL transaction as the purchase, and surfaced in a consistent
+  catalog view. A refund restores one unit only when its original purchase
+  used limited stock.
 - A purchase can be refunded once. Refund atomically credits its original
   amount, decrements the purchased item, and stores refund history, replay
   receipt, and a permanent refunded marker. The reference is the original

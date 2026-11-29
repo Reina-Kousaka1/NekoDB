@@ -466,6 +466,85 @@ func TestConcurrentPurchaseWithSameKeyDebitsOnce(t *testing.T) {
 	}
 }
 
+func TestLimitedStockIsAtomicGuildScopedAndRefundable(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "limited-stock.wal"), &now)
+	defer store.Close()
+	for _, user := range []string{"alice", "bob", "carol"} {
+		if _, err := engine.ClaimDaily("guild-1", user, "seed"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	product := PurchaseConfig{ItemID: "moon-bow", Name: "Moon Bow", Price: 10, StockLimit: 2, DefinitionVersion: 1}
+	first, err := engine.Purchase("guild-1", "alice", "buy-alice", product)
+	if err != nil || first.RemainingStock != 1 || first.StockLimit != 2 {
+		t.Fatalf("first limited purchase=%+v err=%v", first, err)
+	}
+	second, err := engine.Purchase("guild-1", "bob", "buy-bob", product)
+	if err != nil || second.RemainingStock != 0 {
+		t.Fatalf("last limited purchase=%+v err=%v", second, err)
+	}
+	if _, err := engine.Purchase("guild-1", "carol", "buy-carol", product); !errors.Is(err, ErrSoldOut) {
+		t.Fatalf("sold out purchase error=%v", err)
+	}
+	availability, err := engine.CatalogAvailability("guild-1", []PurchaseConfig{product})
+	if err != nil || len(availability) != 1 || !availability[0].Limited || availability[0].Remaining != 0 {
+		t.Fatalf("sold out availability=%+v err=%v", availability, err)
+	}
+	otherGuild, err := engine.CatalogAvailability("guild-2", []PurchaseConfig{product})
+	if err != nil || len(otherGuild) != 1 || otherGuild[0].Remaining != 2 {
+		t.Fatalf("other guild availability=%+v err=%v", otherGuild, err)
+	}
+	if _, err := engine.Refund("guild-1", "alice", first.Reference, "refund-alice"); err != nil {
+		t.Fatal(err)
+	}
+	availability, err = engine.CatalogAvailability("guild-1", []PurchaseConfig{product})
+	if err != nil || availability[0].Remaining != 1 {
+		t.Fatalf("availability after refund=%+v err=%v", availability, err)
+	}
+	restocked, err := engine.Purchase("guild-1", "carol", "buy-carol-again", product)
+	if err != nil || restocked.RemainingStock != 0 {
+		t.Fatalf("purchase after refund=%+v err=%v", restocked, err)
+	}
+}
+
+func TestConcurrentLimitedStockPurchasesHaveOneWinner(t *testing.T) {
+	now := time.Date(2026, 11, 29, 13, 0, 0, 0, time.UTC)
+	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "limited-stock-concurrent.wal"), &now)
+	defer store.Close()
+	for _, user := range []string{"alice", "bob"} {
+		if _, err := engine.ClaimDaily("guild", user, "seed"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	product := PurchaseConfig{ItemID: "limited-dress", Name: "Limited Dress", Price: 10, StockLimit: 1, DefinitionVersion: 1}
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, user := range []string{"alice", "bob"} {
+		go func(user string) {
+			<-start
+			_, err := engine.Purchase("guild", user, "buy-"+user, product)
+			results <- err
+		}(user)
+	}
+	close(start)
+	var successes, soldOut int
+	for range 2 {
+		err := <-results
+		switch {
+		case err == nil:
+			successes++
+		case errors.Is(err, ErrSoldOut):
+			soldOut++
+		default:
+			t.Fatalf("concurrent purchase error=%v", err)
+		}
+	}
+	if successes != 1 || soldOut != 1 {
+		t.Fatalf("successful purchases=%d sold-out=%d", successes, soldOut)
+	}
+}
+
 func TestRefundIsAtomicGuildScopedAndIdempotentAcrossRestart(t *testing.T) {
 	now := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
 	path := filepath.Join(t.TempDir(), "refund.wal")

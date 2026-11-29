@@ -81,9 +81,11 @@ type CommandDefinition struct {
 
 // CatalogProduct is one fixed-price product configured for a purchase command.
 type CatalogProduct struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Price int64  `json:"price"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Price          int64  `json:"price"`
+	StockLimit     int64  `json:"stock_limit,omitempty"`
+	RemainingStock int64  `json:"remaining_stock,omitempty"`
 }
 
 // CommandResult is the typed result of executing one stored command definition.
@@ -188,6 +190,8 @@ type PurchaseResult struct {
 	ItemID            string    `json:"item_id"`
 	Name              string    `json:"name"`
 	Price             int64     `json:"price"`
+	StockLimit        int64     `json:"stock_limit,omitempty"`
+	RemainingStock    int64     `json:"remaining_stock,omitempty"`
 	Balance           int64     `json:"balance"`
 	Quantity          int64     `json:"quantity"`
 	PurchasedAt       time.Time `json:"purchased_at"`

@@ -481,6 +481,8 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 				response.Code, response.Message = "INSUFFICIENT_FUNDS", "wallet balance is insufficient"
 			case errors.Is(err, economy.ErrItemNotFound):
 				response.Code, response.Message = "ITEM_NOT_FOUND", "catalog item is unavailable"
+			case errors.Is(err, economy.ErrSoldOut):
+				response.Code, response.Message = "ITEM_SOLD_OUT", "catalog item is sold out"
 			case errors.Is(err, economy.ErrPurchaseNotFound):
 				response.Code, response.Message = "PURCHASE_NOT_FOUND", "purchase is not available for this account"
 			case errors.Is(err, economy.ErrAlreadyRefunded):
@@ -538,6 +540,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		if result.Purchase != nil {
 			response.CommandResult.Purchase = &v1.PurchaseResult{GuildID: result.Purchase.GuildID, UserID: result.Purchase.UserID,
 				Reference: result.Purchase.Reference, ItemID: result.Purchase.ItemID, Name: result.Purchase.Name, Price: result.Purchase.Price,
+				StockLimit: result.Purchase.StockLimit, RemainingStock: result.Purchase.RemainingStock,
 				Balance: result.Purchase.Balance, Quantity: result.Purchase.Quantity,
 				PurchasedAt: result.Purchase.PurchasedAt, DefinitionVersion: result.Purchase.DefinitionVersion}
 		}
@@ -549,7 +552,8 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		if result.Catalog != nil {
 			response.CommandResult.Catalog = make([]v1.CatalogProduct, len(result.Catalog))
 			for i, product := range result.Catalog {
-				response.CommandResult.Catalog[i] = v1.CatalogProduct{ID: product.ID, Name: product.Name, Price: product.Price}
+				response.CommandResult.Catalog[i] = v1.CatalogProduct{ID: product.ID, Name: product.Name, Price: product.Price,
+					StockLimit: product.StockLimit, RemainingStock: product.RemainingStock}
 			}
 		}
 		if result.Inventory != nil {
@@ -858,7 +862,7 @@ func commandProducts(products []v1.CatalogProduct) []command.Product {
 	}
 	result := make([]command.Product, len(products))
 	for i, product := range products {
-		result[i] = command.Product{ID: product.ID, Name: product.Name, Price: product.Price}
+		result[i] = command.Product{ID: product.ID, Name: product.Name, Price: product.Price, StockLimit: product.StockLimit}
 	}
 	return result
 }

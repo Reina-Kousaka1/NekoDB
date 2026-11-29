@@ -26,10 +26,14 @@ var (
 	ErrItemNotFound     = errors.New("economy catalog item is unavailable")
 	ErrPurchaseNotFound = errors.New("economy purchase was not found")
 	ErrAlreadyRefunded  = errors.New("economy purchase was already refunded")
+	ErrSoldOut          = errors.New("economy catalog item is sold out")
 )
 
 const maxCooldown = 365 * 24 * time.Hour
 const maxInventoryItems = 64
+
+// MaxCatalogStockLimit bounds operator-defined per-guild item stock.
+const MaxCatalogStockLimit int64 = 1_000_000_000
 
 var safeID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
 var rewardKindPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
@@ -125,7 +129,15 @@ type PurchaseConfig struct {
 	ItemID            string
 	Name              string
 	Price             int64
+	StockLimit        int64
 	DefinitionVersion uint64
+}
+
+// StockAvailability is the guild-scoped availability of one configured item.
+// Limited is false when StockLimit is zero, which means unlimited stock.
+type StockAvailability struct {
+	Limited   bool
+	Remaining int64
 }
 
 // PurchaseResult is the durable result of one guild-scoped item purchase.
@@ -136,6 +148,8 @@ type PurchaseResult struct {
 	ItemID            string    `json:"item_id"`
 	Name              string    `json:"name"`
 	Price             int64     `json:"price"`
+	StockLimit        int64     `json:"stock_limit,omitempty"`
+	RemainingStock    int64     `json:"remaining_stock,omitempty"`
 	Balance           int64     `json:"balance"`
 	Quantity          int64     `json:"quantity"`
 	PurchasedAt       time.Time `json:"purchased_at"`
@@ -215,6 +229,11 @@ type persistedExperience struct {
 type inventoryRecord struct {
 	ItemID   string `json:"item_id"`
 	Quantity int64  `json:"quantity"`
+}
+
+type catalogStockRecord struct {
+	ItemID string `json:"item_id"`
+	Sold   int64  `json:"sold"`
 }
 
 // Engine serializes economy operations within this process. NekoDB itself
@@ -595,7 +614,7 @@ func (e *Engine) GetProfile(guildID, userID string) (Profile, error) {
 func (e *Engine) Purchase(guildID, userID, requestID string, config PurchaseConfig) (PurchaseResult, error) {
 	if e == nil || e.store == nil || !safeID.MatchString(guildID) || !safeID.MatchString(userID) ||
 		!safeID.MatchString(requestID) || !safeID.MatchString(config.ItemID) || !validProductName(config.Name) ||
-		config.Price <= 0 || config.DefinitionVersion == 0 {
+		config.Price <= 0 || config.StockLimit < 0 || config.StockLimit > MaxCatalogStockLimit || config.DefinitionVersion == 0 {
 		return PurchaseResult{}, ErrInvalidRequest
 	}
 	txID := "purchase:" + hashID(e.scope+"\x00"+guildID+"\x00"+userID+"\x00"+requestID)
@@ -605,6 +624,7 @@ func (e *Engine) Purchase(guildID, userID, requestID string, config PurchaseConf
 	accountKey := e.key("account:" + guildID + ":" + userID)
 	inventoryPrefix := e.key("inventory:" + guildID + ":" + userID + ":")
 	inventoryKey := inventoryPrefix + hashID(config.ItemID)
+	stockKey := e.key("catalog-stock:" + guildID + ":" + hashID(config.ItemID))
 	now := e.now().UTC().Truncate(time.Millisecond)
 	if now.UnixMilli() <= 0 {
 		return PurchaseResult{}, ErrInvalidRequest
@@ -617,6 +637,20 @@ func (e *Engine) Purchase(guildID, userID, requestID string, config PurchaseConf
 		}
 		if invalidAccount(current) {
 			return nil, storage.ErrCorrupt
+		}
+		var stock catalogStockRecord
+		if config.StockLimit > 0 {
+			if encoded, exists := tx.Get(stockKey); exists {
+				if json.Unmarshal(encoded, &stock) != nil || stock.ItemID != config.ItemID ||
+					stock.Sold < 0 || stock.Sold > MaxCatalogStockLimit {
+					return nil, storage.ErrCorrupt
+				}
+			} else {
+				stock.ItemID = config.ItemID
+			}
+			if stock.Sold >= config.StockLimit {
+				return nil, ErrSoldOut
+			}
 		}
 		if current.Balance < config.Price {
 			return nil, ErrInsufficient
@@ -639,9 +673,15 @@ func (e *Engine) Purchase(guildID, userID, requestID string, config PurchaseConf
 		current.Balance -= config.Price
 		owned.ItemID = config.ItemID
 		owned.Quantity++
+		if config.StockLimit > 0 {
+			stock.Sold++
+		}
 		result = PurchaseResult{GuildID: guildID, UserID: userID, Reference: requestID, ItemID: config.ItemID, Name: config.Name,
-			Price: config.Price, Balance: current.Balance, Quantity: owned.Quantity, PurchasedAt: now,
+			Price: config.Price, StockLimit: config.StockLimit, Balance: current.Balance, Quantity: owned.Quantity, PurchasedAt: now,
 			DefinitionVersion: config.DefinitionVersion}
+		if config.StockLimit > 0 {
+			result.RemainingStock = config.StockLimit - stock.Sold
+		}
 		accountBytes, err := json.Marshal(current)
 		if err != nil {
 			return nil, storage.ErrCorrupt
@@ -658,18 +698,29 @@ func (e *Engine) Purchase(guildID, userID, requestID string, config PurchaseConf
 		if err != nil {
 			return nil, storage.ErrCorrupt
 		}
-		return []storage.Mutation{
+		mutations := []storage.Mutation{
 			{Key: accountKey, Value: accountBytes},
 			{Key: inventoryKey, Value: inventoryBytes},
 			{Key: receiptKey, Value: receiptBytes},
 			{Key: historyKey, Value: historyBytes},
-		}, nil
+		}
+		if config.StockLimit > 0 {
+			stockBytes, err := json.Marshal(stock)
+			if err != nil {
+				return nil, storage.ErrCorrupt
+			}
+			mutations = append(mutations, storage.Mutation{Key: stockKey, Value: stockBytes})
+		}
+		return mutations, nil
 	})
 	if errors.Is(err, storage.ErrIdempotencyConflict) {
 		return PurchaseResult{}, ErrIdempotency
 	}
 	if errors.Is(err, ErrInventoryFull) {
 		return PurchaseResult{}, ErrInventoryFull
+	}
+	if errors.Is(err, ErrSoldOut) {
+		return PurchaseResult{}, ErrSoldOut
 	}
 	if err != nil {
 		return PurchaseResult{}, err
@@ -723,7 +774,8 @@ func (e *Engine) Refund(guildID, userID, purchaseReference, refundRequestID stri
 		var purchase persistedPurchase
 		if json.Unmarshal(purchaseBytes, &purchase) != nil || purchase.Result.GuildID != guildID ||
 			purchase.Result.UserID != userID || purchase.Result.Reference != "" && purchase.Result.Reference != purchaseReference ||
-			purchase.Result.Price <= 0 || !safeID.MatchString(purchase.Result.ItemID) ||
+			purchase.Result.Price <= 0 || purchase.Result.StockLimit < 0 || purchase.Result.StockLimit > MaxCatalogStockLimit ||
+			!safeID.MatchString(purchase.Result.ItemID) ||
 			purchase.Fingerprint != requestFingerprintScoped(e.scope, guildID, userID, "purchase:v1:"+purchase.Result.ItemID) {
 			return nil, storage.ErrCorrupt
 		}
@@ -745,6 +797,18 @@ func (e *Engine) Refund(guildID, userID, purchaseReference, refundRequestID stri
 		var owned inventoryRecord
 		if !exists || json.Unmarshal(inventoryBytes, &owned) != nil || owned.ItemID != purchase.Result.ItemID || owned.Quantity <= 0 {
 			return nil, storage.ErrCorrupt
+		}
+		var stockBytes []byte
+		var stock catalogStockRecord
+		stockKey := e.key("catalog-stock:" + guildID + ":" + hashID(purchase.Result.ItemID))
+		if purchase.Result.StockLimit > 0 {
+			var stockExists bool
+			stockBytes, stockExists = tx.Get(stockKey)
+			if !stockExists || json.Unmarshal(stockBytes, &stock) != nil || stock.ItemID != purchase.Result.ItemID ||
+				stock.Sold <= 0 || stock.Sold > MaxCatalogStockLimit {
+				return nil, storage.ErrCorrupt
+			}
+			stock.Sold--
 		}
 		current.Balance += purchase.Result.Price
 		owned.Quantity--
@@ -772,6 +836,13 @@ func (e *Engine) Refund(guildID, userID, purchaseReference, refundRequestID stri
 			{Key: refundReceiptKey, Value: refundBytes},
 			{Key: historyKey, Value: historyBytes},
 			{Key: refundedKey, Value: markerBytes},
+		}
+		if purchase.Result.StockLimit > 0 {
+			stockBytes, err = json.Marshal(stock)
+			if err != nil {
+				return nil, storage.ErrCorrupt
+			}
+			mutations = append(mutations, storage.Mutation{Key: stockKey, Value: stockBytes})
 		}
 		if owned.Quantity == 0 {
 			mutations = append(mutations, storage.Mutation{Key: inventoryKey, Delete: true})
@@ -807,6 +878,51 @@ func (e *Engine) Refund(guildID, userID, purchaseReference, refundRequestID stri
 		}
 		prior.Result.Duplicate = true
 		return prior.Result, nil
+	}
+	return result, nil
+}
+
+// CatalogAvailability reads all configured stock counters from one consistent
+// view. Stock is isolated by guild; a zero limit means unlimited availability.
+func (e *Engine) CatalogAvailability(guildID string, products []PurchaseConfig) ([]StockAvailability, error) {
+	if e == nil || e.store == nil || !safeID.MatchString(guildID) || len(products) == 0 || len(products) > 64 {
+		return nil, ErrInvalidRequest
+	}
+	result := make([]StockAvailability, len(products))
+	seen := make(map[string]struct{}, len(products))
+	err := e.store.View(func(tx storage.ReadTx) error {
+		for i, product := range products {
+			if !safeID.MatchString(product.ItemID) || !validProductName(product.Name) || product.Price <= 0 ||
+				product.StockLimit < 0 || product.StockLimit > MaxCatalogStockLimit {
+				return ErrInvalidRequest
+			}
+			if _, exists := seen[product.ItemID]; exists {
+				return ErrInvalidRequest
+			}
+			seen[product.ItemID] = struct{}{}
+			if product.StockLimit == 0 {
+				continue
+			}
+			availability := StockAvailability{Limited: true, Remaining: product.StockLimit}
+			encoded, exists := tx.Get(e.key("catalog-stock:" + guildID + ":" + hashID(product.ItemID)))
+			if exists {
+				var stock catalogStockRecord
+				if json.Unmarshal(encoded, &stock) != nil || stock.ItemID != product.ItemID ||
+					stock.Sold < 0 || stock.Sold > MaxCatalogStockLimit {
+					return storage.ErrCorrupt
+				}
+				if stock.Sold >= product.StockLimit {
+					availability.Remaining = 0
+				} else {
+					availability.Remaining -= stock.Sold
+				}
+			}
+			result[i] = availability
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return result, nil
 }

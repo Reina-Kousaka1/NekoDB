@@ -47,7 +47,10 @@ nekodb-admin command --store ./data/nekodb.wal --application nekotori-local \
 ```
 
 The purchase catalog is a JSON array such as
-`[{"id":"tea-cup","name":"Royal Tea Cup","price":35}]`. Names are
+`[{"id":"tea-cup","name":"Royal Tea Cup","price":35,"stock_limit":250}]`.
+Omit `stock_limit` or set it to zero for unlimited stock; positive limits are
+guild-scoped and capped at 1,000,000,000. Stock counters and purchase receipts
+are stored in the encrypted WAL and included in standalone backups. Names are
 restricted plain text and prices are positive integer Royal Ribbons. Register
 an `economy.inventory.v1` definition separately to enable inventory reads.
 Experience definitions award fixed integer XP and require a cooldown of at
