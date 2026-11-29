@@ -558,6 +558,14 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		"sorted-add-request-4", "sorted-add-idem-2"); err != nil {
 		t.Fatalf("second sorted-set add: %v", err)
 	}
+	if _, _, _, err := db.SortedSetAdd(ctx, "test", "guild-2", sortedSetName, "user-2", 3,
+		"sorted-add-other-guild", "sorted-add-idem-1"); err != nil {
+		t.Fatalf("same idempotency key in another guild: %v", err)
+	}
+	if _, _, _, err := db.SortedSetAdd(ctx, "other", "guild-1", sortedSetName, "user-2", 3,
+		"sorted-add-other-namespace", "sorted-add-idem-1"); err != nil {
+		t.Fatalf("same idempotency key in another namespace: %v", err)
+	}
 	changed, duplicate, _, err = db.SortedSetRemove(ctx, "test", "guild-1", sortedSetName, "user-2",
 		"sorted-remove-request-1", "sorted-remove-idem-1")
 	if err != nil || !changed || duplicate {
@@ -577,11 +585,11 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		t.Fatalf("sorted-set entries=%+v err=%v", entries, err)
 	}
 	otherGuildEntries, err := db.SortedSetMembers(ctx, "test", "guild-2", sortedSetName, "sorted-members-other-guild")
-	if err != nil || len(otherGuildEntries) != 0 {
+	if err != nil || len(otherGuildEntries) != 1 || otherGuildEntries[0].Member != "user-2" {
 		t.Fatalf("other guild sorted-set entries=%+v err=%v", otherGuildEntries, err)
 	}
 	otherNamespaceEntries, err := db.SortedSetMembers(ctx, "other", "guild-1", sortedSetName, "sorted-members-other-namespace")
-	if err != nil || len(otherNamespaceEntries) != 0 {
+	if err != nil || len(otherNamespaceEntries) != 1 || otherNamespaceEntries[0].Member != "user-2" {
 		t.Fatalf("other namespace sorted-set entries=%+v err=%v", otherNamespaceEntries, err)
 	}
 	otherApplicationEntries, err := otherClient.SortedSetMembers(ctx, "test", "guild-1", sortedSetName, "sorted-members-other-app")

@@ -921,9 +921,10 @@ func (s *Server) handleSortedSet(appID string, req v1.Request, response v1.Respo
 	}
 	identity := sha256.Sum256([]byte(appID + "\x00" + req.Namespace + "\x00" + req.GuildID + "\x00" + req.Key))
 	name := "protocol/" + hex.EncodeToString(identity[:])
+	transactionID := sortedSetTransactionID(appID, req)
 	switch req.DataTypeAction {
 	case "add":
-		changed, receipt, err := sets.Add(req.IdempotencyKey, name, req.Member, *req.Score)
+		changed, receipt, err := sets.Add(transactionID, name, req.Member, *req.Score)
 		if err != nil {
 			return sortedSetError(response, err)
 		}
@@ -932,7 +933,7 @@ func (s *Server) handleSortedSet(appID string, req v1.Request, response v1.Respo
 		response.Duplicate = receipt.Duplicate
 		response.Receipt = &v1.Receipt{Sequence: receipt.Sequence, Digest: receipt.Digest}
 	case "remove":
-		changed, receipt, err := sets.Remove(req.IdempotencyKey, name, req.Member)
+		changed, receipt, err := sets.Remove(transactionID, name, req.Member)
 		if err != nil {
 			return sortedSetError(response, err)
 		}
@@ -968,6 +969,12 @@ func (s *Server) handleSortedSet(appID string, req v1.Request, response v1.Respo
 		response.OK = true
 	}
 	return response
+}
+
+func sortedSetTransactionID(appID string, req v1.Request) string {
+	identity := sha256.Sum256([]byte("nekodb/protocol/sorted-set/idempotency/v1\x00" + appID + "\x00" +
+		req.Namespace + "\x00" + req.GuildID + "\x00" + req.IdempotencyKey))
+	return "protocol-sorted-set:" + hex.EncodeToString(identity[:])
 }
 
 func sortedSetError(response v1.Response, err error) v1.Response {
