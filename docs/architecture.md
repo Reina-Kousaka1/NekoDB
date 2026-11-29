@@ -10,10 +10,12 @@ and compatibility references only.
 
 - A local append-only storage file with an authenticated format header.
 - The `datatype` package offers bounded persistent counters, hashes, string
-  sets, and byte lists on top of the Store's transactional WAL. Mutations
-  commit with durable idempotency receipts; operations with value results
-  preserve their original result for retries. These local primitives are not
-  yet exposed through protocol v1.
+  sets, byte lists, and sorted sets on top of the Store's transactional WAL.
+  Mutations commit with durable idempotency receipts; operations with value
+  results preserve their original result for retries. Counters, hashes, sets,
+  and lists are exposed through separately granted protocol-v1 operations;
+  sorted sets retain their separate read/write grants. Network scopes combine
+  the authenticated application, authorized namespace, and explicit guild ID.
 - AES-256-GCM encrypted records and HKDF-SHA-256-derived encryption and header
   authentication keys using Go's standard cryptography packages.
 - Each WAL frame stores one batch transaction. The sequence is authenticated
