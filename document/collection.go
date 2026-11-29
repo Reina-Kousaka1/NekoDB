@@ -32,6 +32,7 @@ var (
 
 const maxIndexes = 32
 const maxBatchOperations = 256
+const maxCollectionPage = 1_000
 
 var identifierPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
@@ -438,7 +439,7 @@ func (c *Collection) CompareAndSwap(transactionID, documentID string, expectedVe
 }
 
 // Find returns documents matching an indexed scalar field in one consistent
-// read view. Results are ordered by document ID and capped at maxScanPage.
+// read view. Results are ordered by document ID and capped at maxCollectionPage.
 func (c *Collection) Find(field string, value any) ([]Document, error) {
 	if c == nil {
 		return nil, ErrInvalidCollection

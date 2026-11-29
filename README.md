@@ -61,6 +61,8 @@ The document layer also offers optional ordered range indexes and bounded,
 consistent range queries for booleans, signed 64-bit integers, and UTF-8 strings.
 `document.ApplyAcrossCollections` commits document, index, version, and TTL
 changes across collections sharing one store in a single WAL transaction.
+`Collection.Scan` adds bounded ID-ordered pagination from a consistent view per
+page and skips expired documents while advancing its cursor.
 
 Not implemented yet: MVCC,
 in-place/automatic compaction and WAL pruning, live certificate/key rotation,

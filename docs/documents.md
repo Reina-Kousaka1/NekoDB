@@ -47,6 +47,12 @@ scores, err := users.FindRange("score",
   without version metadata are read as version 1.
 - `Find` reads index entries and documents from one consistent read view and
   returns at most 1,000 results.
+- `Collection.Scan(afterID, limit)` returns one ID-ordered page from a single
+  consistent store view, with a maximum raw page size of 1,000. The cursor is
+  the last examined document ID. Expired records are omitted, but still advance
+  the cursor, so a page can contain fewer than `limit` visible documents or be
+  empty while `HasMore` is true. Pages are separate snapshots: concurrent
+  writes between calls can affect later pages.
 - A `Range: true` index also maintains an ordered secondary key in the same
   atomic document transaction. `FindRange` returns at most 1,000 matches in
   indexed-value order and then document-ID order, or fails with the storage

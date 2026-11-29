@@ -34,6 +34,8 @@ and compatibility references only.
   multiple collections sharing one Store. Range indexes order booleans, signed
   64-bit JSON integers, and UTF-8 strings; fractional or out-of-range numbers
   are rejected. Documents and their indexes update in one storage transaction.
+  A bounded ID-ordered collection scan reads each page from one consistent
+  store view and advances through expired entries without returning them.
 - Standalone backup v1 authenticates the complete encrypted WAL artifact and
   restores it to a new path after full normal recovery/replay. The format
   preserves all transaction receipts and is independent of the source path.
