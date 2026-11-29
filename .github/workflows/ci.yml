@@ -50,7 +50,8 @@ jobs:
           go mod edit -modfile="$RUNNER_TEMP/govulncheck.mod" \
             -require=golang.org/x/vuln@v1.1.4 \
             -require=golang.org/x/tools@v0.53.0
-          go run -modfile="$RUNNER_TEMP/govulncheck.mod" \
+          go mod download -modfile="$RUNNER_TEMP/govulncheck.mod" golang.org/x/vuln golang.org/x/tools
+          go run -mod=mod -modfile="$RUNNER_TEMP/govulncheck.mod" \
             golang.org/x/vuln/cmd/govulncheck ./...
 
   fuzz-storage-formats:
