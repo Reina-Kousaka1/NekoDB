@@ -285,6 +285,10 @@ Unknown legacy baselines, inconsistent history, corruption, and ledgers above
 100,000 entries fail closed. Because the audit scans and holds the complete
 bounded ledger in memory, grant this operation only to principals that need it.
 The per-application request rate limit also applies.
+An unverified result uses `INCONSISTENT`, `UNKNOWN_BASELINE`, or
+`LIMIT_EXCEEDED`; operational failures use `UNAVAILABLE`. The response carries
+aggregate wallet identity and entry count where available, but never ledger
+references.
 
 Daily rewards, reward claims, purchases, refunds, transfers, and wallet/bank
 moves write their ledger record in the same WAL transaction as the balances,

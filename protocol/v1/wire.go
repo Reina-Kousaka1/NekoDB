@@ -18,6 +18,7 @@ const (
 	maxNameBytes  = 64
 	maxKeyBytes   = 256
 	maxValueBytes = 700 << 10
+	// MaxEconomyAuditEntries caps complete per-wallet ledger audits.
 	MaxEconomyAuditEntries = 100_000
 )
 
