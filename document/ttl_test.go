@@ -21,7 +21,7 @@ func TestCollectionTTLVisibilityPersistenceAndCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expiresAt := time.Now().Add(80 * time.Millisecond).UTC()
+	expiresAt := time.Now().Add(time.Hour).UTC()
 	if _, err := items.PutWithTTL("put-session", "session-1", json.RawMessage(`{"token":"abc","value":1}`), expiresAt); err != nil {
 		t.Fatal(err)
 	}
@@ -44,9 +44,14 @@ func TestCollectionTTLVisibilityPersistenceAndCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(time.Until(expiresAt) + 10*time.Millisecond)
-	if _, found, err := items.Get("session-1"); err != nil || found {
+	expiredAt := expiresAt.Add(time.Millisecond)
+	if _, found, err := items.getAt("session-1", expiredAt); err != nil || found {
 		t.Fatalf("expired document visible=%v err=%v", found, err)
+	}
+	if _, err := store.Commit("expire-session-for-test", []storage.Mutation{{
+		Key: expirationKey("sessions", "session-1"), Value: []byte(time.Now().Add(-time.Millisecond).UTC().Format(time.RFC3339Nano)),
+	}}); err != nil {
+		t.Fatal(err)
 	}
 	if found, err := items.Find("token", "abc"); err != nil || len(found) != 0 {
 		t.Fatalf("expired indexed document results=%v err=%v", documentIDs(found), err)
@@ -68,11 +73,15 @@ func TestExpiredUniqueOwnerCanBeReclaimedAndCleanupPreservesNewOwner(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	expiresAt := time.Now().Add(40 * time.Millisecond).UTC()
+	expiresAt := time.Now().Add(time.Hour).UTC()
 	if _, err := items.PutWithTTL("old-owner", "user-old", json.RawMessage(`{"handle":"mooncat"}`), expiresAt); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(time.Until(expiresAt) + 10*time.Millisecond)
+	if _, err := store.Commit("expire-old-owner-for-test", []storage.Mutation{{
+		Key: expirationKey("users", "user-old"), Value: []byte(time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano)),
+	}}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := items.Put("new-owner", "user-new", json.RawMessage(`{"handle":"mooncat"}`)); err != nil {
 		t.Fatalf("expired unique owner blocked claim: %v", err)
 	}

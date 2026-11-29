@@ -401,11 +401,14 @@ func (c *Collection) applyPrepared(tx storage.ReadTx, owned []Operation, now tim
 
 // Get returns a defensive copy of a document.
 func (c *Collection) Get(documentID string) (Document, bool, error) {
+	return c.getAt(documentID, time.Now().UTC())
+}
+
+func (c *Collection) getAt(documentID string, now time.Time) (Document, bool, error) {
 	if c == nil || !identifierPattern.MatchString(documentID) {
 		return Document{}, false, ErrInvalidCollection
 	}
 	var document Document
-	now := time.Now().UTC()
 	err := c.store.View(func(tx storage.ReadTx) error {
 		value, ok := tx.Get(documentKey(c.name, documentID))
 		if !ok {
