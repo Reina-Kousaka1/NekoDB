@@ -84,15 +84,16 @@ type Definition struct {
 	Calendar     *FashionCalendar `json:"calendar,omitempty"`
 }
 
-// Product defines a fixed-price catalog entry accepted by a purchase command.
+// Product defines a fixed or stock-dependent catalog entry for a purchase command.
 type Product struct {
-	ID         string         `json:"id"`
-	Name       string         `json:"name"`
-	Price      int64          `json:"price"`
-	StockLimit int64          `json:"stock_limit,omitempty"`
-	Slot       string         `json:"slot,omitempty"`
-	Category   string         `json:"category,omitempty"`
-	NailDesign *v1.NailDesign `json:"nail_design,omitempty"`
+	ID         string             `json:"id"`
+	Name       string             `json:"name"`
+	Price      int64              `json:"price"`
+	StockLimit int64              `json:"stock_limit,omitempty"`
+	Pricing    *economy.PriceRule `json:"pricing,omitempty"`
+	Slot       string             `json:"slot,omitempty"`
+	Category   string             `json:"category,omitempty"`
+	NailDesign *v1.NailDesign     `json:"nail_design,omitempty"`
 }
 
 // CatalogEntry is a configured product with stock availability from one
@@ -204,7 +205,8 @@ func ValidateDefinition(definition Definition) error {
 		}
 		seen := make(map[string]struct{}, len(definition.Products))
 		for _, product := range definition.Products {
-			if !productID.MatchString(product.ID) || !validProductName(product.Name) || product.Price <= 0 ||
+			if !productID.MatchString(product.ID) || !validProductName(product.Name) ||
+				!economy.ValidatePurchasePricing(product.Price, product.StockLimit, product.Pricing) ||
 				product.StockLimit < 0 || product.StockLimit > economy.MaxCatalogStockLimit || product.Slot != "" ||
 				!validProductCategory(product.Category, product.NailDesign) {
 				return ErrInvalid
@@ -549,7 +551,7 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 			}
 			products := make([]economy.PurchaseConfig, len(definition.Products))
 			for i, product := range definition.Products {
-				products[i] = economy.PurchaseConfig{ItemID: product.ID, Name: product.Name, Price: product.Price,
+				products[i] = economy.PurchaseConfig{ItemID: product.ID, Name: product.Name, Price: product.Price, Pricing: product.Pricing,
 					StockLimit: product.StockLimit, DefinitionVersion: definition.Version}
 			}
 			availability, err := economyEngine.CatalogAvailability(invocation.GuildID, products)
@@ -558,7 +560,7 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 			}
 			result.Catalog = make([]CatalogEntry, len(definition.Products))
 			for i, product := range definition.Products {
-				result.Catalog[i] = CatalogEntry{ID: product.ID, Name: product.Name, Price: product.Price,
+				result.Catalog[i] = CatalogEntry{ID: product.ID, Name: product.Name, Price: availability[i].Price,
 					StockLimit: product.StockLimit, RemainingStock: availability[i].Remaining,
 					Category: product.Category, NailDesign: cloneNailDesign(product.NailDesign)}
 			}
@@ -579,7 +581,7 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 			return Result{}, economy.ErrItemNotFound
 		}
 		purchase, err := economyEngine.Purchase(invocation.GuildID, invocation.UserID, invocation.IdempotencyKey,
-			economy.PurchaseConfig{ItemID: selected.ID, Name: selected.Name, Price: selected.Price, StockLimit: selected.StockLimit,
+			economy.PurchaseConfig{ItemID: selected.ID, Name: selected.Name, Price: selected.Price, Pricing: selected.Pricing, StockLimit: selected.StockLimit,
 				DefinitionVersion: definition.Version})
 		if err != nil {
 			return Result{}, err

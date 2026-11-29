@@ -49,6 +49,10 @@ nekodb-admin command --store ./data/nekodb.wal --application nekotori-local \
 
 The purchase catalog is a JSON array such as
 `[{"id":"tea-cup","name":"Royal Tea Cup","price":35,"stock_limit":250}]`.
+Optional bounded sales-based pricing is configured as
+`"pricing":{"step":2,"floor":20,"ceiling":100}`. The rule is atomic
+with the guild's limited-stock counter; the catalog returns its current price,
+and the purchase receipt stores the exact charged price.
 Omit `stock_limit` or set it to zero for unlimited stock; positive limits are
 guild-scoped and capped at 1,000,000,000. Stock counters and purchase receipts
 are stored in the encrypted WAL and included in standalone backups. Names are

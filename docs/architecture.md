@@ -73,8 +73,12 @@ and compatibility references only.
   above the fixed 64-item bound. Product labels are validated plain text.
   Optional limited stock is counted per guild and item, checked and decremented
   in the same WAL transaction as the purchase, and surfaced in a consistent
-  catalog view. A refund restores one unit only when its original purchase
-  used limited stock.
+  catalog view. Optional sales-based pricing is limited to finite stock and
+  applies a configured signed price step per prior sale, clamped to explicit
+  positive bounds. Catalog reads report the current price from the same stock
+  counter; purchases recompute it inside the atomic transaction and record the
+  charged value in history and the idempotency receipt. A refund restores one
+  unit only when its original purchase used limited stock.
 - A purchase can be refunded once. Refund atomically credits its original
   amount, decrements the purchased item, and stores refund history, replay
   receipt, and a permanent refunded marker. The reference is the original
@@ -123,7 +127,7 @@ and compatibility references only.
 - Protocol v1 offers direct daily-reward, balance, and guild-scoped transfer
   operations through explicit principal grants. Versioned command execution
   also supports configured daily, weekly, and work rewards, profile reads,
-  balance reads, transfers, catalog reads, fixed-price purchases, inventory
+  balance reads, transfers, catalog reads, fixed or sales-priced purchases, inventory
   reads, one-time purchase refunds, XP awards, and moderation case recording. The guild ID is separate
   from the app policy namespace. Economy mutations atomically write affected
   balances, history, and their durable idempotency receipts.

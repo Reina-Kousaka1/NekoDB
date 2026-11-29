@@ -166,16 +166,25 @@ type ActiveCollection struct {
 	EvaluatedAt  time.Time `json:"evaluated_at"`
 }
 
-// CatalogProduct is one fixed-price product configured for a purchase command.
+// CatalogProduct is a product configured for a purchase command. Pricing is
+// optional; a nil rule preserves the product's fixed price.
 type CatalogProduct struct {
 	ID             string      `json:"id"`
 	Name           string      `json:"name"`
 	Price          int64       `json:"price"`
 	StockLimit     int64       `json:"stock_limit,omitempty"`
+	Pricing        *PriceRule  `json:"pricing,omitempty"`
 	RemainingStock int64       `json:"remaining_stock,omitempty"`
 	Slot           string      `json:"slot,omitempty"`
 	Category       string      `json:"category,omitempty"`
 	NailDesign     *NailDesign `json:"nail_design,omitempty"`
+}
+
+// PriceRule adjusts the base price per prior sale and clamps it to the bounds.
+type PriceRule struct {
+	Step    int64 `json:"step"`
+	Floor   int64 `json:"floor"`
+	Ceiling int64 `json:"ceiling"`
 }
 
 // NailDesign contains bounded catalog metadata for a cosmetic nail item.

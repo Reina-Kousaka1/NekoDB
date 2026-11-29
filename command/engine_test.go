@@ -30,6 +30,8 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "balance", Version: 1, Kind: KindBalance, Enabled: true},
 		{Name: "profile", Version: 1, Kind: KindProfile, Enabled: true},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "tea-cup", Name: "Tea Cup", Price: 25}}},
+		{Name: "buy-dynamic", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "tea-cup", Name: "Tea Cup", Price: 25,
+			StockLimit: 10, Pricing: &economy.PriceRule{Step: 2, Floor: 15, Ceiling: 45}}}},
 		{Name: "nails", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "moonlit", Name: "Moonlit Nails", Price: 35,
 			Category: "nails", NailDesign: &v1.NailDesign{Colors: []string{"#AABBCC"}, Shape: "almond", Length: "short",
 				Design: "Moonlit shimmer", Finish: "chrome", Rarity: "rare", Season: "winter"}}}},
@@ -65,6 +67,12 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "limited", Name: "Limited Item", Price: 1, StockLimit: -1}}},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true,
 			Products: []Product{{ID: "limited", Name: "Limited Item", Price: 1, StockLimit: economy.MaxCatalogStockLimit + 1}}},
+		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true,
+			Products: []Product{{ID: "unbounded-dynamic", Name: "Limited Item", Price: 10, Pricing: &economy.PriceRule{Step: 1, Floor: 5, Ceiling: 20}}}},
+		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true,
+			Products: []Product{{ID: "invalid-bounds", Name: "Limited Item", Price: 10, StockLimit: 10, Pricing: &economy.PriceRule{Step: 1, Floor: 11, Ceiling: 20}}}},
+		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true,
+			Products: []Product{{ID: "invalid-step", Name: "Limited Item", Price: 10, StockLimit: 10, Pricing: &economy.PriceRule{Step: 0, Floor: 5, Ceiling: 20}}}},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "nail", Name: "Nail", Price: 1, Category: "nails"}}},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "nail", Name: "Nail", Price: 1,
 			Category: "nails", NailDesign: &v1.NailDesign{Colors: []string{"red"}, Shape: "almond", Length: "short", Design: "Bright", Finish: "glossy", Rarity: "common"}}}},
@@ -102,6 +110,70 @@ func TestNailCatalogReturnsValidatedMetadataWithoutChangingPurchaseState(t *test
 	result.Catalog[0].NailDesign.Colors[0] = "#000000"
 	if design.Colors[0] != "#B7D6F2" {
 		t.Fatal("catalog result shares mutable color storage with the registered definition")
+	}
+}
+
+func TestLimitedStockPricingIsDisplayedChargedAndIdempotent(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "dynamic-pricing.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := &economy.PriceRule{Step: 3, Floor: 5, Ceiling: 20}
+	definitions := []Definition{
+		{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 100, CooldownMS: int64(24 * time.Hour / time.Millisecond)},
+		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "tea-cup", Name: "Tea Cup", Price: 10,
+			StockLimit: 3, Pricing: rule}}},
+	}
+	for _, definition := range definitions {
+		if _, err := engine.PutDefinition("nekotori", "boutique", definition); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, user := range []string{"alice", "bob", "carol"} {
+		if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "daily",
+			GuildID: "guild-1", UserID: user, IdempotencyKey: "daily-" + user}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	catalog := func(guild, user string) CatalogEntry {
+		t.Helper()
+		result, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "buy", GuildID: guild, UserID: user})
+		if err != nil || len(result.Catalog) != 1 {
+			t.Fatalf("catalog=%+v err=%v", result.Catalog, err)
+		}
+		return result.Catalog[0]
+	}
+	if got := catalog("guild-1", "alice").Price; got != 10 {
+		t.Fatalf("initial price=%d, want 10", got)
+	}
+	purchase := func(user, key string) economy.PurchaseResult {
+		t.Helper()
+		result, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "buy", GuildID: "guild-1",
+			UserID: user, ItemID: "tea-cup", IdempotencyKey: key})
+		if err != nil || result.Purchase == nil {
+			t.Fatalf("purchase=%+v err=%v", result.Purchase, err)
+		}
+		return *result.Purchase
+	}
+	first := purchase("alice", "purchase-alice")
+	if first.Price != 10 || first.Balance != 90 {
+		t.Fatalf("first purchase=%+v", first)
+	}
+	if got := catalog("guild-1", "bob").Price; got != 13 {
+		t.Fatalf("price after first sale=%d, want 13", got)
+	}
+	replay := purchase("alice", "purchase-alice")
+	if replay.Price != 10 || !replay.Duplicate || replay.Balance != 90 {
+		t.Fatalf("replayed purchase=%+v", replay)
+	}
+	second := purchase("bob", "purchase-bob")
+	if second.Price != 13 || second.Balance != 87 {
+		t.Fatalf("second purchase=%+v", second)
+	}
+	if got := catalog("guild-2", "alice").Price; got != 10 {
+		t.Fatalf("pricing leaked between guilds: price=%d", got)
 	}
 }
 

@@ -113,17 +113,23 @@ specific operation and namespace are granted. The protocol exposes this
 primitive, but it does not make an Economy ledger or a Tori command by itself.
 
 The `economy.purchase.v1` command uses a bounded, versioned catalog of at most
-64 fixed-price products. Each product may set `stock_limit` from 1 through
+64 products. Each product may set `stock_limit` from 1 through
 1,000,000,000; omitted or zero means unlimited. Limited-stock counters are
 per guild and item, and begin counting purchases when the limited-stock
 definition is first used. Reducing a limit below the already sold count leaves
 the item sold out until refunds reduce that count or a later definition raises
-the limit. A read-only catalog execution returns the configured limit and the
-remaining count from one consistent store view. That view is informational;
+the limit. A product may optionally include `pricing: {"step": 2, "floor": 10,
+"ceiling": 100}`. This requires positive limited stock, a nonzero signed step,
+and `floor <= price <= ceiling`; the current price is `clamp(price + step *
+prior_sales, floor, ceiling)`. Dynamic bounds and steps are capped to keep
+arithmetic bounded. Positive steps increase prices as stock sells; negative
+steps decrease them. A read-only catalog execution returns the current price,
+configured limit, and remaining count from one consistent store view. That view is informational;
 the purchase transaction is authoritative if another user buys at the same
 time.
 
-A purchase debits the wallet, checks and decrements limited stock, increments
+A purchase recomputes the current price from the transaction's stock counter,
+then debits the wallet, checks and decrements limited stock, increments
 the guild-scoped item quantity, records history, and stores its idempotency receipt
 in one transaction. Replaying the same item and key returns the original
 receipt; using that key for a different item is rejected. Product names use a

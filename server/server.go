@@ -1335,7 +1335,11 @@ func commandProducts(products []v1.CatalogProduct) []command.Product {
 	}
 	result := make([]command.Product, len(products))
 	for i, product := range products {
-		result[i] = command.Product{ID: product.ID, Name: product.Name, Price: product.Price, StockLimit: product.StockLimit,
+		var pricing *economy.PriceRule
+		if product.Pricing != nil {
+			pricing = &economy.PriceRule{Step: product.Pricing.Step, Floor: product.Pricing.Floor, Ceiling: product.Pricing.Ceiling}
+		}
+		result[i] = command.Product{ID: product.ID, Name: product.Name, Price: product.Price, Pricing: pricing, StockLimit: product.StockLimit,
 			Slot: product.Slot, Category: product.Category, NailDesign: product.NailDesign}
 	}
 	return result

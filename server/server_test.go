@@ -227,7 +227,9 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	experienceDefinition := v1.CommandDefinition{Name: "experience", Version: 1, Kind: "economy.experience.v1", Enabled: true,
 		RewardAmount: 10, CooldownMS: int64(time.Minute / time.Millisecond)}
 	purchaseDefinition := v1.CommandDefinition{Name: "buy", Version: 1, Kind: "economy.purchase.v1", Enabled: true,
-		Products: []v1.CatalogProduct{{ID: "tea-cup", Name: "Royal Tea Cup", Price: 30},
+		Products: []v1.CatalogProduct{{ID: "dynamic-cup", Name: "Dynamic Tea Cup", Price: 10, StockLimit: 5,
+			Pricing: &v1.PriceRule{Step: 2, Floor: 5, Ceiling: 20}},
+			{ID: "tea-cup", Name: "Royal Tea Cup", Price: 30},
 			{ID: "storybook", Name: "Storybook", Price: 45},
 			{ID: "zz-nails", Name: "Ribbon Nails", Price: 40, Category: "nails",
 				NailDesign: &v1.NailDesign{Colors: []string{"#B7D6F2"}, Shape: "almond", Length: "short",
@@ -337,8 +339,9 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		t.Fatalf("independent work command=%+v err=%v", work, err)
 	}
 	catalog, err := db.ExecuteCatalog(ctx, "test", "buy", "guild-command", "user-command", "catalog-read-1")
-	if err != nil || len(catalog) != 3 || catalog[0].ID != "storybook" || catalog[1].ID != "tea-cup" ||
-		catalog[2].Category != "nails" || catalog[2].NailDesign == nil || catalog[2].NailDesign.Finish != "pearl" {
+	if err != nil || len(catalog) != 4 || catalog[0].ID != "dynamic-cup" || catalog[0].Price != 10 ||
+		catalog[1].ID != "storybook" || catalog[2].ID != "tea-cup" ||
+		catalog[3].Category != "nails" || catalog[3].NailDesign == nil || catalog[3].NailDesign.Finish != "pearl" {
 		t.Fatalf("catalog=%+v err=%v", catalog, err)
 	}
 	collection, err := db.ExecuteCommand(ctx, "test", "collection", "guild-command", "user-command", "", 0,
@@ -357,9 +360,24 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil || !purchaseReplay.Duplicate || purchaseReplay.Purchase == nil || purchaseReplay.Purchase.Balance != 80 {
 		t.Fatalf("purchase replay=%+v err=%v", purchaseReplay, err)
 	}
+	dynamicPurchase, err := db.ExecuteCommandWithItem(ctx, "test", "buy", "guild-command", "user-command", "dynamic-cup",
+		"dynamic-buy-1", "dynamic-buy-1")
+	if err != nil || dynamicPurchase.Purchase == nil || dynamicPurchase.Purchase.Price != 10 {
+		t.Fatalf("dynamic purchase=%+v err=%v", dynamicPurchase, err)
+	}
+	updatedCatalog, err := db.ExecuteCatalog(ctx, "test", "buy", "guild-command", "user-command", "catalog-read-after-dynamic-buy")
+	if err != nil || updatedCatalog[0].Price != 12 {
+		t.Fatalf("catalog after dynamic purchase=%+v err=%v", updatedCatalog, err)
+	}
+	dynamicReplay, err := db.ExecuteCommandWithItem(ctx, "test", "buy", "guild-command", "user-command", "dynamic-cup",
+		"dynamic-buy-retry", "dynamic-buy-1")
+	if err != nil || !dynamicReplay.Duplicate || dynamicReplay.Purchase == nil || dynamicReplay.Purchase.Price != 10 {
+		t.Fatalf("dynamic purchase replay=%+v err=%v", dynamicReplay, err)
+	}
 	inventory, err := db.ExecuteCommand(ctx, "test", "inventory", "guild-command", "user-command", "", 0,
 		"inventory-interaction-1", "")
-	if err != nil || len(inventory.Inventory) != 1 || inventory.Inventory[0] != (v1.InventoryItem{ItemID: "tea-cup", Quantity: 1}) {
+	if err != nil || len(inventory.Inventory) != 2 || inventory.Inventory[0] != (v1.InventoryItem{ItemID: "dynamic-cup", Quantity: 1}) ||
+		inventory.Inventory[1] != (v1.InventoryItem{ItemID: "tea-cup", Quantity: 1}) {
 		t.Fatalf("inventory command=%+v err=%v", inventory, err)
 	}
 	wardrobeChange, duplicate, err := db.SetWardrobeSlot(ctx, "test", "guild-command", "user-command", "accessory", "tea-cup",

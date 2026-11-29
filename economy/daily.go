@@ -136,7 +136,16 @@ type PurchaseConfig struct {
 	Name              string
 	Price             int64
 	StockLimit        int64
+	Pricing           *PriceRule
 	DefinitionVersion uint64
+}
+
+// PriceRule adjusts a limited-stock item's price by Step for each prior sale,
+// clamped to Floor and Ceiling. A nil rule preserves fixed-price behavior.
+type PriceRule struct {
+	Step    int64
+	Floor   int64
+	Ceiling int64
 }
 
 // StockAvailability is the guild-scoped availability of one configured item.
@@ -144,6 +153,7 @@ type PurchaseConfig struct {
 type StockAvailability struct {
 	Limited   bool
 	Remaining int64
+	Price     int64
 }
 
 // PurchaseResult is the durable result of one guild-scoped item purchase.
@@ -646,7 +656,8 @@ func (e *Engine) GetProfile(guildID, userID string) (Profile, error) {
 func (e *Engine) Purchase(guildID, userID, requestID string, config PurchaseConfig) (PurchaseResult, error) {
 	if e == nil || e.store == nil || !safeID.MatchString(guildID) || !safeID.MatchString(userID) ||
 		!safeID.MatchString(requestID) || !safeID.MatchString(config.ItemID) || !validProductName(config.Name) ||
-		config.Price <= 0 || config.StockLimit < 0 || config.StockLimit > MaxCatalogStockLimit || config.DefinitionVersion == 0 {
+		!validPurchasePricing(config.Price, config.StockLimit, config.Pricing) ||
+		config.StockLimit < 0 || config.StockLimit > MaxCatalogStockLimit || config.DefinitionVersion == 0 {
 		return PurchaseResult{}, ErrInvalidRequest
 	}
 	txID := "purchase:" + hashID(e.scope+"\x00"+guildID+"\x00"+userID+"\x00"+requestID)
@@ -671,6 +682,7 @@ func (e *Engine) Purchase(guildID, userID, requestID string, config PurchaseConf
 			return nil, storage.ErrCorrupt
 		}
 		var stock catalogStockRecord
+		sold := int64(0)
 		if config.StockLimit > 0 {
 			if encoded, exists := tx.Get(stockKey); exists {
 				if json.Unmarshal(encoded, &stock) != nil || stock.ItemID != config.ItemID ||
@@ -683,8 +695,13 @@ func (e *Engine) Purchase(guildID, userID, requestID string, config PurchaseConf
 			if stock.Sold >= config.StockLimit {
 				return nil, ErrSoldOut
 			}
+			sold = stock.Sold
 		}
-		if current.Balance < config.Price {
+		price := priceForSales(config.Price, config.Pricing, sold)
+		if price <= 0 {
+			return nil, ErrInvalidRequest
+		}
+		if current.Balance < price {
 			return nil, ErrInsufficient
 		}
 		var owned inventoryRecord
@@ -702,14 +719,14 @@ func (e *Engine) Purchase(guildID, userID, requestID string, config PurchaseConf
 		if more || !hasItem && len(entries) >= maxInventoryItems {
 			return nil, ErrInventoryFull
 		}
-		current.Balance -= config.Price
+		current.Balance -= price
 		owned.ItemID = config.ItemID
 		owned.Quantity++
 		if config.StockLimit > 0 {
 			stock.Sold++
 		}
 		result = PurchaseResult{GuildID: guildID, UserID: userID, Reference: requestID, ItemID: config.ItemID, Name: config.Name,
-			Price: config.Price, StockLimit: config.StockLimit, Balance: current.Balance, Quantity: owned.Quantity, PurchasedAt: now,
+			Price: price, StockLimit: config.StockLimit, Balance: current.Balance, Quantity: owned.Quantity, PurchasedAt: now,
 			DefinitionVersion: config.DefinitionVersion}
 		if config.StockLimit > 0 {
 			result.RemainingStock = config.StockLimit - stock.Sold
@@ -942,7 +959,8 @@ func (e *Engine) CatalogAvailability(guildID string, products []PurchaseConfig) 
 	seen := make(map[string]struct{}, len(products))
 	err := e.store.View(func(tx storage.ReadTx) error {
 		for i, product := range products {
-			if !safeID.MatchString(product.ItemID) || !validProductName(product.Name) || product.Price <= 0 ||
+			if !safeID.MatchString(product.ItemID) || !validProductName(product.Name) ||
+				!validPurchasePricing(product.Price, product.StockLimit, product.Pricing) ||
 				product.StockLimit < 0 || product.StockLimit > MaxCatalogStockLimit {
 				return ErrInvalidRequest
 			}
@@ -950,12 +968,14 @@ func (e *Engine) CatalogAvailability(guildID string, products []PurchaseConfig) 
 				return ErrInvalidRequest
 			}
 			seen[product.ItemID] = struct{}{}
-			if product.StockLimit == 0 {
-				continue
+			availability := StockAvailability{Price: product.Price}
+			sold := int64(0)
+			if product.StockLimit > 0 {
+				availability.Limited = true
+				availability.Remaining = product.StockLimit
 			}
-			availability := StockAvailability{Limited: true, Remaining: product.StockLimit}
 			encoded, exists := tx.Get(e.key("catalog-stock:" + guildID + ":" + hashID(product.ItemID)))
-			if exists {
+			if exists && product.StockLimit > 0 {
 				var stock catalogStockRecord
 				if json.Unmarshal(encoded, &stock) != nil || stock.ItemID != product.ItemID ||
 					stock.Sold < 0 || stock.Sold > MaxCatalogStockLimit {
@@ -966,7 +986,9 @@ func (e *Engine) CatalogAvailability(guildID string, products []PurchaseConfig) 
 				} else {
 					availability.Remaining -= stock.Sold
 				}
+				sold = stock.Sold
 			}
+			availability.Price = priceForSales(product.Price, product.Pricing, sold)
 			result[i] = availability
 		}
 		return nil
@@ -975,6 +997,42 @@ func (e *Engine) CatalogAvailability(guildID string, products []PurchaseConfig) 
 		return nil, err
 	}
 	return result, nil
+}
+
+// validPurchasePricing checks bounds that keep sales-based price arithmetic
+// within int64 and require dynamic pricing to be tied to limited inventory.
+func validPurchasePricing(basePrice, stockLimit int64, rule *PriceRule) bool {
+	if basePrice <= 0 {
+		return false
+	}
+	if rule == nil {
+		return true
+	}
+	const maxDynamicPrice = int64(1_000_000_000_000)
+	const maxPriceStep = int64(1_000_000_000)
+	return stockLimit > 0 && stockLimit <= MaxCatalogStockLimit && rule.Step != 0 &&
+		rule.Floor > 0 && rule.Floor <= basePrice && basePrice <= rule.Ceiling &&
+		rule.Ceiling <= maxDynamicPrice && rule.Floor <= rule.Ceiling &&
+		rule.Step >= -maxPriceStep && rule.Step <= maxPriceStep
+}
+
+// ValidatePurchasePricing checks fixed-price and bounded sales-based pricing.
+func ValidatePurchasePricing(basePrice, stockLimit int64, rule *PriceRule) bool {
+	return validPurchasePricing(basePrice, stockLimit, rule)
+}
+
+func priceForSales(basePrice int64, rule *PriceRule, sold int64) int64 {
+	if rule == nil {
+		return basePrice
+	}
+	price := basePrice + rule.Step*sold
+	if price < rule.Floor {
+		return rule.Floor
+	}
+	if price > rule.Ceiling {
+		return rule.Ceiling
+	}
+	return price
 }
 
 // Inventory returns a consistent, sorted inventory view with a fixed maximum
