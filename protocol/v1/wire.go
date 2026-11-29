@@ -18,6 +18,7 @@ const (
 	maxNameBytes  = 64
 	maxKeyBytes   = 256
 	maxValueBytes = 700 << 10
+	MaxEconomyAuditEntries = 100_000
 )
 
 var ErrInvalidFrame = errors.New("invalid NekoDB protocol frame")
@@ -73,6 +74,7 @@ type Response struct {
 	Balance         *int64              `json:"balance,omitempty"`
 	Transfer        *TransferResult     `json:"transfer,omitempty"`
 	EconomyHistory  *EconomyHistoryPage `json:"economy_history,omitempty"`
+	EconomyAudit    *EconomyAudit       `json:"economy_audit,omitempty"`
 	CommandResult   *CommandResult      `json:"command_result,omitempty"`
 	ModerationCases []ModerationCase    `json:"moderation_cases,omitempty"`
 	SetChanged      *bool               `json:"set_changed,omitempty"`
@@ -84,6 +86,15 @@ type Response struct {
 	Members         *[]string           `json:"members,omitempty"`
 	Changed         *bool               `json:"changed,omitempty"`
 	ListLength      *int                `json:"list_length,omitempty"`
+}
+
+// EconomyAudit is aggregate evidence from a complete audit of one guild wallet.
+// The protocol never returns individual ledger records through this operation.
+type EconomyAudit struct {
+	GuildID       string `json:"guild_id"`
+	UserID        string `json:"user_id"`
+	LedgerEntries uint64 `json:"ledger_entries"`
+	Consistent    bool   `json:"consistent"`
 }
 
 // EconomyHistoryPage is a bounded newest-first page for one guild wallet.

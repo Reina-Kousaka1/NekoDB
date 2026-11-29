@@ -53,6 +53,7 @@ corpus through `go test` and does not run a sustained fuzz campaign.
 | `list-read` | namespace, guild ID, list key, action `length` or zero-based `get` using `amount` | Reads the current bounded length or one item; `found` distinguishes an absent index from an empty item. Requires an explicit `list-read` grant. |
 | `list-write` | namespace, guild ID, list key, action `push-front`, `push-back`, `pop-front`, or `pop-back`, idempotency key | Mutates the bounded list atomically. Pop retries return their original item and presence result. Requires an explicit `list-write` grant and an application/admin role. |
 | `economy-balance` | authorized application namespace, `guild_id`, `user_id` | Reads one guild-scoped balance; absent accounts return zero. |
+| `economy-reconcile` | explicitly granted application namespace, `guild_id`, `user_id` | Verifies the complete bounded wallet ledger against current wallet and bank balances and returns aggregate evidence only. Read-only. |
 | `economy-daily` | authorized application namespace, `guild_id`, `user_id`, idempotency key | Atomically updates balance, daily history and durable claim result. |
 | `economy-transfer` | authorized application namespace, `guild_id`, `user_id`, `recipient_id`, positive `amount`, idempotency key | Atomically debits one wallet, credits another, and records transfer history and result. |
 | `moderation-history` | explicitly granted application namespace, `guild_id`, `limit` from 1 to 20 | Returns the newest confirmed/pending moderation cases for that guild, newest first; this operation is not granted to read-only or controller roles. |
@@ -272,6 +273,18 @@ key. Cursors are bound to the exact guild/user wallet and rejected for other
 wallets. Grant `economy-history` explicitly to each principal that needs this
 read operation. The result is private to that wallet; the server does not
 authorize Discord visibility, which remains the caller's responsibility.
+
+## Wallet ledger reconciliation
+
+The `economy-reconcile` operation verifies one wallet's complete ledger from a
+consistent store view. It checks contiguous sequences, unique entry IDs, the
+wallet and bank balance chain, and the current account. The operation is
+read-only and returns only the wallet's guild/user IDs, entry count, and
+consistency result; it does not return transaction references or repair data.
+Unknown legacy baselines, inconsistent history, corruption, and ledgers above
+100,000 entries fail closed. Because the audit scans and holds the complete
+bounded ledger in memory, grant this operation only to principals that need it.
+The per-application request rate limit also applies.
 
 Daily rewards, reward claims, purchases, refunds, transfers, and wallet/bank
 moves write their ledger record in the same WAL transaction as the balances,

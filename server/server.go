@@ -160,7 +160,7 @@ func New(cfg Config, store *storage.Store) (*Server, error) {
 			if operation == "get" || operation == "put" || operation == "delete" || operation == "sorted-set-read" || operation == "sorted-set-write" || operation == "counter-read" || operation == "counter-write" {
 				requiresNamespace = true
 			}
-			if operation == "command-register" || operation == "command-execute" || operation == "economy-history" {
+			if operation == "command-register" || operation == "command-execute" || operation == "economy-history" || operation == "economy-reconcile" {
 				requiresNamespace = true
 			}
 			seen[operation] = true
@@ -728,6 +728,34 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		}
 		response.OK, response.EconomyHistory = true, page
 		return response
+	case "economy-reconcile":
+		if !validEconomyRequest(req) || len(req.Value) != 0 || req.IdempotencyKey != "" {
+			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
+			return response
+		}
+		auditor, err := economy.NewAuditor(s.store, appID+"\x00"+req.Namespace)
+		if err != nil {
+			response.Code, response.Message = "UNAVAILABLE", "economy audit is unavailable"
+			return response
+		}
+		report, auditErr := auditor.ReconcileWallet(req.GuildID, req.UserID)
+		response.EconomyAudit = &v1.EconomyAudit{GuildID: report.GuildID, UserID: report.UserID,
+			LedgerEntries: report.LedgerEntries, Consistent: report.Consistent}
+		if auditErr != nil {
+			switch {
+			case errors.Is(auditErr, economy.ErrLedgerBaselineUnknown):
+				response.Code, response.Message = "UNKNOWN_BASELINE", "wallet history has no verifiable starting point"
+			case errors.Is(auditErr, economy.ErrLedgerAuditLimit):
+				response.Code, response.Message = "LIMIT_EXCEEDED", "wallet history exceeds the audit limit"
+			case errors.Is(auditErr, economy.ErrLedgerMismatch), errors.Is(auditErr, storage.ErrCorrupt):
+				response.Code, response.Message = "INCONSISTENT", "wallet history does not match stored state"
+			default:
+				response.Code, response.Message = "UNAVAILABLE", "economy audit is unavailable"
+			}
+			return response
+		}
+		response.OK = true
+		return response
 	case "economy-daily":
 		if !validEconomyRequest(req) || len(req.Value) != 0 || req.IdempotencyKey == "" {
 			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
@@ -868,7 +896,7 @@ func (s *Server) authorized(principal Principal, operation, namespace string) bo
 	}
 	if principal.Role == RoleReadOnly || principal.Role == RoleController {
 		return operation == "health" || operation == "readiness" || operation == "stats" || operation == "get" ||
-			operation == "economy-balance" || operation == "economy-history" || operation == "sorted-set-read" || operation == "counter-read" ||
+			operation == "economy-balance" || operation == "economy-history" || operation == "economy-reconcile" || operation == "sorted-set-read" || operation == "counter-read" ||
 			operation == "hash-read" || operation == "set-read" || operation == "list-read"
 	}
 	if principal.Role == RoleApplication || principal.Role == RoleAdmin {
@@ -941,7 +969,7 @@ func validRole(role string) bool {
 
 func knownOperation(operation string) bool {
 	switch operation {
-	case "health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-history", "economy-daily", "economy-transfer", "moderation-history", "command-register", "command-execute", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write":
+	case "health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-history", "economy-reconcile", "economy-daily", "economy-transfer", "moderation-history", "command-register", "command-execute", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write":
 		return true
 	default:
 		return false

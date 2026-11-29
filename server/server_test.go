@@ -146,13 +146,13 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	cfg.RequestsPerMinute = 1000
 	cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile = certs.serverCert, certs.serverKey, certs.caFile
 	cfg.Principals["nekotori"] = Principal{Role: RoleApplication, Namespaces: []string{"test", "other"},
-		Operations: []string{"health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance", "economy-history", "economy-transfer", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
+		Operations: []string{"health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance", "economy-history", "economy-reconcile", "economy-transfer", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
 	cfg.Principals["otherapp"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"get", "economy-balance", "command-execute", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
 	cfg.Principals["ungranted"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"sorted-set-read", "counter-read"}}
 	cfg.Principals["nekoadmin"] = Principal{Role: RoleAdmin, Namespaces: []string{"test"},
 		Operations: []string{"command-register"}, CommandTargets: []string{"nekotori"}}
 	cfg.Principals["observer"] = Principal{Role: RoleReadOnly, Namespaces: []string{"test"},
-		Operations: []string{"get", "put", "economy-balance", "economy-history", "economy-daily", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
+		Operations: []string{"get", "put", "economy-balance", "economy-history", "economy-reconcile", "economy-daily", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
 	server, err := New(cfg, store)
 	if err != nil {
 		t.Fatal(err)
@@ -571,6 +571,10 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil || !duplicate || replayedTransfer != transfer {
 		t.Fatalf("replayed transfer=%+v duplicate=%v err=%v", replayedTransfer, duplicate, err)
 	}
+	audit, err := db.ReconcileWallet(ctx, "test", "guild-1", "user-1", "wallet-audit-1")
+	if err != nil || !audit.Consistent || audit.LedgerEntries != 2 {
+		t.Fatalf("wallet audit=%+v err=%v", audit, err)
+	}
 	changedTransfer, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "transfer-changed",
 		Operation: "economy-transfer", Namespace: "test", GuildID: "guild-1", UserID: "user-1",
 		RecipientID: "user-2", Amount: 39, IdempotencyKey: "transfer-interaction-1"})
@@ -894,6 +898,15 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		Operation: "economy-balance", Namespace: "test", GuildID: "guild-1", UserID: "user-1"})
 	if err != nil || !observerBalance.OK || observerBalance.Balance == nil || *observerBalance.Balance != 0 {
 		t.Fatalf("read-only role balance response=%+v err=%v", observerBalance, err)
+	}
+	observerAudit, err := observer.ReconcileWallet(ctx, "test", "guild-1", "user-1", "observer-wallet-audit")
+	if err != nil || !observerAudit.Consistent || observerAudit.LedgerEntries != 0 {
+		t.Fatalf("read-only role wallet audit=%+v err=%v", observerAudit, err)
+	}
+	deniedAudit, err := otherClient.Do(ctx, v1.Request{Version: v1.Version, RequestID: "wallet-audit-forbidden",
+		Operation: "economy-reconcile", Namespace: "test", GuildID: "guild-1", UserID: "user-1"})
+	if err != nil || deniedAudit.OK || deniedAudit.Code != "FORBIDDEN" {
+		t.Fatalf("ungranted wallet audit response=%+v err=%v", deniedAudit, err)
 	}
 	observerClaim, err := observer.Do(ctx, v1.Request{Version: v1.Version, RequestID: "observer-claim",
 		Operation: "economy-daily", Namespace: "test", GuildID: "guild-1", UserID: "user-1", IdempotencyKey: "observer-claim"})

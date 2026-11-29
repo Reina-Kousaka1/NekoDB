@@ -278,6 +278,29 @@ func (c *Client) EconomyHistory(ctx context.Context, namespace, guildID, userID,
 	return *response.EconomyHistory, nil
 }
 
+// ReconcileWallet performs a bounded, read-only audit of one application-scoped
+// guild wallet. It returns aggregate evidence only; individual ledger entries
+// remain available through the separately authorized history operation.
+func (c *Client) ReconcileWallet(ctx context.Context, namespace, guildID, userID, requestID string) (v1.EconomyAudit, error) {
+	if namespace == "" || guildID == "" || userID == "" || requestID == "" {
+		return v1.EconomyAudit{}, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "economy-reconcile",
+		Namespace: namespace, GuildID: guildID, UserID: userID})
+	if err != nil {
+		return v1.EconomyAudit{}, err
+	}
+	if response.EconomyAudit == nil || response.EconomyAudit.GuildID != guildID || response.EconomyAudit.UserID != userID ||
+		response.EconomyAudit.LedgerEntries > v1.MaxEconomyAuditEntries ||
+		(response.OK && !response.EconomyAudit.Consistent) || (!response.OK && response.EconomyAudit.Consistent) {
+		return v1.EconomyAudit{}, v1.ErrInvalidFrame
+	}
+	if !response.OK {
+		return *response.EconomyAudit, fmt.Errorf("NekoDB wallet audit was not verified: %s", response.Code)
+	}
+	return *response.EconomyAudit, nil
+}
+
 func validEconomyLedgerKind(kind string) bool {
 	switch kind {
 	case "daily", "reward", "purchase", "refund", "transfer", "bank":

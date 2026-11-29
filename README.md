@@ -49,6 +49,9 @@ The explicitly granted `economy-history` operation provides bounded,
 newest-first wallet-specific Royal Ribbons history; new financial changes and
 their ledger entries commit atomically. Historical activity from before the
 ledger was introduced is not backfilled.
+The separately granted `economy-reconcile` operation verifies a complete,
+bounded wallet ledger and returns aggregate evidence without modifying data
+or exposing transaction references.
 
 The offline `nekodb-admin` utility provides bounded store statistics,
 authenticated backup creation, artifact verification, restore to a new store
