@@ -39,7 +39,7 @@ corpus through `go test` and does not run a sustained fuzz campaign.
 | `economy-transfer` | authorized application namespace, `guild_id`, `user_id`, `recipient_id`, positive `amount`, idempotency key | Atomically debits one wallet, credits another, and records transfer history and result. |
 | `moderation-history` | explicitly granted application namespace, `guild_id`, `limit` from 1 to 20 | Returns the newest confirmed/pending moderation cases for that guild, newest first; this operation is not granted to read-only or controller roles. |
 | `command-register` | admin-granted namespace, target application ID, command name, versioned definition JSON | Atomically installs or updates one allowlisted data-only command definition. Definition version and content form its idempotency identity. |
-| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases require `item_id`; refunds require `purchase_reference`; mutating operations require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog reads and purchases, inventory reads, one-time purchase refunds, or moderation-case recording. |
+| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases require `item_id`; wardrobe changes use `slot` and optional `item_id`; refunds require `purchase_reference`; mutations require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog reads and purchases, inventory and wardrobe reads, wardrobe changes, one-time purchase refunds, or moderation-case recording. |
 
 `economy.bank.v1` definitions implement `deposit` and `withdraw` through
 `command-execute` using the bounded `bank_action` field and positive integer
@@ -99,6 +99,20 @@ The `economy.inventory.v1` command reads a consistent, sorted inventory with
 at most 64 distinct item IDs. Reaching that bound fails closed; entries are
 never silently truncated. Purchases and inventory are isolated by application,
 namespace, guild, and user.
+
+The `boutique.wardrobe.v1` definition contains a bounded allowlist of cosmetic
+item IDs, display names, and slots. A read returns at most 16 equipped slots
+from one consistent view. Equipping requires the item to exist in the current
+definition and the user's inventory in the same application namespace and
+guild; inventory quantity is not consumed. Clearing a slot uses an empty
+`item_id`. The slot state, audit history, and idempotency receipt commit in one
+WAL transaction. Replays return the original result, while reusing the key for
+a different slot or item is rejected. The definition does not grant authority
+to equip items owned in another guild or by another user.
+
+A refund that would remove a member's last owned copy of an equipped item is
+rejected with `ITEM_EQUIPPED`. Clearing the slot and submitting the refund with
+a new idempotency key permits the operation.
 
 The `moderation.case.v1` definition accepts a typed action, target ID, optional
 reason, and timeout duration. The legacy invocation records an already

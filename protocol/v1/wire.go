@@ -34,6 +34,7 @@ type Request struct {
 	UserID              string `json:"user_id,omitempty"`
 	RecipientID         string `json:"recipient_id,omitempty"`
 	ItemID              string `json:"item_id,omitempty"`
+	Slot                string `json:"slot,omitempty"`
 	PurchaseReference   string `json:"purchase_reference,omitempty"`
 	BankAction          string `json:"bank_action,omitempty"`
 	Amount              int64  `json:"amount,omitempty"`
@@ -86,6 +87,7 @@ type CatalogProduct struct {
 	Price          int64  `json:"price"`
 	StockLimit     int64  `json:"stock_limit,omitempty"`
 	RemainingStock int64  `json:"remaining_stock,omitempty"`
+	Slot           string `json:"slot,omitempty"`
 }
 
 // CommandResult is the typed result of executing one stored command definition.
@@ -106,6 +108,28 @@ type CommandResult struct {
 	Experience        *ExperienceResult `json:"experience,omitempty"`
 	ModerationCase    *ModerationCase   `json:"moderation_case,omitempty"`
 	Bank              *BankResult       `json:"bank,omitempty"`
+	Wardrobe          []WardrobeItem    `json:"wardrobe"`
+	WardrobeChange    *WardrobeResult   `json:"wardrobe_change,omitempty"`
+}
+
+// WardrobeItem is one equipped cosmetic item in a guild-scoped slot.
+type WardrobeItem struct {
+	Slot              string    `json:"slot"`
+	ItemID            string    `json:"item_id"`
+	Name              string    `json:"name"`
+	EquippedAt        time.Time `json:"equipped_at"`
+	DefinitionVersion uint64    `json:"definition_version,omitempty"`
+}
+
+// WardrobeResult reports a committed equip or unequip operation.
+type WardrobeResult struct {
+	GuildID           string    `json:"guild_id"`
+	UserID            string    `json:"user_id"`
+	Slot              string    `json:"slot"`
+	ItemID            string    `json:"item_id,omitempty"`
+	Name              string    `json:"name,omitempty"`
+	EquippedAt        time.Time `json:"equipped_at"`
+	DefinitionVersion uint64    `json:"definition_version,omitempty"`
 }
 
 // ModerationCaseStatus is the durable external-action state of a moderation case.
@@ -259,7 +283,7 @@ func ValidateRequest(req Request) error {
 		req.Operation == "" || len(req.Operation) > 32 || len(req.Command) > 32 || len(req.TargetApplicationID) > maxNameBytes || len(req.Namespace) > maxNameBytes ||
 		len(req.Key) > maxKeyBytes || len(req.GuildID) > maxNameBytes || len(req.UserID) > maxNameBytes ||
 		len(req.RecipientID) > maxNameBytes ||
-		len(req.ItemID) > 32 || len(req.BankAction) > 8 ||
+		len(req.ItemID) > 32 || len(req.Slot) > 16 || len(req.BankAction) > 8 ||
 		req.Limit < 0 || req.Limit > 20 ||
 		len(req.ModerationAction) > 32 || len(req.ModerationPhase) > 16 || len(req.ModerationOutcome) > 16 ||
 		len(req.TargetID) > maxNameBytes || len(req.Reason) > 512 || req.DurationMS < 0 ||

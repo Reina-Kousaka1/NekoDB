@@ -198,8 +198,10 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		Products: []v1.CatalogProduct{{ID: "tea-cup", Name: "Royal Tea Cup", Price: 30},
 			{ID: "storybook", Name: "Storybook", Price: 45}}}
 	inventoryDefinition := v1.CommandDefinition{Name: "inventory", Version: 1, Kind: "economy.inventory.v1", Enabled: true}
+	wardrobeDefinition := v1.CommandDefinition{Name: "wardrobe", Version: 1, Kind: "boutique.wardrobe.v1", Enabled: true,
+		Products: []v1.CatalogProduct{{ID: "tea-cup", Name: "Royal Tea Cup", Slot: "accessory"}}}
 	moderationDefinition := v1.CommandDefinition{Name: "moderation-case", Version: 1, Kind: "moderation.case.v1", Enabled: true}
-	for _, definition := range []v1.CommandDefinition{balanceDefinition, profileDefinition, purchaseDefinition, inventoryDefinition, moderationDefinition} {
+	for _, definition := range []v1.CommandDefinition{balanceDefinition, profileDefinition, purchaseDefinition, inventoryDefinition, wardrobeDefinition, moderationDefinition} {
 		if _, err := admin.RegisterCommand(ctx, "nekotori", "test", definition); err != nil {
 			t.Fatalf("register %s: %v", definition.Name, err)
 		}
@@ -309,6 +311,30 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		"inventory-interaction-1", "")
 	if err != nil || len(inventory.Inventory) != 1 || inventory.Inventory[0] != (v1.InventoryItem{ItemID: "tea-cup", Quantity: 1}) {
 		t.Fatalf("inventory command=%+v err=%v", inventory, err)
+	}
+	wardrobeChange, duplicate, err := db.SetWardrobeSlot(ctx, "test", "guild-command", "user-command", "accessory", "tea-cup",
+		"wardrobe-equip-1", "wardrobe-equip-1")
+	if err != nil || duplicate || wardrobeChange.ItemID != "tea-cup" {
+		t.Fatalf("wardrobe command=%+v duplicate=%v err=%v", wardrobeChange, duplicate, err)
+	}
+	wardrobeChange, duplicate, err = db.SetWardrobeSlot(ctx, "test", "guild-command", "user-command", "accessory", "tea-cup",
+		"wardrobe-equip-replay", "wardrobe-equip-1")
+	if err != nil || !duplicate || wardrobeChange.ItemID != "tea-cup" {
+		t.Fatalf("wardrobe replay=%+v duplicate=%v err=%v", wardrobeChange, duplicate, err)
+	}
+	wardrobeItems, err := db.Wardrobe(ctx, "test", "guild-command", "user-command", "wardrobe-view-1")
+	if err != nil || len(wardrobeItems) != 1 || wardrobeItems[0].Slot != "accessory" {
+		t.Fatalf("wardrobe view=%+v err=%v", wardrobeItems, err)
+	}
+	emptyWardrobe, err := db.Wardrobe(ctx, "test", "guild-command", "user-without-outfit", "wardrobe-view-empty")
+	if err != nil || len(emptyWardrobe) != 0 {
+		t.Fatalf("empty wardrobe=%+v err=%v", emptyWardrobe, err)
+	}
+	wardrobeResponse, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "wardrobe-other-guild", Operation: "command-execute",
+		Command: "wardrobe", Namespace: "test", GuildID: "guild-other", UserID: "user-command", Slot: "accessory",
+		ItemID: "tea-cup", IdempotencyKey: "wardrobe-other-guild"})
+	if err != nil || wardrobeResponse.OK || wardrobeResponse.Code != "ITEM_NOT_OWNED" {
+		t.Fatalf("cross-guild wardrobe equip=%+v err=%v", wardrobeResponse, err)
 	}
 	if _, err := db.ExecuteCommand(ctx, "test", "weekly", "guild-command", "weekly-user", "", 0,
 		"weekly-command-2", "weekly-command-2"); err == nil || !strings.Contains(err.Error(), "COOLDOWN") {

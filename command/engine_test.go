@@ -30,6 +30,8 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "profile", Version: 1, Kind: KindProfile, Enabled: true},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "tea-cup", Name: "Tea Cup", Price: 25}}},
 		{Name: "inventory", Version: 1, Kind: KindInventory, Enabled: true},
+		{Name: "wardrobe", Version: 1, Kind: KindWardrobe, Enabled: true,
+			Products: []Product{{ID: "moon-bow", Name: "Moon Bow", Slot: "head"}}},
 		{Name: "refund", Version: 1, Kind: KindRefund, Enabled: true},
 		{Name: "experience", Version: 1, Kind: KindExperience, Enabled: true, RewardAmount: 10, CooldownMS: 60000},
 		{Name: "pay", Version: 1, Kind: KindTransfer, Enabled: true},
@@ -64,6 +66,60 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		if err := ValidateDefinition(definition); !errors.Is(err, ErrInvalid) {
 			t.Errorf("invalid definition %+v error=%v", definition, err)
 		}
+	}
+}
+
+func TestWardrobeCommandRequiresGuildOwnershipAndPersistsEquipment(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wardrobe-command.wal")
+	store := openCommandStore(t, path)
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definitions := []Definition{
+		{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 100, CooldownMS: 86400000},
+		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true,
+			Products: []Product{{ID: "moon-bow", Name: "Moon Bow", Price: 10}}},
+		{Name: "wardrobe", Version: 2, Kind: KindWardrobe, Enabled: true,
+			Products: []Product{{ID: "moon-bow", Name: "Moon Bow", Slot: "head"}}},
+	}
+	for _, definition := range definitions {
+		if _, err := engine.PutDefinition("nekotori", "boutique", definition); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "wardrobe",
+		GuildID: "guild-1", UserID: "user-1", Slot: "head", ItemID: "moon-bow", IdempotencyKey: "equip-not-owned"}); !errors.Is(err, economy.ErrItemNotOwned) {
+		t.Fatalf("unowned equip error = %v", err)
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "daily",
+		GuildID: "guild-1", UserID: "user-1", IdempotencyKey: "daily-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "buy",
+		GuildID: "guild-1", UserID: "user-1", ItemID: "moon-bow", IdempotencyKey: "purchase-1"}); err != nil {
+		t.Fatal(err)
+	}
+	invocation := Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "wardrobe", GuildID: "guild-1",
+		UserID: "user-1", Slot: "head", ItemID: "moon-bow", IdempotencyKey: "equip-1"}
+	result, err := engine.Execute(invocation)
+	if err != nil || result.WardrobeChange == nil || result.WardrobeChange.ItemID != "moon-bow" || result.Kind != KindWardrobe {
+		t.Fatalf("equip result = %+v, err=%v", result, err)
+	}
+	replay, err := engine.Execute(invocation)
+	if err != nil || !replay.Duplicate || replay.WardrobeChange == nil || replay.WardrobeChange.ItemID != "moon-bow" {
+		t.Fatalf("equip replay = %+v, err=%v", replay, err)
+	}
+	view, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "wardrobe", GuildID: "guild-1", UserID: "user-1"})
+	if err != nil || len(view.Wardrobe) != 1 || view.Wardrobe[0].Slot != "head" {
+		t.Fatalf("wardrobe view = %+v, err=%v", view, err)
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "wardrobe", GuildID: "guild-2",
+		UserID: "user-1", Slot: "head", ItemID: "moon-bow", IdempotencyKey: "equip-other-guild"}); !errors.Is(err, economy.ErrItemNotOwned) {
+		t.Fatalf("cross-guild equip error = %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

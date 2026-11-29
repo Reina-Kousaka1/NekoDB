@@ -167,6 +167,103 @@ func (c *Client) ExecuteCommandWithItem(ctx context.Context, namespace, name, gu
 	return c.executeCommand(ctx, namespace, name, guildID, userID, "", itemID, 0, requestID, idempotencyKey)
 }
 
+// Wardrobe reads a bounded guild-scoped view of equipped cosmetic items.
+func (c *Client) Wardrobe(ctx context.Context, namespace, guildID, userID, requestID string) ([]v1.WardrobeItem, error) {
+	result, err := c.executeWardrobe(ctx, namespace, guildID, userID, "", "", requestID, "")
+	return result.Wardrobe, err
+}
+
+// SetWardrobeSlot equips an owned cosmetic item or clears a slot. The caller
+// must retain the idempotency key when resolving an unknown commit outcome.
+func (c *Client) SetWardrobeSlot(ctx context.Context, namespace, guildID, userID, slot, itemID,
+	requestID, idempotencyKey string) (v1.WardrobeResult, bool, error) {
+	result, err := c.executeWardrobe(ctx, namespace, guildID, userID, slot, itemID, requestID, idempotencyKey)
+	if err != nil {
+		return v1.WardrobeResult{}, false, err
+	}
+	if result.WardrobeChange == nil {
+		return v1.WardrobeResult{}, false, v1.ErrInvalidFrame
+	}
+	return *result.WardrobeChange, result.Duplicate, nil
+}
+
+func (c *Client) executeWardrobe(ctx context.Context, namespace, guildID, userID, slot, itemID,
+	requestID, idempotencyKey string) (v1.CommandResult, error) {
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "command-execute",
+		Command: "wardrobe", Namespace: namespace, GuildID: guildID, UserID: userID, Slot: slot, ItemID: itemID,
+		IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.CommandResult{}, err
+	}
+	if !response.OK || response.CommandResult == nil || response.CommandResult.Name != "wardrobe" ||
+		response.CommandResult.Kind != "boutique.wardrobe.v1" {
+		return v1.CommandResult{}, fmt.Errorf("NekoDB wardrobe request was rejected: %s", response.Code)
+	}
+	if slot == "" {
+		if response.CommandResult.Wardrobe == nil || response.CommandResult.WardrobeChange != nil || len(response.CommandResult.Wardrobe) > 16 {
+			return v1.CommandResult{}, v1.ErrInvalidFrame
+		}
+		for i, item := range response.CommandResult.Wardrobe {
+			if !validWardrobeSlot(item.Slot) || !validWardrobeItemID(item.ItemID) || !validWardrobeName(item.Name) || item.EquippedAt.IsZero() ||
+				(i > 0 && response.CommandResult.Wardrobe[i-1].Slot >= item.Slot) {
+				return v1.CommandResult{}, v1.ErrInvalidFrame
+			}
+		}
+	} else if response.CommandResult.WardrobeChange == nil || response.CommandResult.Wardrobe != nil {
+		return v1.CommandResult{}, v1.ErrInvalidFrame
+	} else {
+		change := response.CommandResult.WardrobeChange
+		if change.GuildID != guildID || change.UserID != userID || change.Slot != slot || change.ItemID != itemID ||
+			!validWardrobeSlot(change.Slot) || change.EquippedAt.IsZero() ||
+			(itemID != "" && (!validWardrobeItemID(change.ItemID) || !validWardrobeName(change.Name))) ||
+			(itemID == "" && change.Name != "") {
+			return v1.CommandResult{}, v1.ErrInvalidFrame
+		}
+	}
+	return *response.CommandResult, nil
+}
+
+func validWardrobeSlot(value string) bool {
+	if len(value) == 0 || len(value) > 16 || value[0] < 'a' || value[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(value); i++ {
+		c := value[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func validWardrobeItemID(value string) bool {
+	if len(value) == 0 || len(value) > 32 || value[0] < 'a' || value[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(value); i++ {
+		c := value[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func validWardrobeName(value string) bool {
+	if len(value) == 0 || len(value) > 64 || !((value[0] >= 'A' && value[0] <= 'Z') ||
+		(value[0] >= 'a' && value[0] <= 'z') || (value[0] >= '0' && value[0] <= '9')) {
+		return false
+	}
+	for i := 1; i < len(value); i++ {
+		c := value[i]
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' ||
+			c == ' ' || c == '_' || c == '-' || c == '.' || c == '\'' || c == '!' || c == '?' || c == '+') {
+			return false
+		}
+	}
+	return true
+}
+
 // RecordModerationCase submits an already-authorized moderation outcome to a
 // configured command. It does not perform the Discord action and never retries
 // an uncertain mutation automatically.

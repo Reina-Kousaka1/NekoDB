@@ -70,6 +70,13 @@ and compatibility references only.
   amount, decrements the purchased item, and stores refund history, replay
   receipt, and a permanent refunded marker. The reference is the original
   purchase idempotency key; another refund key cannot apply a second credit.
+- The versioned `boutique.wardrobe.v1` command reads up to 16 equipped
+  guild-scoped cosmetic slots and equips or clears a slot through an explicit
+  item/slot allowlist. An item must be owned in the same guild and application
+  namespace. Slot state, an audit record, and its idempotency receipt commit in
+  one WAL transaction; repeated requests return the original result. Refunds
+  cannot remove a member's last owned copy while it remains equipped; clear
+  the slot and retry the refund with a new request ID.
 - Experience awards atomically update the guild-scoped account, award history,
   and durable idempotency receipt. The configured award is fixed per event,
   and command definitions enforce at least a 60-second per-user cooldown.

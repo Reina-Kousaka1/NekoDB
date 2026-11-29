@@ -43,7 +43,9 @@ const (
 	// KindModerationCase identifies an immutable guild-scoped case record.
 	KindModerationCase = "moderation.case.v1"
 	// KindRefund identifies an idempotent reversal of a user's own purchase.
-	KindRefund         = "economy.refund.v1"
+	KindRefund = "economy.refund.v1"
+	// KindWardrobe manages bounded, guild-scoped cosmetic equipment.
+	KindWardrobe       = "boutique.wardrobe.v1"
 	maxDefinitionBytes = 8 << 10
 )
 
@@ -83,6 +85,7 @@ type Product struct {
 	Name       string `json:"name"`
 	Price      int64  `json:"price"`
 	StockLimit int64  `json:"stock_limit,omitempty"`
+	Slot       string `json:"slot,omitempty"`
 }
 
 // CatalogEntry is a configured product with stock availability from one
@@ -93,6 +96,7 @@ type CatalogEntry struct {
 	Price          int64  `json:"price"`
 	StockLimit     int64  `json:"stock_limit,omitempty"`
 	RemainingStock int64  `json:"remaining_stock,omitempty"`
+	Slot           string `json:"slot,omitempty"`
 }
 
 // Invocation contains identifiers already authenticated and authorized by the
@@ -105,6 +109,7 @@ type Invocation struct {
 	UserID            string
 	RecipientID       string
 	ItemID            string
+	Slot              string
 	PurchaseReference string
 	BankAction        string
 	Amount            int64
@@ -135,6 +140,8 @@ type Result struct {
 	Catalog           []CatalogEntry            `json:"catalog,omitempty"`
 	Experience        *economy.ExperienceResult `json:"experience,omitempty"`
 	ModerationCase    *moderation.Case          `json:"moderation_case,omitempty"`
+	Wardrobe          []economy.WardrobeEntry   `json:"wardrobe,omitempty"`
+	WardrobeChange    *economy.WardrobeResult   `json:"wardrobe_change,omitempty"`
 }
 
 // Engine stores command definitions and delegates execution only to its
@@ -180,7 +187,23 @@ func ValidateDefinition(definition Definition) error {
 		seen := make(map[string]struct{}, len(definition.Products))
 		for _, product := range definition.Products {
 			if !productID.MatchString(product.ID) || !validProductName(product.Name) || product.Price <= 0 ||
-				product.StockLimit < 0 || product.StockLimit > economy.MaxCatalogStockLimit {
+				product.StockLimit < 0 || product.StockLimit > economy.MaxCatalogStockLimit || product.Slot != "" {
+				return ErrInvalid
+			}
+			if _, exists := seen[product.ID]; exists {
+				return ErrInvalid
+			}
+			seen[product.ID] = struct{}{}
+		}
+	case KindWardrobe:
+		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 ||
+			len(definition.Products) == 0 || len(definition.Products) > 64 {
+			return ErrInvalid
+		}
+		seen := make(map[string]struct{}, len(definition.Products))
+		for _, product := range definition.Products {
+			if !productID.MatchString(product.ID) || !validProductName(product.Name) || product.Price != 0 ||
+				product.StockLimit != 0 || !economy.ValidWardrobeSlot(product.Slot) {
 				return ErrInvalid
 			}
 			if _, exists := seen[product.ID]; exists {
@@ -294,6 +317,9 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 	if !definition.Enabled {
 		return Result{}, ErrDisabled
 	}
+	if definition.Kind != KindWardrobe && invocation.Slot != "" {
+		return Result{}, ErrInvalid
+	}
 	if definition.Kind != KindModerationCase && (invocation.ModerationAction != "" || invocation.ModerationPhase != "" ||
 		invocation.ModerationOutcome != "" || invocation.TargetID != "" || invocation.Reason != "" || invocation.DurationMS != 0) {
 		return Result{}, ErrInvalid
@@ -352,6 +378,44 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 			return Result{}, err
 		}
 		result.Inventory = inventory
+	case KindWardrobe:
+		if invocation.RecipientID != "" || invocation.Amount != 0 || invocation.PurchaseReference != "" ||
+			invocation.BankAction != "" || invocation.IdempotencyKey == "" && (invocation.Slot != "" || invocation.ItemID != "") ||
+			invocation.IdempotencyKey != "" && invocation.Slot == "" {
+			return Result{}, ErrInvalid
+		}
+		if invocation.Slot == "" {
+			if invocation.IdempotencyKey != "" || invocation.ItemID != "" {
+				return Result{}, ErrInvalid
+			}
+			result.Wardrobe, err = economyEngine.Wardrobe(invocation.GuildID, invocation.UserID)
+			if err != nil {
+				return Result{}, err
+			}
+			break
+		}
+		if !economy.ValidWardrobeSlot(invocation.Slot) || !identifier.MatchString(invocation.IdempotencyKey) {
+			return Result{}, ErrInvalid
+		}
+		allowedSlot := false
+		itemName := ""
+		for _, product := range definition.Products {
+			if product.Slot == invocation.Slot {
+				allowedSlot = true
+			}
+			if product.ID == invocation.ItemID && product.Slot == invocation.Slot {
+				itemName = product.Name
+			}
+		}
+		if invocation.ItemID != "" && (itemName == "" || !allowedSlot) {
+			return Result{}, economy.ErrItemNotFound
+		}
+		change, err := economyEngine.SetWardrobeSlot(invocation.GuildID, invocation.UserID, invocation.Slot,
+			invocation.ItemID, itemName, invocation.IdempotencyKey, definition.Version)
+		if err != nil {
+			return Result{}, err
+		}
+		result.Duplicate, result.WardrobeChange = change.Duplicate, &change
 	case KindExperience:
 		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
 			return Result{}, ErrInvalid

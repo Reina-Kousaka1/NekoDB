@@ -27,6 +27,8 @@ var (
 	ErrPurchaseNotFound = errors.New("economy purchase was not found")
 	ErrAlreadyRefunded  = errors.New("economy purchase was already refunded")
 	ErrSoldOut          = errors.New("economy catalog item is sold out")
+	ErrItemNotOwned     = errors.New("economy item is not owned")
+	ErrItemEquipped     = errors.New("economy item is equipped")
 )
 
 const maxCooldown = 365 * 24 * time.Hour
@@ -36,7 +38,11 @@ const maxInventoryItems = 64
 const MaxCatalogStockLimit int64 = 1_000_000_000
 
 var safeID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
+var safeWardrobeSlot = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,15}$`)
 var rewardKindPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+
+// ValidWardrobeSlot reports whether a slot name is safe for persistent keys.
+func ValidWardrobeSlot(slot string) bool { return safeWardrobeSlot.MatchString(slot) }
 
 type DailyConfig struct {
 	Reward            int64
@@ -175,6 +181,32 @@ type RefundResult struct {
 type InventoryEntry struct {
 	ItemID   string `json:"item_id"`
 	Quantity int64  `json:"quantity"`
+}
+
+// WardrobeEntry is one cosmetic item equipped in a guild-scoped slot.
+type WardrobeEntry struct {
+	Slot              string    `json:"slot"`
+	ItemID            string    `json:"item_id"`
+	Name              string    `json:"name"`
+	EquippedAt        time.Time `json:"equipped_at"`
+	DefinitionVersion uint64    `json:"definition_version,omitempty"`
+}
+
+// WardrobeResult reports one durable equip or unequip operation.
+type WardrobeResult struct {
+	GuildID           string    `json:"guild_id"`
+	UserID            string    `json:"user_id"`
+	Slot              string    `json:"slot"`
+	ItemID            string    `json:"item_id,omitempty"`
+	Name              string    `json:"name,omitempty"`
+	EquippedAt        time.Time `json:"equipped_at"`
+	DefinitionVersion uint64    `json:"definition_version,omitempty"`
+	Duplicate         bool      `json:"-"`
+}
+
+type persistedWardrobe struct {
+	Fingerprint string         `json:"fingerprint"`
+	Result      WardrobeResult `json:"result"`
 }
 
 type account struct {
@@ -798,6 +830,24 @@ func (e *Engine) Refund(guildID, userID, purchaseReference, refundRequestID stri
 		if !exists || json.Unmarshal(inventoryBytes, &owned) != nil || owned.ItemID != purchase.Result.ItemID || owned.Quantity <= 0 {
 			return nil, storage.ErrCorrupt
 		}
+		if owned.Quantity == 1 {
+			wardrobePrefix := e.key("wardrobe:" + guildID + ":" + userID + ":")
+			wardrobeRows, _, more, err := tx.Scan(wardrobePrefix, "", 17)
+			if err != nil || more || len(wardrobeRows) > 16 {
+				return nil, storage.ErrCorrupt
+			}
+			for _, row := range wardrobeRows {
+				var equipped WardrobeEntry
+				if json.Unmarshal(row.Value, &equipped) != nil || !safeWardrobeSlot.MatchString(equipped.Slot) ||
+					!safeID.MatchString(equipped.ItemID) || !validProductName(equipped.Name) || equipped.EquippedAt.IsZero() ||
+					row.Key != wardrobePrefix+equipped.Slot {
+					return nil, storage.ErrCorrupt
+				}
+				if equipped.ItemID == purchase.Result.ItemID {
+					return nil, ErrItemEquipped
+				}
+			}
+		}
 		var stockBytes []byte
 		var stock catalogStockRecord
 		stockKey := e.key("catalog-stock:" + guildID + ":" + hashID(purchase.Result.ItemID))
@@ -958,6 +1008,113 @@ func (e *Engine) Inventory(guildID, userID string) ([]InventoryEntry, error) {
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].ItemID < entries[j].ItemID })
 	return entries, nil
+}
+
+// Wardrobe returns a consistent, sorted view of the user's equipped items in
+// one guild. Corrupt or excessive state fails closed instead of being hidden.
+func (e *Engine) Wardrobe(guildID, userID string) ([]WardrobeEntry, error) {
+	if e == nil || e.store == nil || !safeID.MatchString(guildID) || !safeID.MatchString(userID) {
+		return nil, ErrInvalidRequest
+	}
+	prefix := e.key("wardrobe:" + guildID + ":" + userID + ":")
+	entries := make([]WardrobeEntry, 0, 8)
+	err := e.store.View(func(tx storage.ReadTx) error {
+		rows, _, more, err := tx.Scan(prefix, "", 17)
+		if err != nil {
+			return err
+		}
+		if more || len(rows) > 16 {
+			return ErrInventoryFull
+		}
+		for _, row := range rows {
+			var item WardrobeEntry
+			if json.Unmarshal(row.Value, &item) != nil || !safeWardrobeSlot.MatchString(item.Slot) ||
+				!safeID.MatchString(item.ItemID) || !validProductName(item.Name) || item.EquippedAt.IsZero() ||
+				row.Key != prefix+item.Slot {
+				return storage.ErrCorrupt
+			}
+			entries = append(entries, item)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Slot < entries[j].Slot })
+	return entries, nil
+}
+
+// SetWardrobeSlot equips an owned item or clears one slot. The wardrobe row,
+// history, and idempotency result commit atomically under the normal store
+// transaction contract. allowedName is validated server-side configuration.
+func (e *Engine) SetWardrobeSlot(guildID, userID, slot, itemID, allowedName, requestID string,
+	definitionVersion uint64) (WardrobeResult, error) {
+	if e == nil || e.store == nil || !safeID.MatchString(guildID) || !safeID.MatchString(userID) ||
+		!safeWardrobeSlot.MatchString(slot) || !safeID.MatchString(requestID) ||
+		(itemID == "") != (allowedName == "") || itemID != "" && (!safeID.MatchString(itemID) || !validProductName(allowedName)) {
+		return WardrobeResult{}, ErrInvalidRequest
+	}
+	txID := "wardrobe:" + hashID(e.scope+"\x00"+guildID+"\x00"+userID+"\x00"+requestID)
+	fingerprint := requestFingerprintScoped(e.scope, guildID, userID, "wardrobe:v1:"+slot+":"+itemID)
+	receiptKey := e.key("wardrobe-receipt:" + hashID(txID))
+	stateKey := e.key("wardrobe:" + guildID + ":" + userID + ":" + slot)
+	historyKey := e.key("wardrobe-history:" + hashID(txID))
+	now := e.now().UTC().Truncate(time.Millisecond)
+	if now.UnixMilli() <= 0 {
+		return WardrobeResult{}, ErrInvalidRequest
+	}
+	result := WardrobeResult{GuildID: guildID, UserID: userID, Slot: slot, ItemID: itemID, Name: allowedName,
+		EquippedAt: now, DefinitionVersion: definitionVersion}
+	receipt, err := e.store.Transact(txID, fingerprint, func(tx storage.ReadTx) ([]storage.Mutation, error) {
+		if itemID != "" {
+			inventoryKey := e.key("inventory:" + guildID + ":" + userID + ":" + hashID(itemID))
+			encoded, exists := tx.Get(inventoryKey)
+			var owned inventoryRecord
+			if !exists || json.Unmarshal(encoded, &owned) != nil || owned.ItemID != itemID || owned.Quantity <= 0 {
+				return nil, ErrItemNotOwned
+			}
+		}
+		receiptBytes, err := json.Marshal(persistedWardrobe{Fingerprint: fingerprint, Result: result})
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		historyBytes, err := json.Marshal(result)
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		mutations := []storage.Mutation{{Key: receiptKey, Value: receiptBytes}, {Key: historyKey, Value: historyBytes}}
+		if itemID == "" {
+			mutations = append(mutations, storage.Mutation{Key: stateKey, Delete: true})
+		} else {
+			stateBytes, err := json.Marshal(WardrobeEntry{Slot: slot, ItemID: itemID, Name: allowedName,
+				EquippedAt: now, DefinitionVersion: definitionVersion})
+			if err != nil {
+				return nil, storage.ErrCorrupt
+			}
+			mutations = append(mutations, storage.Mutation{Key: stateKey, Value: stateBytes})
+		}
+		return mutations, nil
+	})
+	if errors.Is(err, storage.ErrIdempotencyConflict) {
+		return WardrobeResult{}, ErrIdempotency
+	}
+	if err != nil {
+		return WardrobeResult{}, err
+	}
+	if receipt.Duplicate {
+		encoded, exists, err := e.store.Get(receiptKey)
+		if err != nil || !exists {
+			return WardrobeResult{}, storage.ErrCorrupt
+		}
+		var prior persistedWardrobe
+		if json.Unmarshal(encoded, &prior) != nil || prior.Fingerprint != fingerprint || prior.Result.GuildID != guildID ||
+			prior.Result.UserID != userID || prior.Result.Slot != slot || prior.Result.ItemID != itemID {
+			return WardrobeResult{}, ErrIdempotency
+		}
+		prior.Result.Duplicate = true
+		return prior.Result, nil
+	}
+	return result, nil
 }
 
 func validProductName(name string) bool {
