@@ -305,6 +305,13 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil || !duplicate || replayedCase != moderationCase {
 		t.Fatalf("moderation replay=%+v duplicate=%v err=%v", replayedCase, duplicate, err)
 	}
+	changedCase, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "moderation-changed-payload",
+		Operation: "command-execute", Command: "moderation-case", Namespace: "test", GuildID: "guild-command",
+		UserID: "moderator-1", TargetID: "member-1", ModerationAction: "timeout", Reason: "Changed reason",
+		DurationMS: int64(time.Minute / time.Millisecond), IdempotencyKey: "discord-interaction-1"})
+	if err != nil || changedCase.OK || changedCase.Code != "IDEMPOTENCY_CONFLICT" {
+		t.Fatalf("changed moderation request=%+v err=%v", changedCase, err)
+	}
 	otherCase, duplicate, err := db.RecordModerationCase(ctx, "test", "guild-other", "moderator-1", "member-1",
 		"warn", "Repeated spam", 0, "moderation-request-2", "discord-interaction-1")
 	if err != nil || duplicate || otherCase.Number != 1 || otherCase.GuildID != "guild-other" {
