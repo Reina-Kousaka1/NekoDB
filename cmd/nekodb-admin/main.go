@@ -26,7 +26,7 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if out == nil || len(args) == 0 {
-		return errors.New("usage: nekodb-admin <backup|verify|restore|command> [options]")
+		return errors.New("usage: nekodb-admin <backup|verify|restore|checkpoint|command> [options]")
 	}
 	key, err := readMasterKey(os.Getenv("NEKODB_MASTER_KEY_FILE"))
 	if err != nil {
@@ -92,6 +92,43 @@ func run(args []string, out io.Writer) error {
 		}
 		_, err = fmt.Fprintf(out, "Restore verified: id=%s sequence=%d bytes=%d\n", info.BackupID, info.Sequence, info.PayloadBytes)
 		return err
+	case "checkpoint":
+		flags := flag.NewFlagSet("checkpoint", flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
+		source := flags.String("source", "", "closed NekoDB store file")
+		destination := flags.String("output", "", "new compact checkpoint store path")
+		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *source == "" || *destination == "" {
+			return errors.New("usage: nekodb-admin checkpoint --source <store> --output <new-checkpoint>")
+		}
+		info, err := os.Lstat(*source)
+		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("source store is missing or not a regular file")
+		}
+		store, err := storage.Open(*source, key)
+		if err != nil {
+			return errors.New("unable to open source store; ensure it is stopped and healthy")
+		}
+		checkpoint, checkpointErr := store.CreateCheckpoint(*destination, key)
+		closeErr := store.Close()
+		if checkpointErr != nil {
+			return fmt.Errorf("checkpoint creation failed: %w", checkpointErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("checkpoint source close failed: %w", closeErr)
+		}
+		verified, err := storage.Open(*destination, key)
+		if err != nil {
+			return errors.New("published checkpoint did not reopen")
+		}
+		stats, statsErr := verified.Stats()
+		closeVerifiedErr := verified.Close()
+		if statsErr != nil || closeVerifiedErr != nil || stats.Sequence != checkpoint.Sequence ||
+			stats.LiveKeys != checkpoint.LiveKeys || stats.Receipts != checkpoint.Receipts {
+			return errors.New("published checkpoint did not verify")
+		}
+		_, err = fmt.Fprintf(out, "Checkpoint verified: id=%s sequence=%d keys=%d receipts=%d bytes=%d\n",
+			checkpoint.CheckpointID, checkpoint.Sequence, checkpoint.LiveKeys, checkpoint.Receipts, checkpoint.PayloadBytes)
+		return err
 	case "command":
 		flags := flag.NewFlagSet("command", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
@@ -137,7 +174,7 @@ func run(args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "Command definition stored: name=%s version=%s duplicate=%t\n", definition.Name, strconv.FormatUint(definition.Version, 10), duplicate)
 		return err
 	default:
-		return errors.New("usage: nekodb-admin <backup|verify|restore|command> [options]")
+		return errors.New("usage: nekodb-admin <backup|verify|restore|checkpoint|command> [options]")
 	}
 }
 

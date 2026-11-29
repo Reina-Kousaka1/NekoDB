@@ -48,8 +48,15 @@ It reads the
 raw 32-byte key from `NEKODB_MASTER_KEY_FILE` and never accepts it as a
 command-line value.
 
+The offline `checkpoint` command can create a compact, encrypted store
+generation at a new path while preserving committed idempotency receipts. It
+verifies the new generation before publishing it and never replaces the active
+store. This is not automatic compaction or WAL pruning; keep the source and its
+recovery files until a separate retention procedure is implemented and
+verified. See [`docs/checkpoint-format.md`](docs/checkpoint-format.md).
+
 Not implemented yet: MVCC, range indexes, cross-collection transactions,
-compact snapshots/checkpoints, compaction, live certificate/key rotation,
+in-place/automatic compaction and WAL pruning, live certificate/key rotation,
 moderation and business command kinds beyond the initial economy allowlist,
 and production deployment.
 Backups currently copy the full WAL (up to the existing 256 MiB store cap), so
@@ -86,7 +93,7 @@ file. The WAL is protected by an OS-level exclusive lock while open. Network
 filesystem locking has not been validated. Economy state is guild/user-scoped.
 Network access requires TLS 1.3, mTLS, application identity from a URI SAN,
 and explicit operation and namespace grants. Container packaging, live
-certificate rotation, key lifecycle/rotation management, and compact snapshots
+certificate rotation, key lifecycle/rotation management, and WAL pruning
 remain open. See [`docs/backup-format.md`](docs/backup-format.md) for backup
 scope and restore guarantees, and [`docs/documents.md`](docs/documents.md) for
 the current collection and index contract.

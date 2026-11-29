@@ -25,6 +25,7 @@ import (
 
 const (
 	formatVersion        = uint16(1)
+	checkpointVersion    = uint16(2)
 	headerCoreSize       = 8 + 2 + 16
 	headerSize           = headerCoreSize + sha256.Size
 	framePrefixSize      = 4
@@ -154,6 +155,7 @@ type Store struct {
 	sequence uint64
 	poisoned bool
 	closed   bool
+	format   uint16
 }
 
 // Open creates or opens path and replays its encrypted WAL. The master key is
@@ -223,11 +225,12 @@ func openStoreFile(path string) (*os.File, bool, error) {
 }
 
 func (s *Store) initialize(masterKey []byte) error {
+	s.format = formatVersion
 	core := make([]byte, headerCoreSize)
 	copy(core[:8], fileMagic[:])
 	binary.BigEndian.PutUint16(core[8:10], formatVersion)
 	copy(core[10:], s.dbID[:])
-	headerKey, err := deriveKey(masterKey, s.dbID[:], "nekodb/v1/header-auth", sha256.Size)
+	headerKey, err := deriveKey(masterKey, s.dbID[:], formatKeyInfo(s.format, "header-auth"), sha256.Size)
 	if err != nil {
 		return err
 	}
@@ -263,11 +266,15 @@ func (s *Store) recover(masterKey []byte) error {
 		return ErrCorrupt
 	}
 	core := s.header[:headerCoreSize]
-	if !bytes.Equal(core[:8], fileMagic[:]) || binary.BigEndian.Uint16(core[8:10]) != formatVersion {
+	if !bytes.Equal(core[:8], fileMagic[:]) {
+		return ErrCorrupt
+	}
+	s.format = binary.BigEndian.Uint16(core[8:10])
+	if s.format != formatVersion && s.format != checkpointVersion {
 		return ErrCorrupt
 	}
 	copy(s.dbID[:], core[10:])
-	headerKey, err := deriveKey(masterKey, s.dbID[:], "nekodb/v1/header-auth", sha256.Size)
+	headerKey, err := deriveKey(masterKey, s.dbID[:], formatKeyInfo(s.format, "header-auth"), sha256.Size)
 	if err != nil {
 		return err
 	}
@@ -278,6 +285,11 @@ func (s *Store) recover(masterKey []byte) error {
 	}
 	if err := s.initializeAEAD(masterKey); err != nil {
 		return err
+	}
+	if s.format == checkpointVersion {
+		if err := s.recoverCheckpoint(masterKey); err != nil {
+			return err
+		}
 	}
 	for {
 		var prefix [framePrefixSize]byte
@@ -332,7 +344,7 @@ func (s *Store) recover(masterKey []byte) error {
 }
 
 func (s *Store) initializeAEAD(masterKey []byte) error {
-	key, err := deriveKey(masterKey, s.dbID[:], "nekodb/v1/wal-aes-256-gcm", 32)
+	key, err := deriveKey(masterKey, s.dbID[:], formatKeyInfo(s.format, "wal-aes-256-gcm"), 32)
 	if err != nil {
 		return err
 	}
@@ -345,6 +357,10 @@ func (s *Store) initializeAEAD(masterKey []byte) error {
 		return fmt.Errorf("initialize AEAD: %w", err)
 	}
 	return nil
+}
+
+func formatKeyInfo(version uint16, purpose string) string {
+	return fmt.Sprintf("nekodb/v%d/%s", version, purpose)
 }
 
 func deriveKey(master, salt []byte, info string, size int) ([]byte, error) {

@@ -109,6 +109,62 @@ func TestStandaloneBackupRestoreWithoutSourceStore(t *testing.T) {
 	}
 }
 
+func TestStandaloneBackupRestoresCompactCheckpoint(t *testing.T) {
+	dir := t.TempDir()
+	key := testKey()
+	source, err := Open(filepath.Join(dir, "source.wal"), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.Transact("daily:g1:u1", digestFor("daily"), func(ReadTx) ([]Mutation, error) {
+		return []Mutation{{Key: "wallet/g1/u1", Value: []byte("120")}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	checkpointPath := filepath.Join(dir, "checkpoint.db")
+	if _, err := source.CreateCheckpoint(checkpointPath, key); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.Close(); err != nil {
+		t.Fatal(err)
+	}
+	checkpoint, err := Open(checkpointPath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backupPath := filepath.Join(dir, "external", "checkpoint-backup")
+	if err := os.Mkdir(filepath.Dir(backupPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkpoint.CreateBackup(backupPath, key); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkpoint.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restoredPath := filepath.Join(dir, "restored", "store.wal")
+	if err := os.Mkdir(filepath.Dir(restoredPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RestoreBackup(backupPath, restoredPath, key); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := Open(restoredPath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	if got, ok, err := restored.Get("wallet/g1/u1"); err != nil || !ok || string(got) != "120" {
+		t.Fatalf("restored checkpoint value=%q ok=%v err=%v", got, ok, err)
+	}
+	if duplicate, err := restored.Transact("daily:g1:u1", digestFor("daily"), func(ReadTx) ([]Mutation, error) {
+		t.Fatal("checkpoint backup lost its idempotency receipt")
+		return nil, nil
+	}); err != nil || !duplicate.Duplicate {
+		t.Fatalf("restored checkpoint duplicate=%+v err=%v", duplicate, err)
+	}
+}
+
 func TestBackupRejectsCorruptionWrongKeyAndOccupiedRestore(t *testing.T) {
 	root := t.TempDir()
 	s, err := Open(filepath.Join(root, "store.wal"), testKey())

@@ -27,6 +27,11 @@ and compatibility references only.
 - Standalone backup v1 authenticates the complete encrypted WAL artifact and
   restores it to a new path after full normal recovery/replay. The format
   preserves all transaction receipts and is independent of the source path.
+- Compact checkpoint v2 writes the current complete key/value state and every
+  committed idempotency receipt into a separately encrypted generation. It
+  reopens and verifies the temporary generation before publishing it to a new,
+  previously unused path; the source store is never truncated or replaced.
+  Checkpoint details are documented in `docs/checkpoint-format.md`.
 - `cmd/nekodb-admin` exposes offline backup, full restore-based verification,
   and restore to a new path; it reads the 32-byte key only from a file.
 - The initial economy slice provides guild/user-scoped daily rewards,
@@ -113,8 +118,8 @@ production claims.
 There is a multi-architecture Dockerfile, local Neko-Tori Compose stack, and
 CI image build, but no published package or local Docker runtime verification.
 There is no certificate provisioning or live rotation, MVCC, range indexes,
-cross-collection transactions, compact snapshots/checkpoints, backup generations
-or retention, compaction, or complete
+cross-collection transactions, in-place/automatic compaction, WAL pruning,
+backup generations or retention, or complete
 economy. Command definitions currently support nine compiled economy kinds;
 moderation and arbitrary
 user-defined logic are not implemented. Backup v1 copies the full WAL up to the

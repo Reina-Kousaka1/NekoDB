@@ -111,6 +111,56 @@ func TestBackupCommandDoesNotCreateMissingSource(t *testing.T) {
 	}
 }
 
+func TestOfflineCheckpointCommandPublishesVerifiedReopenableStore(t *testing.T) {
+	root := t.TempDir()
+	key := []byte("0123456789abcdef0123456789abcdef")
+	keyPath := filepath.Join(root, "test.key")
+	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
+	sourcePath := filepath.Join(root, "source.wal")
+	store, err := storage.Open(sourcePath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestDigest := strings.Repeat("b", 64)
+	if _, err := store.Transact("daily-user-1", requestDigest, func(storage.ReadTx) ([]storage.Mutation, error) {
+		return []storage.Mutation{{Key: "guild/1/user/1/wallet", Value: []byte("100")}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Commit("update-profile", []storage.Mutation{{Key: "guild/1/user/1/profile", Value: []byte("synthetic")}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	checkpointPath := filepath.Join(root, "compact", "checkpoint.db")
+	if err := os.MkdirAll(filepath.Dir(checkpointPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := run([]string{"checkpoint", "--source", sourcePath, "--output", checkpointPath}, &output); err != nil {
+		t.Fatalf("checkpoint command output=%q err=%v", output.String(), err)
+	}
+	if !strings.Contains(output.String(), "Checkpoint verified:") || !strings.Contains(output.String(), "sequence=2") {
+		t.Fatalf("checkpoint output=%q", output.String())
+	}
+	checkpoint, err := storage.Open(checkpointPath, key)
+	if err != nil {
+		t.Fatalf("open published checkpoint: %v", err)
+	}
+	defer checkpoint.Close()
+	duplicate, err := checkpoint.Transact("daily-user-1", requestDigest, func(storage.ReadTx) ([]storage.Mutation, error) {
+		t.Fatal("checkpoint lost a committed idempotency receipt")
+		return nil, nil
+	})
+	if err != nil || !duplicate.Duplicate || duplicate.Sequence != 1 {
+		t.Fatalf("checkpoint duplicate receipt=%+v err=%v", duplicate, err)
+	}
+}
+
 func TestOfflineCommandDefinitionRegistrationIsVersionedAndDurable(t *testing.T) {
 	root := t.TempDir()
 	key := []byte("0123456789abcdef0123456789abcdef")

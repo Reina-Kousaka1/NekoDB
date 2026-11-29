@@ -1,0 +1,43 @@
+# Compact checkpoint format v2
+
+`(*Store).CreateCheckpoint` writes a complete compact generation to a new path.
+`nekodb-admin checkpoint --source <store> --output <new-store>` exposes the
+operation for an offline store. The source must be healthy and exclusively
+opened by the command; an occupied destination is never replaced.
+
+The v2 store consists of the normal authenticated NekoDB header followed by a
+single checkpoint frame:
+
+1. `NEKOSNP1` magic (8 bytes), base sequence (big-endian `u64`), encrypted
+   payload length (big-endian `u32`), and a random 12-byte AES-GCM nonce.
+2. AES-256-GCM ciphertext of a bounded JSON payload containing a random
+   checkpoint ID, database ID, base sequence, sorted live key/value entries,
+   and every committed idempotency receipt with request and transaction
+   digests.
+
+The authenticated data includes the store header and frame prefix. A
+version-specific HKDF-SHA-256 domain derives the checkpoint key from the
+caller-provided 32-byte master key and database ID. No key is stored in the
+checkpoint. Payload and total store sizes remain bounded by the existing store
+limits; unknown fields, invalid ordering, missing receipt sequences, and
+invalid digests fail closed during open/recovery.
+
+Creation holds the source store read lock, synchronizes the source file, and
+refuses poisoned stores or any state whose committed sequence is not fully
+represented by receipts. It writes a restrictive temporary file in the target
+directory, synchronizes it, reopens it through normal recovery, compares all
+values and receipts, then publishes without replacement. If publication
+durability is uncertain, the operation reports an unknown outcome; inspect the
+destination before retrying. The active source is never truncated or replaced.
+
+After opening a checkpoint, normal commits append subsequent WAL frames using
+the checkpoint sequence as their base. The existing backup v1 format can wrap
+the complete v2 store file, so that artifact can be restored independently
+using the existing backup restore flow.
+
+This is a manually created compact generation, not active-file compaction,
+automatic checkpointing, generation rotation, or WAL pruning. Do not delete the
+source, older snapshots, or journals based solely on successful checkpoint
+creation. No retention/recovery-coverage proof is implemented. Filesystem sync
+and no-replace publication are platform-specific; they do not establish
+survival of all power-loss, controller, or media failures.
