@@ -157,6 +157,7 @@ func (e *Engine) Transition(guildID, actorID, memberID string, action Action, re
 			}
 			updated.State = StateClosed
 			updated.ClosedAt = now
+			updated.AssignedTo = ""
 		case ActionReopen:
 			if updated.State != StateClosed {
 				return nil, ErrInvalidRequest

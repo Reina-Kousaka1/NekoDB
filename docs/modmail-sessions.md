@@ -38,3 +38,6 @@ The one current session per guild/member is metadata only, not a ticket,
 thread, transcript, or exactly-once Discord delivery mechanism. Discord send
 and NekoDB commit cannot be one atomic transaction; callers must retain their
 existing pending/uncertain delivery handling.
+
+Closing a session clears its moderator assignment in the same transaction.
+Reopening or receiving a new message starts an unassigned generation.

@@ -47,7 +47,7 @@ func TestSessionLifecycleIsGuildScopedDurableAndIdempotent(t *testing.T) {
 
 	now = now.Add(time.Minute)
 	session, _, err = engine.Transition("100", "900", "300", ActionClose, "503")
-	if err != nil || session.State != StateClosed || session.ClosedAt.IsZero() {
+	if err != nil || session.State != StateClosed || session.ClosedAt.IsZero() || session.AssignedTo != "" {
 		t.Fatalf("close session=%+v err=%v", session, err)
 	}
 	if _, _, err := engine.Transition("100", "900", "300", ActionAssign, "504"); !errors.Is(err, ErrClosed) {
