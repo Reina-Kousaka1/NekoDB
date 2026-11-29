@@ -109,6 +109,52 @@ func TestStandaloneBackupRestoreWithoutSourceStore(t *testing.T) {
 	}
 }
 
+func TestCreateBackupRejectsExternallyCorruptedWALBeforePublication(t *testing.T) {
+	root := t.TempDir()
+	sourcePath := filepath.Join(root, "store.wal")
+	store, err := Open(sourcePath, testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.Commit("seed", []Mutation{{Key: "wallet/user", Value: []byte("100")}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The lifetime lock prevents another NekoDB opener from writing, but it
+	// cannot prevent a same-permission process from directly modifying the file.
+	file, err := os.OpenFile(sourcePath, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	position := int64(headerSize + framePrefixSize + sequenceSize + nonceSize)
+	var original [1]byte
+	if _, err := file.ReadAt(original[:], position); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	corrupted := []byte{original[0] ^ 0x80}
+	if _, err := file.WriteAt(corrupted, position); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	backupPath := filepath.Join(root, "backup.nekobak")
+	if _, err := store.CreateBackup(backupPath, testKey()); !errors.Is(err, ErrBackupCorrupt) {
+		t.Fatalf("backup from corrupted WAL error=%v", err)
+	}
+	if _, err := os.Lstat(backupPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("invalid backup was published: stat error=%v", err)
+	}
+}
+
 func TestStandaloneBackupRestoresCompactCheckpoint(t *testing.T) {
 	dir := t.TempDir()
 	key := testKey()

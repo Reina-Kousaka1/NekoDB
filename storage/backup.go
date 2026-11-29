@@ -122,7 +122,7 @@ func (s *Store) CreateBackup(destination string, masterKey []byte) (BackupInfo, 
 	if err := temp.Close(); err != nil {
 		return BackupInfo{}, fmt.Errorf("close temporary backup: %w", err)
 	}
-	info, err := VerifyBackup(tempPath, masterKey)
+	info, err := verifyBackupByRestore(tempPath, masterKey)
 	if err != nil || info.DatabaseID != hex.EncodeToString(s.dbID[:]) || info.Sequence != s.sequence {
 		return BackupInfo{}, ErrBackupCorrupt
 	}
@@ -131,6 +131,25 @@ func (s *Store) CreateBackup(destination string, masterKey []byte) (BackupInfo, 
 			return BackupInfo{}, ErrBackupExists
 		}
 		return BackupInfo{}, err
+	}
+	return info, nil
+}
+
+// verifyBackupByRestore authenticates an artifact and fully replays its store
+// payload before the artifact can be published. The temporary restore is kept
+// outside the source and backup directories and removed before returning.
+func verifyBackupByRestore(path string, masterKey []byte) (BackupInfo, error) {
+	dir, err := os.MkdirTemp("", "nekodb-backup-verify-")
+	if err != nil {
+		return BackupInfo{}, fmt.Errorf("create private backup verification directory: %w", err)
+	}
+	info, restoreErr := RestoreBackup(path, filepath.Join(dir, "verified.wal"), masterKey)
+	cleanupErr := os.RemoveAll(dir)
+	if restoreErr != nil {
+		return BackupInfo{}, restoreErr
+	}
+	if cleanupErr != nil {
+		return BackupInfo{}, fmt.Errorf("remove private backup verification directory: %w", cleanupErr)
 	}
 	return info, nil
 }

@@ -89,12 +89,15 @@ opening the same WAL for writes. An unknown commit outcome poisons the store,
 so it cannot be backed up as if that commit were resolved.
 
 The temporary artifact is created in the destination directory with restrictive
-permissions, synced, checked, and published without replacing an existing
-destination. Restore similarly writes a private temporary WAL, authenticates
-the artifact while copying, syncs and fully reopens/replays it, then publishes
-without replacement. The destination's parent directory must already exist;
-an occupied destination is left untouched. A failed restore does not publish a
-store file.
+permissions and synced. Before publication, NekoDB authenticates it and runs a
+full restore/replay into a separate private temporary directory. This catches a
+WAL that was changed outside NekoDB's cooperative file-lock path while the
+source handle remained open. Only a fully replayable artifact is published,
+without replacing an existing destination. Restore similarly writes a private
+temporary WAL, authenticates the artifact while copying, syncs and fully
+reopens/replays it, then publishes without replacement. The destination's
+parent directory must already exist; an occupied destination is left untouched.
+A failed restore does not publish a store file.
 
 On Unix-like systems publication uses a same-directory hard link and syncs the
 directory. On Windows it uses `MoveFileEx` with `MOVEFILE_WRITE_THROUGH` and no
