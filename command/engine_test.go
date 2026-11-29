@@ -91,6 +91,45 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 	}
 }
 
+func TestVoluntaryTransformationCommandIsScopedExpiresAndRestores(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "transform.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition := Definition{Name: "transform", Version: 1, Kind: KindTransformation, Enabled: true, Transformations: []TransformationVariant{
+		{ID: "mooncat", Name: "Moonlit Neko", Ears: "silver", Tail: "ribbon", Outfit: "starlight"},
+	}}
+	if _, err := engine.PutDefinition("nekotori", "persona", definition); err != nil {
+		t.Fatal(err)
+	}
+	set := Invocation{ApplicationID: "nekotori", Namespace: "persona", Name: "transform", GuildID: "guild-a", UserID: "user-a", TransformationAction: "set", PresetName: "mooncat", IdempotencyKey: "set-1"}
+	result, err := engine.Execute(set)
+	if err != nil || !result.TransformationActive || result.Transformation == nil || result.Transformation.Ears != "silver" {
+		t.Fatalf("transform=%+v err=%v", result, err)
+	}
+	replay, err := engine.Execute(set)
+	if err != nil || !replay.Duplicate || replay.Transformation == nil {
+		t.Fatalf("replay=%+v err=%v", replay, err)
+	}
+	profile, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "persona", Name: "transform", GuildID: "guild-b", UserID: "user-a", TransformationAction: "profile"})
+	if err != nil || profile.TransformationActive {
+		t.Fatalf("cross guild profile=%+v err=%v", profile, err)
+	}
+	restore := Invocation{ApplicationID: "nekotori", Namespace: "persona", Name: "transform", GuildID: "guild-a", UserID: "user-a", TransformationAction: "restore", IdempotencyKey: "restore-1"}
+	if _, err := engine.Execute(restore); err != nil {
+		t.Fatal(err)
+	}
+	profile, err = engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "persona", Name: "transform", GuildID: "guild-a", UserID: "user-a", TransformationAction: "profile"})
+	if err != nil || profile.TransformationActive {
+		t.Fatalf("restored profile=%+v err=%v", profile, err)
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "persona", Name: "transform", GuildID: "guild-a", UserID: "user-a", TransformationAction: "set", PresetName: "unknown", IdempotencyKey: "set-2"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("unknown variant err=%v", err)
+	}
+}
+
 func TestNailCatalogReturnsValidatedMetadataWithoutChangingPurchaseState(t *testing.T) {
 	store := openCommandStore(t, filepath.Join(t.TempDir(), "nail-catalog.wal"))
 	defer store.Close()

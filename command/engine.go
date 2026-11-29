@@ -49,7 +49,9 @@ const (
 	KindWardrobe = "boutique.wardrobe.v1"
 	// KindFashionCalendar evaluates a configured, read-only local fashion schedule.
 	KindFashionCalendar = "boutique.calendar.v1"
-	maxDefinitionBytes  = 8 << 10
+	// KindTransformation stores voluntary, temporary cosmetic looks per guild member.
+	KindTransformation = "persona.transformation.v1"
+	maxDefinitionBytes = 8 << 10
 )
 
 var (
@@ -73,16 +75,17 @@ var nailColor = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
 // Definition describes a supported business operation without executable code.
 // Version must increase whenever a stored definition changes.
 type Definition struct {
-	Name            string           `json:"name"`
-	Version         uint64           `json:"version"`
-	Kind            string           `json:"kind"`
-	Enabled         bool             `json:"enabled"`
-	DailyReward     int64            `json:"daily_reward,omitempty"`
-	RewardAmount    int64            `json:"reward_amount,omitempty"`
-	CooldownMS      int64            `json:"cooldown_ms,omitempty"`
-	Products        []Product        `json:"products,omitempty"`
-	CalendarCommand string           `json:"calendar_command,omitempty"`
-	Calendar        *FashionCalendar `json:"calendar,omitempty"`
+	Name            string                  `json:"name"`
+	Version         uint64                  `json:"version"`
+	Kind            string                  `json:"kind"`
+	Enabled         bool                    `json:"enabled"`
+	DailyReward     int64                   `json:"daily_reward,omitempty"`
+	RewardAmount    int64                   `json:"reward_amount,omitempty"`
+	CooldownMS      int64                   `json:"cooldown_ms,omitempty"`
+	Products        []Product               `json:"products,omitempty"`
+	CalendarCommand string                  `json:"calendar_command,omitempty"`
+	Calendar        *FashionCalendar        `json:"calendar,omitempty"`
+	Transformations []TransformationVariant `json:"transformations,omitempty"`
 }
 
 // Product defines a fixed or stock-dependent catalog entry for a purchase command.
@@ -96,6 +99,15 @@ type Product struct {
 	Slot         string             `json:"slot,omitempty"`
 	Category     string             `json:"category,omitempty"`
 	NailDesign   *v1.NailDesign     `json:"nail_design,omitempty"`
+}
+
+// TransformationVariant is a safe, data-only cosmetic look choice.
+type TransformationVariant struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Ears   string `json:"ears"`
+	Tail   string `json:"tail"`
+	Outfit string `json:"outfit"`
 }
 
 // CatalogEntry is a configured product with stock availability from one
@@ -115,51 +127,54 @@ type CatalogEntry struct {
 // Invocation contains identifiers already authenticated and authorized by the
 // protocol server. Mutation idempotency uses IdempotencyKey, not RequestID.
 type Invocation struct {
-	ApplicationID     string
-	Namespace         string
-	Name              string
-	GuildID           string
-	UserID            string
-	RecipientID       string
-	ItemID            string
-	Slot              string
-	PresetAction      string
-	PresetName        string
-	PurchaseReference string
-	BankAction        string
-	Amount            int64
-	ModerationAction  string
-	ModerationPhase   string
-	ModerationOutcome string
-	TargetID          string
-	Reason            string
-	DurationMS        int64
-	IdempotencyKey    string
+	ApplicationID        string
+	Namespace            string
+	Name                 string
+	GuildID              string
+	UserID               string
+	RecipientID          string
+	ItemID               string
+	Slot                 string
+	PresetAction         string
+	PresetName           string
+	TransformationAction string
+	PurchaseReference    string
+	BankAction           string
+	Amount               int64
+	ModerationAction     string
+	ModerationPhase      string
+	ModerationOutcome    string
+	TargetID             string
+	Reason               string
+	DurationMS           int64
+	IdempotencyKey       string
 }
 
 // Result is a typed result for one executed command definition.
 type Result struct {
-	Name              string                        `json:"name"`
-	DefinitionVersion uint64                        `json:"definition_version"`
-	Kind              string                        `json:"kind"`
-	Duplicate         bool                          `json:"duplicate,omitempty"`
-	Daily             *economy.DailyResult          `json:"daily,omitempty"`
-	Balance           *int64                        `json:"balance,omitempty"`
-	Transfer          *economy.TransferResult       `json:"transfer,omitempty"`
-	Bank              *economy.BankResult           `json:"bank,omitempty"`
-	Reward            *economy.RewardResult         `json:"reward,omitempty"`
-	Profile           *economy.Profile              `json:"profile,omitempty"`
-	Purchase          *economy.PurchaseResult       `json:"purchase,omitempty"`
-	Refund            *economy.RefundResult         `json:"refund,omitempty"`
-	Inventory         []economy.InventoryEntry      `json:"inventory,omitempty"`
-	Catalog           []CatalogEntry                `json:"catalog,omitempty"`
-	Experience        *economy.ExperienceResult     `json:"experience,omitempty"`
-	ModerationCase    *moderation.Case              `json:"moderation_case,omitempty"`
-	Wardrobe          []economy.WardrobeEntry       `json:"wardrobe,omitempty"`
-	WardrobeChange    *economy.WardrobeResult       `json:"wardrobe_change,omitempty"`
-	WardrobePresets   []economy.WardrobePreset      `json:"wardrobe_presets,omitempty"`
-	WardrobePreset    *economy.WardrobePresetResult `json:"wardrobe_preset,omitempty"`
-	ActiveCollection  *ActiveCollection             `json:"active_collection,omitempty"`
+	Name                 string                        `json:"name"`
+	DefinitionVersion    uint64                        `json:"definition_version"`
+	Kind                 string                        `json:"kind"`
+	Duplicate            bool                          `json:"duplicate,omitempty"`
+	Daily                *economy.DailyResult          `json:"daily,omitempty"`
+	Balance              *int64                        `json:"balance,omitempty"`
+	Transfer             *economy.TransferResult       `json:"transfer,omitempty"`
+	Bank                 *economy.BankResult           `json:"bank,omitempty"`
+	Reward               *economy.RewardResult         `json:"reward,omitempty"`
+	Profile              *economy.Profile              `json:"profile,omitempty"`
+	Purchase             *economy.PurchaseResult       `json:"purchase,omitempty"`
+	Refund               *economy.RefundResult         `json:"refund,omitempty"`
+	Inventory            []economy.InventoryEntry      `json:"inventory,omitempty"`
+	Catalog              []CatalogEntry                `json:"catalog,omitempty"`
+	Experience           *economy.ExperienceResult     `json:"experience,omitempty"`
+	ModerationCase       *moderation.Case              `json:"moderation_case,omitempty"`
+	Wardrobe             []economy.WardrobeEntry       `json:"wardrobe,omitempty"`
+	WardrobeChange       *economy.WardrobeResult       `json:"wardrobe_change,omitempty"`
+	WardrobePresets      []economy.WardrobePreset      `json:"wardrobe_presets,omitempty"`
+	WardrobePreset       *economy.WardrobePresetResult `json:"wardrobe_preset,omitempty"`
+	ActiveCollection     *ActiveCollection             `json:"active_collection,omitempty"`
+	Transformation       *economy.Transformation       `json:"transformation,omitempty"`
+	TransformationActive bool                          `json:"transformation_active,omitempty"`
 }
 
 // Engine stores command definitions and delegates execution only to its
@@ -187,6 +202,9 @@ func ValidateDefinition(definition Definition) error {
 		return ErrInvalid
 	}
 	if definition.Kind != KindFashionCalendar && definition.Calendar != nil {
+		return ErrInvalid
+	}
+	if definition.Kind != KindTransformation && len(definition.Transformations) != 0 {
 		return ErrInvalid
 	}
 	switch definition.Kind {
@@ -261,6 +279,22 @@ func ValidateDefinition(definition Definition) error {
 		if definition.CalendarCommand != "" || definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 || len(definition.Products) != 0 ||
 			definition.Calendar == nil || definition.Calendar.Validate() != nil {
 			return ErrInvalid
+		}
+	case KindTransformation:
+		if definition.CalendarCommand != "" || definition.Calendar != nil || definition.DailyReward != 0 || definition.RewardAmount != 0 ||
+			definition.CooldownMS != 0 || len(definition.Products) != 0 || len(definition.Transformations) == 0 || len(definition.Transformations) > 32 {
+			return ErrInvalid
+		}
+		seen := make(map[string]struct{}, len(definition.Transformations))
+		for _, variant := range definition.Transformations {
+			if !productID.MatchString(variant.ID) || !validProductName(variant.Name) || !productID.MatchString(variant.Ears) ||
+				!productID.MatchString(variant.Tail) || !productID.MatchString(variant.Outfit) {
+				return ErrInvalid
+			}
+			if _, exists := seen[variant.ID]; exists {
+				return ErrInvalid
+			}
+			seen[variant.ID] = struct{}{}
 		}
 	default:
 		return ErrInvalid
@@ -385,7 +419,10 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 	if !definition.Enabled {
 		return Result{}, ErrDisabled
 	}
-	if definition.Kind != KindWardrobe && (invocation.Slot != "" || invocation.PresetAction != "" || invocation.PresetName != "") {
+	if definition.Kind != KindWardrobe && definition.Kind != KindTransformation && (invocation.Slot != "" || invocation.PresetAction != "" || invocation.PresetName != "") {
+		return Result{}, ErrInvalid
+	}
+	if definition.Kind != KindTransformation && invocation.TransformationAction != "" {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindModerationCase && (invocation.ModerationAction != "" || invocation.ModerationPhase != "" ||
@@ -556,6 +593,55 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 			return Result{}, err
 		}
 		result.ActiveCollection = &active
+	case KindTransformation:
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Slot != "" || invocation.PresetAction != "" ||
+			invocation.PurchaseReference != "" || invocation.BankAction != "" || invocation.Amount != 0 || invocation.TransformationAction == "" {
+			return Result{}, ErrInvalid
+		}
+		switch invocation.TransformationAction {
+		case "profile":
+			if invocation.PresetName != "" || invocation.IdempotencyKey != "" {
+				return Result{}, ErrInvalid
+			}
+			state, active, stateErr := economyEngine.GetTransformation(invocation.GuildID, invocation.UserID)
+			if stateErr != nil {
+				return Result{}, stateErr
+			}
+			if active {
+				result.Transformation, result.TransformationActive = &state, true
+			}
+		case "restore":
+			if invocation.PresetName != "" || !identifier.MatchString(invocation.IdempotencyKey) {
+				return Result{}, ErrInvalid
+			}
+			_, clearErr := economyEngine.ClearTransformation(invocation.GuildID, invocation.UserID, invocation.IdempotencyKey)
+			if clearErr != nil {
+				return Result{}, clearErr
+			}
+			result.Transformation = &economy.Transformation{GuildID: invocation.GuildID, UserID: invocation.UserID}
+		case "set":
+			if !identifier.MatchString(invocation.IdempotencyKey) || invocation.PresetName == "" {
+				return Result{}, ErrInvalid
+			}
+			var selected *TransformationVariant
+			for i := range definition.Transformations {
+				if definition.Transformations[i].ID == invocation.PresetName {
+					selected = &definition.Transformations[i]
+					break
+				}
+			}
+			if selected == nil {
+				return Result{}, ErrInvalid
+			}
+			change, setErr := economyEngine.SetTransformation(invocation.GuildID, invocation.UserID, selected.ID,
+				selected.Ears, selected.Tail, selected.Outfit, invocation.IdempotencyKey, time.Hour)
+			if setErr != nil {
+				return Result{}, setErr
+			}
+			result.Duplicate, result.Transformation, result.TransformationActive = change.Duplicate, &change.Transformation, true
+		default:
+			return Result{}, ErrInvalid
+		}
 	case KindExperience:
 		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
 			return Result{}, ErrInvalid

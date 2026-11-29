@@ -74,6 +74,11 @@ different key while retaining the source store. It does not switch the running
 service or securely erase the old generation, and it does not preserve raw WAL
 frames. Review [`docs/key-migration.md`](docs/key-migration.md) before using it.
 
+The typed command engine also supports voluntary, guild-scoped temporary Neko
+looks. Configured variants are allowlisted, stored with idempotent receipts,
+expire after one hour, and can be restored early. This is cosmetic database
+state only; it never edits Discord profiles, roles, or nicknames.
+
 The document layer also offers optional ordered range indexes and bounded,
 consistent range queries for booleans, signed 64-bit integers, and UTF-8 strings.
 `document.ApplyAcrossCollections` commits document, index, version, and TTL

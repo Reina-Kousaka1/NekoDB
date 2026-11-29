@@ -143,6 +143,7 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	defer store.Close()
 	cfg := DefaultConfig()
 	cfg.Address = "127.0.0.1:0"
+	cfg.RequestsPerMinute = 1000
 	cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile = certs.serverCert, certs.serverKey, certs.caFile
 	cfg.Principals["nekotori"] = Principal{Role: RoleApplication, Namespaces: []string{"test", "other"},
 		Operations: []string{"health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance", "economy-history", "economy-transfer", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
@@ -238,6 +239,8 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	inventoryDefinition := v1.CommandDefinition{Name: "inventory", Version: 1, Kind: "economy.inventory.v1", Enabled: true}
 	wardrobeDefinition := v1.CommandDefinition{Name: "wardrobe", Version: 1, Kind: "boutique.wardrobe.v1", Enabled: true,
 		Products: []v1.CatalogProduct{{ID: "tea-cup", Name: "Royal Tea Cup", Slot: "accessory"}}}
+	transformationDefinition := v1.CommandDefinition{Name: "transform", Version: 1, Kind: "persona.transformation.v1", Enabled: true,
+		Transformations: []v1.TransformationVariant{{ID: "mooncat", Name: "Moonlit Neko", Ears: "silver", Tail: "ribbon", Outfit: "starlight"}}}
 	calendarDefinition := v1.CommandDefinition{Name: "collection", Version: 1, Kind: "boutique.calendar.v1", Enabled: true,
 		Calendar: &v1.FashionCalendar{TimeZone: "Europe/Berlin", Region: "de", DefaultCollection: "everyday",
 			Guilds:  []v1.GuildCalendarSettings{{GuildID: "guild-rotated", TimeZone: "Europe/Berlin", DefaultCollection: "autumn"}},
@@ -249,7 +252,7 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 				{GuildID: "guild-rotated", CollectionID: "autumn", Name: "Autumn Capsule", Priority: 200}}}}
 	moderationDefinition := v1.CommandDefinition{Name: "moderation-case", Version: 1, Kind: "moderation.case.v1", Enabled: true}
 	for _, definition := range []v1.CommandDefinition{balanceDefinition, profileDefinition, purchaseDefinition, inventoryDefinition,
-		wardrobeDefinition, calendarDefinition, moderationDefinition} {
+		wardrobeDefinition, transformationDefinition, calendarDefinition, moderationDefinition} {
 		if _, err := admin.RegisterCommand(ctx, "nekotori", "test", definition); err != nil {
 			t.Fatalf("register %s: %v", definition.Name, err)
 		}
@@ -457,6 +460,19 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		ItemID: "tea-cup", IdempotencyKey: "wardrobe-other-guild"})
 	if err != nil || wardrobeResponse.OK || wardrobeResponse.Code != "ITEM_NOT_OWNED" {
 		t.Fatalf("cross-guild wardrobe equip=%+v err=%v", wardrobeResponse, err)
+	}
+	transformResponse, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "transform-request", Operation: "command-execute",
+		Command: "transform", Namespace: "test", GuildID: "guild-command", UserID: "member-transform", TransformationAction: "set",
+		PresetName: "mooncat", IdempotencyKey: "transform-interaction"})
+	if err != nil || !transformResponse.OK || transformResponse.CommandResult == nil || transformResponse.CommandResult.Transformation == nil ||
+		!transformResponse.CommandResult.TransformationActive || transformResponse.CommandResult.Transformation.Tail != "ribbon" {
+		t.Fatalf("transformation command=%+v err=%v", transformResponse, err)
+	}
+	transformReplay, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "transform-retry", Operation: "command-execute",
+		Command: "transform", Namespace: "test", GuildID: "guild-command", UserID: "member-transform", TransformationAction: "set",
+		PresetName: "mooncat", IdempotencyKey: "transform-interaction"})
+	if err != nil || !transformReplay.OK || transformReplay.CommandResult == nil || !transformReplay.CommandResult.Duplicate {
+		t.Fatalf("transformation replay=%+v err=%v", transformReplay, err)
 	}
 	if _, err := db.ExecuteCommand(ctx, "test", "weekly", "guild-command", "weekly-user", "", 0,
 		"weekly-command-2", "weekly-command-2"); err == nil || !strings.Contains(err.Error(), "COOLDOWN") {

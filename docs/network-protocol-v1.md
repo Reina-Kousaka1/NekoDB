@@ -331,3 +331,16 @@ Collection mutation responses use the operation-neutral `changed` field and
 return the durable `receipt`; list length responses use `list_length` rather
 than overloading the signed counter response. Set membership reads use
 `set_exists`, and list/hash item reads use `found` with `value` where applicable.
+
+## Voluntary cosmetic transformations
+
+The `persona.transformation.v1` command kind stores an application-scoped,
+guild-scoped cosmetic choice for the invoking member. Its versioned definition
+contains up to 32 allowlisted variants with a display name and bounded ear,
+tail, and outfit identifiers. `transformation_action` accepts `set`, `profile`,
+or `restore`; `preset_name` selects a configured variant for `set`, and the
+request idempotency key makes the mutation safe to replay. A selected look
+expires after one hour. Reads report expired looks as inactive without a
+background write. Restore deletes the active state and stores its receipt in a
+single transaction. The database does not modify Discord roles, nicknames, or
+account profile fields, and this command contains no target-member field.

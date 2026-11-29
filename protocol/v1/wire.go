@@ -23,37 +23,38 @@ const (
 var ErrInvalidFrame = errors.New("invalid NekoDB protocol frame")
 
 type Request struct {
-	Version             int    `json:"version"`
-	RequestID           string `json:"request_id"`
-	Operation           string `json:"operation"`
-	Command             string `json:"command,omitempty"`
-	TargetApplicationID string `json:"target_application_id,omitempty"`
-	Namespace           string `json:"namespace,omitempty"`
-	Key                 string `json:"key,omitempty"`
-	GuildID             string `json:"guild_id,omitempty"`
-	UserID              string `json:"user_id,omitempty"`
-	RecipientID         string `json:"recipient_id,omitempty"`
-	ItemID              string `json:"item_id,omitempty"`
-	Slot                string `json:"slot,omitempty"`
-	PresetAction        string `json:"preset_action,omitempty"`
-	PresetName          string `json:"preset_name,omitempty"`
-	DataTypeAction      string `json:"data_type_action,omitempty"`
-	Member              string `json:"member,omitempty"`
-	PurchaseReference   string `json:"purchase_reference,omitempty"`
-	BankAction          string `json:"bank_action,omitempty"`
-	Amount              int64  `json:"amount,omitempty"`
-	Limit               int    `json:"limit,omitempty"`
-	Score               *int64 `json:"score,omitempty"`
-	MinScore            *int64 `json:"min_score,omitempty"`
-	MaxScore            *int64 `json:"max_score,omitempty"`
-	ModerationAction    string `json:"moderation_action,omitempty"`
-	ModerationPhase     string `json:"moderation_phase,omitempty"`
-	ModerationOutcome   string `json:"moderation_outcome,omitempty"`
-	TargetID            string `json:"target_id,omitempty"`
-	Reason              string `json:"reason,omitempty"`
-	DurationMS          int64  `json:"duration_ms,omitempty"`
-	Value               []byte `json:"value,omitempty"`
-	IdempotencyKey      string `json:"idempotency_key,omitempty"`
+	Version              int    `json:"version"`
+	RequestID            string `json:"request_id"`
+	Operation            string `json:"operation"`
+	Command              string `json:"command,omitempty"`
+	TargetApplicationID  string `json:"target_application_id,omitempty"`
+	Namespace            string `json:"namespace,omitempty"`
+	Key                  string `json:"key,omitempty"`
+	GuildID              string `json:"guild_id,omitempty"`
+	UserID               string `json:"user_id,omitempty"`
+	RecipientID          string `json:"recipient_id,omitempty"`
+	ItemID               string `json:"item_id,omitempty"`
+	Slot                 string `json:"slot,omitempty"`
+	PresetAction         string `json:"preset_action,omitempty"`
+	PresetName           string `json:"preset_name,omitempty"`
+	TransformationAction string `json:"transformation_action,omitempty"`
+	DataTypeAction       string `json:"data_type_action,omitempty"`
+	Member               string `json:"member,omitempty"`
+	PurchaseReference    string `json:"purchase_reference,omitempty"`
+	BankAction           string `json:"bank_action,omitempty"`
+	Amount               int64  `json:"amount,omitempty"`
+	Limit                int    `json:"limit,omitempty"`
+	Score                *int64 `json:"score,omitempty"`
+	MinScore             *int64 `json:"min_score,omitempty"`
+	MaxScore             *int64 `json:"max_score,omitempty"`
+	ModerationAction     string `json:"moderation_action,omitempty"`
+	ModerationPhase      string `json:"moderation_phase,omitempty"`
+	ModerationOutcome    string `json:"moderation_outcome,omitempty"`
+	TargetID             string `json:"target_id,omitempty"`
+	Reason               string `json:"reason,omitempty"`
+	DurationMS           int64  `json:"duration_ms,omitempty"`
+	Value                []byte `json:"value,omitempty"`
+	IdempotencyKey       string `json:"idempotency_key,omitempty"`
 }
 
 type Response struct {
@@ -116,16 +117,25 @@ type SortedSetEntry struct {
 // CommandDefinition is the bounded, data-only command schema accepted by the
 // native command engine. Its Kind must match a compiled operation.
 type CommandDefinition struct {
-	Name            string           `json:"name"`
-	Version         uint64           `json:"version"`
-	Kind            string           `json:"kind"`
-	Enabled         bool             `json:"enabled"`
-	DailyReward     int64            `json:"daily_reward,omitempty"`
-	RewardAmount    int64            `json:"reward_amount,omitempty"`
-	CooldownMS      int64            `json:"cooldown_ms,omitempty"`
-	Products        []CatalogProduct `json:"products,omitempty"`
-	CalendarCommand string           `json:"calendar_command,omitempty"`
-	Calendar        *FashionCalendar `json:"calendar,omitempty"`
+	Name            string                  `json:"name"`
+	Version         uint64                  `json:"version"`
+	Kind            string                  `json:"kind"`
+	Enabled         bool                    `json:"enabled"`
+	DailyReward     int64                   `json:"daily_reward,omitempty"`
+	RewardAmount    int64                   `json:"reward_amount,omitempty"`
+	CooldownMS      int64                   `json:"cooldown_ms,omitempty"`
+	Products        []CatalogProduct        `json:"products,omitempty"`
+	CalendarCommand string                  `json:"calendar_command,omitempty"`
+	Calendar        *FashionCalendar        `json:"calendar,omitempty"`
+	Transformations []TransformationVariant `json:"transformations,omitempty"`
+}
+
+type TransformationVariant struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Ears   string `json:"ears"`
+	Tail   string `json:"tail"`
+	Outfit string `json:"outfit"`
 }
 
 // FashionCalendar is the bounded data contract for a configured collection schedule.
@@ -226,27 +236,40 @@ type NailDesign struct {
 
 // CommandResult is the typed result of executing one stored command definition.
 type CommandResult struct {
-	Name              string                `json:"name"`
-	DefinitionVersion uint64                `json:"definition_version"`
-	Kind              string                `json:"kind"`
-	Duplicate         bool                  `json:"duplicate,omitempty"`
-	Daily             *DailyResult          `json:"daily,omitempty"`
-	Balance           *int64                `json:"balance,omitempty"`
-	Transfer          *TransferResult       `json:"transfer,omitempty"`
-	Reward            *RewardResult         `json:"reward,omitempty"`
-	Profile           *ProfileResult        `json:"profile,omitempty"`
-	Purchase          *PurchaseResult       `json:"purchase,omitempty"`
-	Refund            *RefundResult         `json:"refund,omitempty"`
-	Inventory         []InventoryItem       `json:"inventory,omitempty"`
-	Catalog           []CatalogProduct      `json:"catalog,omitempty"`
-	Experience        *ExperienceResult     `json:"experience,omitempty"`
-	ModerationCase    *ModerationCase       `json:"moderation_case,omitempty"`
-	Bank              *BankResult           `json:"bank,omitempty"`
-	Wardrobe          []WardrobeItem        `json:"wardrobe"`
-	WardrobeChange    *WardrobeResult       `json:"wardrobe_change,omitempty"`
-	WardrobePresets   []WardrobePreset      `json:"wardrobe_presets"`
-	WardrobePreset    *WardrobePresetResult `json:"wardrobe_preset,omitempty"`
-	ActiveCollection  *ActiveCollection     `json:"active_collection,omitempty"`
+	Name                 string                `json:"name"`
+	DefinitionVersion    uint64                `json:"definition_version"`
+	Kind                 string                `json:"kind"`
+	Duplicate            bool                  `json:"duplicate,omitempty"`
+	Daily                *DailyResult          `json:"daily,omitempty"`
+	Balance              *int64                `json:"balance,omitempty"`
+	Transfer             *TransferResult       `json:"transfer,omitempty"`
+	Reward               *RewardResult         `json:"reward,omitempty"`
+	Profile              *ProfileResult        `json:"profile,omitempty"`
+	Purchase             *PurchaseResult       `json:"purchase,omitempty"`
+	Refund               *RefundResult         `json:"refund,omitempty"`
+	Inventory            []InventoryItem       `json:"inventory,omitempty"`
+	Catalog              []CatalogProduct      `json:"catalog,omitempty"`
+	Experience           *ExperienceResult     `json:"experience,omitempty"`
+	ModerationCase       *ModerationCase       `json:"moderation_case,omitempty"`
+	Bank                 *BankResult           `json:"bank,omitempty"`
+	Wardrobe             []WardrobeItem        `json:"wardrobe"`
+	WardrobeChange       *WardrobeResult       `json:"wardrobe_change,omitempty"`
+	WardrobePresets      []WardrobePreset      `json:"wardrobe_presets"`
+	WardrobePreset       *WardrobePresetResult `json:"wardrobe_preset,omitempty"`
+	ActiveCollection     *ActiveCollection     `json:"active_collection,omitempty"`
+	Transformation       *Transformation       `json:"transformation,omitempty"`
+	TransformationActive bool                  `json:"transformation_active,omitempty"`
+}
+
+type Transformation struct {
+	GuildID   string    `json:"guild_id"`
+	UserID    string    `json:"user_id"`
+	Variant   string    `json:"variant"`
+	Ears      string    `json:"ears"`
+	Tail      string    `json:"tail"`
+	Outfit    string    `json:"outfit"`
+	StartedAt time.Time `json:"started_at"`
+	ExpiresAt time.Time `json:"expires_at"`
 }
 
 // WardrobeItem is one equipped cosmetic item in a guild-scoped slot.

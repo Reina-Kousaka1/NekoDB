@@ -359,7 +359,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		response.Code, response.Message = "FORBIDDEN", "operation is not authorized"
 		return response
 	}
-	if req.Operation != "command-execute" && (req.BankAction != "" || req.ModerationAction != "" || req.ModerationPhase != "" ||
+	if req.Operation != "command-execute" && (req.BankAction != "" || req.TransformationAction != "" || req.ModerationAction != "" || req.ModerationPhase != "" ||
 		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0) {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
@@ -484,6 +484,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			Name: definition.Name, Version: definition.Version, Kind: definition.Kind, Enabled: definition.Enabled,
 			DailyReward: definition.DailyReward, RewardAmount: definition.RewardAmount, CooldownMS: definition.CooldownMS,
 			Products: commandProducts(definition.Products), CalendarCommand: definition.CalendarCommand, Calendar: commandCalendar(definition.Calendar),
+			Transformations: commandTransformations(definition.Transformations),
 		})
 		if err != nil {
 			switch {
@@ -505,7 +506,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		}
 		result, err := s.commands.Execute(command.Invocation{ApplicationID: appID, Namespace: req.Namespace,
 			Name: req.Command, GuildID: req.GuildID, UserID: req.UserID, RecipientID: req.RecipientID, ItemID: req.ItemID,
-			Slot: req.Slot, PresetAction: req.PresetAction, PresetName: req.PresetName,
+			Slot: req.Slot, PresetAction: req.PresetAction, PresetName: req.PresetName, TransformationAction: req.TransformationAction,
 			PurchaseReference: req.PurchaseReference,
 			BankAction:        req.BankAction, Amount: req.Amount, ModerationAction: req.ModerationAction, ModerationPhase: req.ModerationPhase,
 			ModerationOutcome: req.ModerationOutcome, TargetID: req.TargetID,
@@ -650,6 +651,12 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 				response.CommandResult.WardrobePreset.Items[i] = v1.WardrobeItem{Slot: item.Slot, ItemID: item.ItemID,
 					Name: item.Name, EquippedAt: item.EquippedAt, DefinitionVersion: item.DefinitionVersion}
 			}
+		}
+		if result.Transformation != nil {
+			item := result.Transformation
+			response.CommandResult.Transformation = &v1.Transformation{GuildID: item.GuildID, UserID: item.UserID, Variant: item.Variant,
+				Ears: item.Ears, Tail: item.Tail, Outfit: item.Outfit, StartedAt: item.StartedAt, ExpiresAt: item.ExpiresAt}
+			response.CommandResult.TransformationActive = result.TransformationActive
 		}
 		if result.Experience != nil {
 			response.CommandResult.Experience = &v1.ExperienceResult{GuildID: result.Experience.GuildID,
@@ -1346,6 +1353,7 @@ func validEconomyTransferRequest(req v1.Request) bool {
 
 func validCommandRegistration(req v1.Request) bool {
 	return appIDPattern.MatchString(req.TargetApplicationID) && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) &&
+		req.TransformationAction == "" &&
 		req.ItemID == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && req.Key == "" && req.GuildID == "" && req.UserID == "" && req.RecipientID == "" && req.Amount == 0 &&
 		req.ModerationAction == "" && req.TargetID == "" && req.Reason == "" && req.DurationMS == 0 &&
 		req.ModerationPhase == "" && req.ModerationOutcome == "" &&
@@ -1356,13 +1364,24 @@ func validCommandExecution(req v1.Request) bool {
 	validModerationPhase := req.ModerationPhase == "" || req.ModerationPhase == "begin" || req.ModerationPhase == "complete"
 	validModerationOutcome := req.ModerationOutcome == "" || req.ModerationOutcome == "succeeded" ||
 		req.ModerationOutcome == "failed" || req.ModerationOutcome == "unknown"
-	return req.TargetApplicationID == "" && (req.ItemID == "" || productIDPattern.MatchString(req.ItemID)) && len(req.Slot) <= 16 && len(req.PresetAction) <= 8 && len(req.PresetName) <= 24 && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) && req.Key == "" && len(req.Value) == 0 &&
+	return req.TargetApplicationID == "" && (req.ItemID == "" || productIDPattern.MatchString(req.ItemID)) && len(req.Slot) <= 16 && len(req.PresetAction) <= 8 && len(req.PresetName) <= 24 && len(req.TransformationAction) <= 8 && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) && req.Key == "" && len(req.Value) == 0 &&
 		len(req.PurchaseReference) <= 64 &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
 		validModerationPhase && validModerationOutcome && len(req.BankAction) <= 8 && len(req.ModerationAction) <= 32 && len(req.TargetID) <= 64 &&
 		len(req.Reason) <= 512 && req.DurationMS >= 0 && req.DurationMS <= int64((28*24*time.Hour)/time.Millisecond) &&
 		(req.ModerationPhase != "complete" || req.ModerationOutcome != "") &&
 		(req.ModerationPhase == "complete" || req.ModerationOutcome == "")
+}
+
+func commandTransformations(values []v1.TransformationVariant) []command.TransformationVariant {
+	if len(values) == 0 {
+		return nil
+	}
+	result := make([]command.TransformationVariant, len(values))
+	for i, value := range values {
+		result[i] = command.TransformationVariant{ID: value.ID, Name: value.Name, Ears: value.Ears, Tail: value.Tail, Outfit: value.Outfit}
+	}
+	return result
 }
 
 func commandProducts(products []v1.CatalogProduct) []command.Product {
