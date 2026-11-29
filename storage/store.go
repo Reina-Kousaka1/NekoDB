@@ -44,6 +44,7 @@ const (
 	maxTrackedReadKeys    = 8_192
 	maxTrackedScans       = 64
 	maxTransactionRetries = 64
+	maxStoreCreateRaces   = 32
 )
 
 var (
@@ -325,54 +326,84 @@ func Open(path string, masterKey []byte) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
 		return nil, fmt.Errorf("create store directory: %w", err)
 	}
-	file, created, err := openStoreFile(abs)
-	if err != nil {
-		return nil, err
-	}
-	if err := lockStoreFile(file); err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-	s := &Store{file: file, path: abs, values: make(map[string][]byte), receipts: make(map[string]priorReceipt)}
-	if created {
-		if _, err := rand.Read(s.dbID[:]); err != nil {
+	for attempt := 0; attempt < maxStoreCreateRaces; attempt++ {
+		file, err := openExistingStoreFile(abs)
+		if err == nil {
+			if err := lockStoreFile(file); err != nil {
+				_ = file.Close()
+				return nil, err
+			}
+			s := newStore(file, abs)
+			if err := s.recover(masterKey); err != nil {
+				_ = file.Close()
+				return nil, err
+			}
+			return s, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+
+		file, err = os.CreateTemp(filepath.Dir(abs), ".nekodb-init-*")
+		if err != nil {
+			return nil, fmt.Errorf("create temporary store: %w", err)
+		}
+		tempPath := file.Name()
+		cleanupTemp := func() {
 			_ = file.Close()
+			_ = os.Remove(tempPath)
+		}
+		if err := file.Chmod(0o600); err != nil {
+			cleanupTemp()
+			return nil, fmt.Errorf("secure temporary store: %w", err)
+		}
+		s := newStore(file, abs)
+		if _, err := rand.Read(s.dbID[:]); err != nil {
+			cleanupTemp()
 			return nil, fmt.Errorf("generate database identity: %w", err)
 		}
 		if err := s.initialize(masterKey); err != nil {
-			_ = file.Close()
+			cleanupTemp()
 			return nil, err
 		}
-	} else if err := s.recover(masterKey); err != nil {
-		_ = file.Close()
-		return nil, err
+		if err := file.Close(); err != nil {
+			_ = os.Remove(tempPath)
+			return nil, fmt.Errorf("close initialized temporary store: %w", err)
+		}
+		if err := publishNoReplace(tempPath, abs); err != nil {
+			cleanupTemp()
+			if errors.Is(err, os.ErrExist) {
+				continue
+			}
+			return nil, fmt.Errorf("publish initialized store: %w", err)
+		}
 	}
-	return s, nil
+	return nil, ErrStoreLocked
 }
 
-func openStoreFile(path string) (*os.File, bool, error) {
-	for {
-		if info, err := os.Lstat(path); err == nil {
-			if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-				return nil, false, fmt.Errorf("store path must be a regular non-symlink file")
-			}
-			f, err := os.OpenFile(path, os.O_RDWR, 0o600)
-			if err != nil {
-				return nil, false, fmt.Errorf("open store: %w", err)
-			}
-			return f, false, nil
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, false, fmt.Errorf("inspect store path: %w", err)
-		}
-		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
-		if errors.Is(err, os.ErrExist) {
-			continue
-		}
-		if err != nil {
-			return nil, false, fmt.Errorf("create store: %w", err)
-		}
-		return f, true, nil
+func newStore(file *os.File, path string) *Store {
+	return &Store{file: file, path: path, values: make(map[string][]byte), receipts: make(map[string]priorReceipt)}
+}
+
+func openExistingStoreFile(path string) (*os.File, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, os.ErrNotExist
 	}
+	if err != nil {
+		return nil, fmt.Errorf("inspect store path: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("store path must be a regular non-symlink file")
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, os.ErrNotExist
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open store: %w", err)
+	}
+	return f, nil
 }
 
 func (s *Store) initialize(masterKey []byte) error {

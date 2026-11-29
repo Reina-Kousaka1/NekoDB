@@ -615,6 +615,70 @@ func TestCrossProcessStoreLock(t *testing.T) {
 	}
 }
 
+func TestConcurrentFirstOpenPublishesOneCompleteStore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "concurrent.wal")
+	const workers = 12
+	start := make(chan struct{})
+	stores := make(chan *Store, workers)
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			store, err := Open(path, testKey())
+			if err != nil {
+				errs <- err
+				return
+			}
+			stores <- store
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(stores)
+	close(errs)
+
+	var winner *Store
+	for store := range stores {
+		if winner != nil {
+			_ = store.Close()
+			t.Fatal("concurrent first opens acquired the same store more than once")
+		}
+		winner = store
+	}
+	if winner == nil {
+		t.Fatal("no concurrent opener acquired the new store")
+	}
+	for err := range errs {
+		if !errors.Is(err, ErrStoreLocked) {
+			t.Fatalf("concurrent opener returned unexpected error: %v", err)
+		}
+	}
+	if _, err := winner.Commit("first-commit", []Mutation{{Key: "ready", Value: []byte("complete")}}); err != nil {
+		t.Fatalf("published store is not writable: %v", err)
+	}
+	if err := winner.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path, testKey())
+	if err != nil {
+		t.Fatalf("published store did not reopen: %v", err)
+	}
+	defer reopened.Close()
+	if value, ok, err := reopened.Get("ready"); err != nil || !ok || string(value) != "complete" {
+		t.Fatalf("reopened store value=%q exists=%v err=%v", value, ok, err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != filepath.Base(path) {
+		t.Fatalf("temporary initialization files remain after successful open: %v", entries)
+	}
+}
+
 func TestCrossProcessStoreLockHelper(t *testing.T) {
 	if os.Getenv("NEKODB_LOCK_HELPER") != "1" {
 		return

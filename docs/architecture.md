@@ -74,6 +74,12 @@ and compatibility references only.
   `100 * L²` total XP. Existing account records default to zero XP and level 1.
 - Storage status reports sequence, live key count, receipt count, WAL bytes,
   and readiness without exposing stored values.
+- First-time store initialization writes and syncs a private temporary file,
+  then publishes it without replacement before reopening and acquiring the
+  lifetime store lock. Concurrent first opens therefore cannot expose a
+  partially initialized public path; after publication only one opener owns
+  the store. Interrupted initialization may leave a small private temporary
+  file, which is not treated as a valid store and is not auto-deleted.
 - A versioned JSON protocol library provides length-prefixed, bounded frames.
 - A TLS 1.3-only mTLS server library requires verified client chains, the
   `spiffe://nekodb.local/apps/<id>` URI SAN, explicit principal grants, namespace
@@ -134,7 +140,9 @@ sustained use.
 The WAL itself is locked while open: Unix uses non-blocking `flock`, and
 Windows uses exclusive `LockFileEx`. A second process receives
 `ErrStoreLocked`; closing the handle or process exit releases the OS lock.
-Cross-process behavior is tested with a real subprocess on Windows. Network
+Cross-process behavior is tested with a real subprocess on Windows. Concurrent
+first-open publication is tested with synthetic stores and never replaces an
+existing database file. Network
 filesystem lock semantics have not been validated and remain unsupported for
 production claims.
 
