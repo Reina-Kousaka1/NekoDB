@@ -185,6 +185,25 @@ func (c *Client) Close() error {
 	return firstErr
 }
 
+// StorageStats returns authorized, bounded storage counters and their hard
+// limits. It includes no keys, values, principal data, or filesystem paths.
+func (c *Client) StorageStats(ctx context.Context, requestID string) (v1.StorageStats, error) {
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "stats"})
+	if err != nil {
+		return v1.StorageStats{}, err
+	}
+	if !response.OK || response.Stats == nil {
+		return v1.StorageStats{}, fmt.Errorf("NekoDB storage stats were rejected: %s", response.Code)
+	}
+	stats := *response.Stats
+	if !stats.Ready || stats.MaxLiveKeys <= 0 || stats.MaxReceipts <= 0 || stats.MaxWALBytes <= 0 ||
+		stats.LiveKeys < 0 || stats.LiveKeys > stats.MaxLiveKeys || stats.Receipts < 0 || stats.Receipts > stats.MaxReceipts ||
+		stats.WALBytes < 0 || stats.WALBytes > stats.MaxWALBytes {
+		return v1.StorageStats{}, v1.ErrInvalidFrame
+	}
+	return stats, nil
+}
+
 // ClaimDaily forwards one guild-scoped economy claim. Repeating the exact same
 // request ID returns its durable prior receipt; callers must keep it stable.
 func (c *Client) ClaimDaily(ctx context.Context, namespace, guildID, userID, requestID string) (v1.DailyResult, bool, error) {

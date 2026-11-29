@@ -412,7 +412,8 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		}
 		response.OK = true
 		response.Stats = &v1.StorageStats{Sequence: stats.Sequence, LiveKeys: stats.LiveKeys,
-			Receipts: stats.Receipts, WALBytes: stats.WALBytes, Ready: stats.Ready}
+			Receipts: stats.Receipts, WALBytes: stats.WALBytes, MaxLiveKeys: stats.MaxLiveKeys,
+			MaxReceipts: stats.MaxReceipts, MaxWALBytes: stats.MaxWALBytes, Ready: stats.Ready}
 		return response
 	case "moderation-history":
 		if !validModerationHistoryRequest(req) {

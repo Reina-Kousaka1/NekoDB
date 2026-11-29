@@ -28,6 +28,22 @@ func TestRequestFrameRoundTripAndStrictVersioning(t *testing.T) {
 	}
 }
 
+func TestStorageStatsPreserveHardCapacityBounds(t *testing.T) {
+	response := Response{Version: Version, RequestID: "stats-1", OK: true, Stats: &StorageStats{
+		Sequence: 9, LiveKeys: 4, Receipts: 9, WALBytes: 4096,
+		MaxLiveKeys: 250_000, MaxReceipts: 100_000, MaxWALBytes: 256 << 20, Ready: true,
+	}}
+	var frame bytes.Buffer
+	if err := WriteResponse(&frame, response); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadResponse(&frame)
+	if err != nil || decoded.Stats == nil || decoded.Stats.MaxLiveKeys != response.Stats.MaxLiveKeys ||
+		decoded.Stats.MaxReceipts != response.Stats.MaxReceipts || decoded.Stats.MaxWALBytes != response.Stats.MaxWALBytes {
+		t.Fatalf("decoded storage capacity stats=%+v err=%v", decoded.Stats, err)
+	}
+}
+
 func TestPurchaseItemIDIsRoundTrippedAndBounded(t *testing.T) {
 	request := Request{Version: Version, RequestID: "purchase-1", Operation: "command-execute",
 		Command: "buy", Namespace: "nekotori", GuildID: "guild-1", UserID: "user-1",

@@ -191,6 +191,11 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if accepted := listener.accepted.Load(); accepted != 1 {
 		t.Fatalf("two serial mTLS requests opened %d connections, want 1", accepted)
 	}
+	storageStats, err := db.StorageStats(ctx, "storage-stats-1")
+	if err != nil || !storageStats.Ready || storageStats.MaxWALBytes < storageStats.WALBytes ||
+		storageStats.MaxLiveKeys < storageStats.LiveKeys || storageStats.MaxReceipts < storageStats.Receipts {
+		t.Fatalf("authenticated storage stats=%+v err=%v", storageStats, err)
+	}
 	if _, err := db.RecentModerationCases(ctx, "test", "guild-1", 21, "history-limit"); !errors.Is(err, v1.ErrInvalidFrame) {
 		t.Fatalf("oversized history request error=%v", err)
 	}

@@ -87,11 +87,14 @@ type Entry struct {
 
 // Stats is a point-in-time view of bounded in-memory and WAL counters.
 type Stats struct {
-	Sequence uint64
-	LiveKeys int
-	Receipts int
-	WALBytes int64
-	Ready    bool
+	Sequence    uint64
+	LiveKeys    int
+	Receipts    int
+	WALBytes    int64
+	MaxLiveKeys int
+	MaxReceipts int
+	MaxWALBytes int64
+	Ready       bool
 }
 
 type transactionPayload struct {
@@ -822,11 +825,14 @@ func (s *Store) Stats() (Stats, error) {
 		return Stats{}, fmt.Errorf("stat NekoDB store: %w", err)
 	}
 	return Stats{
-		Sequence: s.sequence,
-		LiveKeys: len(s.values),
-		Receipts: len(s.receipts),
-		WALBytes: info.Size(),
-		Ready:    !s.poisoned,
+		Sequence:    s.sequence,
+		LiveKeys:    len(s.values),
+		Receipts:    len(s.receipts),
+		WALBytes:    info.Size(),
+		MaxLiveKeys: maxLiveKeys,
+		MaxReceipts: maxReceipts,
+		MaxWALBytes: maxStoreBytes,
+		Ready:       !s.poisoned,
 	}, nil
 }
 

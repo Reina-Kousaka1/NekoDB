@@ -100,7 +100,7 @@ and compatibility references only.
   Profile level is `1 + floor(sqrt(total_xp / 100))`; level `L+1` begins at
   `100 * L²` total XP. Existing account records default to zero XP and level 1.
 - Storage status reports sequence, live key count, receipt count, WAL bytes,
-  and readiness without exposing stored values.
+  their hard capacity bounds, and readiness without exposing stored values.
 - First-time store initialization writes and syncs a private temporary file,
   then publishes it without replacement before reopening and acquiring the
   lifetime store lock. Concurrent first opens therefore cannot expose a

@@ -382,11 +382,14 @@ type TransferResult struct {
 }
 
 type StorageStats struct {
-	Sequence uint64 `json:"sequence"`
-	LiveKeys int    `json:"live_keys"`
-	Receipts int    `json:"receipts"`
-	WALBytes int64  `json:"wal_bytes"`
-	Ready    bool   `json:"ready"`
+	Sequence    uint64 `json:"sequence"`
+	LiveKeys    int    `json:"live_keys"`
+	Receipts    int    `json:"receipts"`
+	WALBytes    int64  `json:"wal_bytes"`
+	MaxLiveKeys int    `json:"max_live_keys"`
+	MaxReceipts int    `json:"max_receipts"`
+	MaxWALBytes int64  `json:"max_wal_bytes"`
+	Ready       bool   `json:"ready"`
 }
 
 type Receipt struct {
