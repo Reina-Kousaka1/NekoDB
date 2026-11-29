@@ -72,6 +72,11 @@ changes across collections sharing one store in a single WAL transaction.
 `Collection.Scan` adds bounded ID-ordered pagination from a consistent view per
 page and skips expired documents while advancing its cursor.
 
+The `datatype` package now provides persistent signed 64-bit counters. Each
+increment and its stable idempotent result are committed together; concurrent
+updates use the Store's validated transaction path. Hashes, lists, sets, and
+sorted sets remain unimplemented.
+
 Not implemented yet: MVCC,
 in-place/automatic compaction and WAL pruning, live certificate/key rotation,
 Discord moderation actions, Discord-side moderation permission checks,
