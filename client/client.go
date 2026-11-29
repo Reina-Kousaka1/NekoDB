@@ -370,6 +370,173 @@ func (c *Client) doSortedSetRead(ctx context.Context, namespace, guildID, name, 
 		MinScore: min, MaxScore: max, Limit: limit})
 }
 
+// HashGet reads one field from an application-, namespace-, and guild-scoped hash.
+func (c *Client) HashGet(ctx context.Context, namespace, guildID, name, field, requestID string) ([]byte, bool, error) {
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "hash-read",
+		DataTypeAction: "get", Namespace: namespace, GuildID: guildID, Key: name, Member: field})
+	if err != nil {
+		return nil, false, err
+	}
+	if !response.OK || response.Receipt != nil || response.SetChanged != nil || response.Members != nil || response.Counter != nil {
+		return nil, false, fmt.Errorf("NekoDB hash read was rejected: %s", response.Code)
+	}
+	return append([]byte(nil), response.Value...), response.Found, nil
+}
+
+// HashSet durably writes one field and requires a stable idempotency key for retries.
+func (c *Client) HashSet(ctx context.Context, namespace, guildID, name, field string, value []byte, requestID, idempotencyKey string) (bool, v1.Receipt, error) {
+	if idempotencyKey == "" {
+		return false, v1.Receipt{}, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "hash-write", DataTypeAction: "set",
+		Namespace: namespace, GuildID: guildID, Key: name, Member: field, Value: value, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return false, v1.Receipt{}, err
+	}
+	if !response.OK || response.SetChanged == nil || !*response.SetChanged || response.Receipt == nil {
+		return false, v1.Receipt{}, fmt.Errorf("NekoDB hash set was rejected: %s", response.Code)
+	}
+	return response.Duplicate, *response.Receipt, nil
+}
+
+// HashDelete removes one field idempotently and reports whether it existed at commit.
+func (c *Client) HashDelete(ctx context.Context, namespace, guildID, name, field, requestID, idempotencyKey string) (changed, duplicate bool, receipt v1.Receipt, err error) {
+	response, err := c.collectionWrite(ctx, "hash-write", "delete", namespace, guildID, name, field, nil, requestID, idempotencyKey)
+	if err != nil {
+		return false, false, v1.Receipt{}, err
+	}
+	if !response.OK || response.SetChanged == nil || response.Receipt == nil {
+		return false, response.Duplicate, v1.Receipt{}, fmt.Errorf("NekoDB hash delete was rejected: %s", response.Code)
+	}
+	return *response.SetChanged, response.Duplicate, *response.Receipt, nil
+}
+
+// SetContains reports whether one member exists in a bounded persistent set.
+func (c *Client) SetContains(ctx context.Context, namespace, guildID, name, member, requestID string) (bool, error) {
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "set-read", DataTypeAction: "contains",
+		Namespace: namespace, GuildID: guildID, Key: name, Member: member})
+	if err != nil {
+		return false, err
+	}
+	if !response.OK || response.SetExists == nil || response.Receipt != nil || response.Members != nil {
+		return false, fmt.Errorf("NekoDB set contains was rejected: %s", response.Code)
+	}
+	return *response.SetExists, nil
+}
+
+// SetMembers returns the complete bounded set in canonical sorted order.
+func (c *Client) SetMembers(ctx context.Context, namespace, guildID, name, requestID string) ([]string, error) {
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "set-read", DataTypeAction: "members",
+		Namespace: namespace, GuildID: guildID, Key: name})
+	if err != nil {
+		return nil, err
+	}
+	if !response.OK || response.Members == nil || len(*response.Members) > 256 || response.Receipt != nil {
+		return nil, fmt.Errorf("NekoDB set members was rejected: %s", response.Code)
+	}
+	return append([]string(nil), (*response.Members)...), nil
+}
+
+// SetAdd inserts a member with a durable idempotency result.
+func (c *Client) SetAdd(ctx context.Context, namespace, guildID, name, member, requestID, idempotencyKey string) (changed, duplicate bool, receipt v1.Receipt, err error) {
+	response, err := c.collectionWrite(ctx, "set-write", "add", namespace, guildID, name, member, nil, requestID, idempotencyKey)
+	if err != nil {
+		return false, false, v1.Receipt{}, err
+	}
+	if !response.OK || response.SetChanged == nil || response.Receipt == nil {
+		return false, response.Duplicate, v1.Receipt{}, fmt.Errorf("NekoDB set add was rejected: %s", response.Code)
+	}
+	return *response.SetChanged, response.Duplicate, *response.Receipt, nil
+}
+
+// SetRemove removes a member with a durable idempotency result.
+func (c *Client) SetRemove(ctx context.Context, namespace, guildID, name, member, requestID, idempotencyKey string) (changed, duplicate bool, receipt v1.Receipt, err error) {
+	response, err := c.collectionWrite(ctx, "set-write", "remove", namespace, guildID, name, member, nil, requestID, idempotencyKey)
+	if err != nil {
+		return false, false, v1.Receipt{}, err
+	}
+	if !response.OK || response.SetChanged == nil || response.Receipt == nil {
+		return false, response.Duplicate, v1.Receipt{}, fmt.Errorf("NekoDB set remove was rejected: %s", response.Code)
+	}
+	return *response.SetChanged, response.Duplicate, *response.Receipt, nil
+}
+
+// ListLength reads the current bounded list length.
+func (c *Client) ListLength(ctx context.Context, namespace, guildID, name, requestID string) (int, error) {
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "list-read", DataTypeAction: "length",
+		Namespace: namespace, GuildID: guildID, Key: name})
+	if err != nil {
+		return 0, err
+	}
+	if !response.OK || response.Counter == nil || response.CounterExists == nil || !*response.CounterExists || *response.Counter < 0 || *response.Counter > 256 {
+		return 0, fmt.Errorf("NekoDB list length was rejected: %s", response.Code)
+	}
+	return int(*response.Counter), nil
+}
+
+// ListGet reads one zero-based item and distinguishes an absent index.
+func (c *Client) ListGet(ctx context.Context, namespace, guildID, name string, index int64, requestID string) ([]byte, bool, error) {
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "list-read", DataTypeAction: "get",
+		Namespace: namespace, GuildID: guildID, Key: name, Amount: index})
+	if err != nil {
+		return nil, false, err
+	}
+	if !response.OK || response.Receipt != nil {
+		return nil, false, fmt.Errorf("NekoDB list item read was rejected: %s", response.Code)
+	}
+	return append([]byte(nil), response.Value...), response.Found, nil
+}
+
+// ListPushBack appends an item and returns its durable receipt.
+func (c *Client) ListPushBack(ctx context.Context, namespace, guildID, name string, value []byte, requestID, idempotencyKey string) (bool, v1.Receipt, error) {
+	return c.listPush(ctx, "push-back", namespace, guildID, name, value, requestID, idempotencyKey)
+}
+
+// ListPushFront prepends an item and returns its durable receipt.
+func (c *Client) ListPushFront(ctx context.Context, namespace, guildID, name string, value []byte, requestID, idempotencyKey string) (bool, v1.Receipt, error) {
+	return c.listPush(ctx, "push-front", namespace, guildID, name, value, requestID, idempotencyKey)
+}
+
+func (c *Client) listPush(ctx context.Context, action, namespace, guildID, name string, value []byte, requestID, idempotencyKey string) (bool, v1.Receipt, error) {
+	response, err := c.collectionWrite(ctx, "list-write", action, namespace, guildID, name, "", value, requestID, idempotencyKey)
+	if err != nil {
+		return false, v1.Receipt{}, err
+	}
+	if !response.OK || response.SetChanged == nil || !*response.SetChanged || response.Receipt == nil {
+		return false, v1.Receipt{}, fmt.Errorf("NekoDB list push was rejected: %s", response.Code)
+	}
+	return response.Duplicate, *response.Receipt, nil
+}
+
+// ListPopFront removes and returns the first item, preserving the original result on retries.
+func (c *Client) ListPopFront(ctx context.Context, namespace, guildID, name, requestID, idempotencyKey string) ([]byte, bool, bool, v1.Receipt, error) {
+	return c.listPop(ctx, "pop-front", namespace, guildID, name, requestID, idempotencyKey)
+}
+
+// ListPopBack removes and returns the last item, preserving the original result on retries.
+func (c *Client) ListPopBack(ctx context.Context, namespace, guildID, name, requestID, idempotencyKey string) ([]byte, bool, bool, v1.Receipt, error) {
+	return c.listPop(ctx, "pop-back", namespace, guildID, name, requestID, idempotencyKey)
+}
+
+func (c *Client) listPop(ctx context.Context, action, namespace, guildID, name, requestID, idempotencyKey string) ([]byte, bool, bool, v1.Receipt, error) {
+	response, err := c.collectionWrite(ctx, "list-write", action, namespace, guildID, name, "", nil, requestID, idempotencyKey)
+	if err != nil {
+		return nil, false, false, v1.Receipt{}, err
+	}
+	if !response.OK || response.Receipt == nil {
+		return nil, false, response.Duplicate, v1.Receipt{}, fmt.Errorf("NekoDB list pop was rejected: %s", response.Code)
+	}
+	return append([]byte(nil), response.Value...), response.Found, response.Duplicate, *response.Receipt, nil
+}
+
+func (c *Client) collectionWrite(ctx context.Context, operation, action, namespace, guildID, name, member string, value []byte, requestID, idempotencyKey string) (v1.Response, error) {
+	if idempotencyKey == "" {
+		return v1.Response{}, v1.ErrInvalidFrame
+	}
+	return c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: operation, DataTypeAction: action,
+		Namespace: namespace, GuildID: guildID, Key: name, Member: member, Value: value, IdempotencyKey: idempotencyKey})
+}
+
 func validSortedSetEntries(entries []v1.SortedSetEntry, limit int) bool {
 	if limit < 0 || len(entries) > limit || len(entries) > 256 {
 		return false

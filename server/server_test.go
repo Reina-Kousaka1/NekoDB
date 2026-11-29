@@ -145,13 +145,13 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	cfg.Address = "127.0.0.1:0"
 	cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile = certs.serverCert, certs.serverKey, certs.caFile
 	cfg.Principals["nekotori"] = Principal{Role: RoleApplication, Namespaces: []string{"test", "other"},
-		Operations: []string{"health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance", "economy-transfer", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write"}}
-	cfg.Principals["otherapp"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"get", "economy-balance", "command-execute", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write"}}
+		Operations: []string{"health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance", "economy-transfer", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
+	cfg.Principals["otherapp"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"get", "economy-balance", "command-execute", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
 	cfg.Principals["ungranted"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"sorted-set-read", "counter-read"}}
 	cfg.Principals["nekoadmin"] = Principal{Role: RoleAdmin, Namespaces: []string{"test"},
 		Operations: []string{"command-register"}, CommandTargets: []string{"nekotori"}}
 	cfg.Principals["observer"] = Principal{Role: RoleReadOnly, Namespaces: []string{"test"},
-		Operations: []string{"get", "put", "economy-balance", "economy-daily", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write"}}
+		Operations: []string{"get", "put", "economy-balance", "economy-daily", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
 	server, err := New(cfg, store)
 	if err != nil {
 		t.Fatal(err)
@@ -702,6 +702,96 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	ranged, err := db.SortedSetRange(ctx, "test", "guild-1", sortedSetName, &minScore, nil, 1, "sorted-range")
 	if err != nil || len(ranged) != 1 || ranged[0].Member != "user-1" {
 		t.Fatalf("sorted range=%+v err=%v", ranged, err)
+	}
+	const collectionName = "profile/preferences"
+	duplicate, _, err = db.HashSet(ctx, "test", "guild-1", collectionName, "theme", []byte("rose"), "hash-set-1", "hash-idem-1")
+	if err != nil || duplicate {
+		t.Fatalf("hash set duplicate=%v err=%v", duplicate, err)
+	}
+	duplicate, _, err = db.HashSet(ctx, "test", "guild-1", collectionName, "theme", []byte("rose"), "hash-set-replay", "hash-idem-1")
+	if err != nil || !duplicate {
+		t.Fatalf("hash replay duplicate=%v err=%v", duplicate, err)
+	}
+	if _, _, err := db.HashSet(ctx, "test", "guild-1", collectionName, "theme", []byte("violet"), "hash-changed", "hash-idem-1"); err == nil || !strings.Contains(err.Error(), "IDEMPOTENCY_CONFLICT") {
+		t.Fatalf("changed hash replay error=%v", err)
+	}
+	if value, found, err := db.HashGet(ctx, "test", "guild-1", collectionName, "theme", "hash-get"); err != nil || !found || string(value) != "rose" {
+		t.Fatalf("hash read value=%q found=%v err=%v", value, found, err)
+	}
+	if _, _, err := db.HashSet(ctx, "test", "guild-1", collectionName, "empty", []byte{}, "hash-empty-set", "hash-empty-idem"); err != nil {
+		t.Fatalf("empty hash value set: %v", err)
+	}
+	if value, found, err := db.HashGet(ctx, "test", "guild-1", collectionName, "empty", "hash-empty-get"); err != nil || !found || len(value) != 0 {
+		t.Fatalf("empty hash read value=%q found=%v err=%v", value, found, err)
+	}
+	if changed, duplicate, _, err := db.HashDelete(ctx, "test", "guild-1", collectionName, "theme", "hash-delete", "hash-delete-idem"); err != nil || !changed || duplicate {
+		t.Fatalf("hash delete changed=%v duplicate=%v err=%v", changed, duplicate, err)
+	}
+	if changed, duplicate, _, err := db.HashDelete(ctx, "test", "guild-1", collectionName, "theme", "hash-delete-replay", "hash-delete-idem"); err != nil || !changed || !duplicate {
+		t.Fatalf("hash delete replay changed=%v duplicate=%v err=%v", changed, duplicate, err)
+	}
+	if _, found, err := db.HashGet(ctx, "test", "guild-2", collectionName, "theme", "hash-isolation"); err != nil || found {
+		t.Fatalf("hash guild isolation found=%v err=%v", found, err)
+	}
+	if _, _, _, err := db.SetAdd(ctx, "test", "guild-1", collectionName, "student-2", "set-add-1", "set-idem-1"); err != nil {
+		t.Fatalf("set add: %v", err)
+	}
+	if _, duplicate, _, err := db.SetAdd(ctx, "test", "guild-1", collectionName, "student-2", "set-add-replay", "set-idem-1"); err != nil || !duplicate {
+		t.Fatalf("set replay duplicate=%v err=%v", duplicate, err)
+	}
+	if _, _, _, err := db.SetAdd(ctx, "test", "guild-1", collectionName, "student-1", "set-add-2", "set-idem-2"); err != nil {
+		t.Fatalf("second set add: %v", err)
+	}
+	setMembers, err := db.SetMembers(ctx, "test", "guild-1", collectionName, "set-members")
+	if err != nil || len(setMembers) != 2 || setMembers[0] != "student-1" || setMembers[1] != "student-2" {
+		t.Fatalf("set members=%v err=%v", setMembers, err)
+	}
+	if exists, err := db.SetContains(ctx, "test", "guild-1", collectionName, "student-1", "set-contains"); err != nil || !exists {
+		t.Fatalf("set contains=%v err=%v", exists, err)
+	}
+	if _, _, _, err := db.SetRemove(ctx, "test", "guild-1", collectionName, "student-1", "set-remove", "set-remove-idem"); err != nil {
+		t.Fatalf("set remove: %v", err)
+	}
+	if _, _, err := db.ListPushBack(ctx, "test", "guild-1", collectionName, []byte("first"), "list-push-1", "list-idem-1"); err != nil {
+		t.Fatalf("list push: %v", err)
+	}
+	if _, _, err := db.ListPushBack(ctx, "test", "guild-1", collectionName, []byte("second"), "list-push-2", "list-idem-2"); err != nil {
+		t.Fatalf("second list push: %v", err)
+	}
+	if _, _, err := db.ListPushBack(ctx, "test", "guild-1", collectionName, []byte{}, "list-push-empty", "list-idem-empty"); err != nil {
+		t.Fatalf("empty list push: %v", err)
+	}
+	if length, err := db.ListLength(ctx, "test", "guild-1", collectionName, "list-length"); err != nil || length != 3 {
+		t.Fatalf("list length=%d err=%v", length, err)
+	}
+	if item, found, err := db.ListGet(ctx, "test", "guild-1", collectionName, 0, "list-get"); err != nil || !found || string(item) != "first" {
+		t.Fatalf("list get=%q found=%v err=%v", item, found, err)
+	}
+	if item, found, err := db.ListGet(ctx, "test", "guild-1", collectionName, 2, "list-get-empty"); err != nil || !found || len(item) != 0 {
+		t.Fatalf("empty list get=%q found=%v err=%v", item, found, err)
+	}
+	item, found, duplicate, _, err := db.ListPopFront(ctx, "test", "guild-1", collectionName, "list-pop", "list-pop-idem")
+	if err != nil || duplicate || !found || string(item) != "first" {
+		t.Fatalf("list pop=%q found=%v duplicate=%v err=%v", item, found, duplicate, err)
+	}
+	if _, _, err := db.ListPushFront(ctx, "test", "guild-1", collectionName, []byte("later"), "list-push-3", "list-idem-3"); err != nil {
+		t.Fatalf("later list push: %v", err)
+	}
+	item, found, duplicate, _, err = db.ListPopFront(ctx, "test", "guild-1", collectionName, "list-pop-replay", "list-pop-idem")
+	if err != nil || !duplicate || !found || string(item) != "first" {
+		t.Fatalf("list pop replay=%q found=%v duplicate=%v err=%v", item, found, duplicate, err)
+	}
+	if _, _, err := observer.HashSet(ctx, "test", "guild-1", collectionName, "theme", []byte("blocked"), "observer-hash-write", "observer-hash-idem"); err == nil || !strings.Contains(err.Error(), "FORBIDDEN") {
+		t.Fatalf("read-only hash write error=%v", err)
+	}
+	if _, _, _, err := ungrantedClient.SetAdd(ctx, "test", "guild-1", collectionName, "blocked", "ungranted-set-write", "ungranted-set-idem"); err == nil || !strings.Contains(err.Error(), "FORBIDDEN") {
+		t.Fatalf("ungranted set write error=%v", err)
+	}
+	if _, _, _, _, err := observer.ListPopBack(ctx, "test", "guild-1", collectionName, "observer-list-pop", "observer-list-idem"); err == nil || !strings.Contains(err.Error(), "FORBIDDEN") {
+		t.Fatalf("read-only list write error=%v", err)
+	}
+	if observed, found, err := observer.HashGet(ctx, "test", "guild-1", collectionName, "theme", "observer-hash-read"); err != nil || found || observed != nil {
+		t.Fatalf("cross-application hash isolation result=%q found=%v err=%v", observed, found, err)
 	}
 	if _, _, _, err := observer.SortedSetAdd(ctx, "test", "guild-1", sortedSetName, "readonly-write", 1,
 		"observer-sorted-write", "observer-sorted-write"); err == nil || !strings.Contains(err.Error(), "FORBIDDEN") {

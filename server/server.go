@@ -363,7 +363,8 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
 	}
-	if req.Operation != "sorted-set-read" && req.Operation != "sorted-set-write" &&
+	datatypeOperation := strings.HasPrefix(req.Operation, "hash-") || strings.HasPrefix(req.Operation, "set-") || strings.HasPrefix(req.Operation, "list-")
+	if req.Operation != "sorted-set-read" && req.Operation != "sorted-set-write" && !datatypeOperation &&
 		(req.DataTypeAction != "" || req.Member != "" || req.Score != nil || req.MinScore != nil || req.MaxScore != nil) {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
@@ -393,6 +394,16 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			return response
 		}
 		return s.handleSortedSet(appID, req, response)
+	case "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write":
+		if !validCollectionRequest(req) {
+			response.Code, response.Message = "INVALID_REQUEST", "collection request is invalid"
+			return response
+		}
+		if strings.HasSuffix(req.Operation, "-write") && principal.Role != RoleAdmin && principal.Role != RoleApplication {
+			response.Code, response.Message = "FORBIDDEN", "principal role cannot mutate collections"
+			return response
+		}
+		return s.handleCollection(appID, req, response)
 	case "health":
 		if req.Command != "" || req.TargetApplicationID != "" || req.Namespace != "" || req.Key != "" || req.GuildID != "" || req.UserID != "" || req.RecipientID != "" || req.ItemID != "" || req.Slot != "" || req.PresetAction != "" || req.PresetName != "" || req.Amount != 0 || len(req.Value) != 0 || req.IdempotencyKey != "" {
 			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
@@ -808,7 +819,8 @@ func (s *Server) authorized(principal Principal, operation, namespace string) bo
 	}
 	if principal.Role == RoleReadOnly || principal.Role == RoleController {
 		return operation == "health" || operation == "readiness" || operation == "stats" || operation == "get" ||
-			operation == "economy-balance" || operation == "sorted-set-read" || operation == "counter-read"
+			operation == "economy-balance" || operation == "sorted-set-read" || operation == "counter-read" ||
+			operation == "hash-read" || operation == "set-read" || operation == "list-read"
 	}
 	if principal.Role == RoleApplication || principal.Role == RoleAdmin {
 		return true // operations and namespaces still must be explicitly granted above
@@ -880,10 +892,208 @@ func validRole(role string) bool {
 
 func knownOperation(operation string) bool {
 	switch operation {
-	case "health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-daily", "economy-transfer", "moderation-history", "command-register", "command-execute", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write":
+	case "health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-daily", "economy-transfer", "moderation-history", "command-register", "command-execute", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write":
 		return true
 	default:
 		return false
+	}
+}
+
+func validCollectionRequest(req v1.Request) bool {
+	if !namespacePattern.MatchString(req.Namespace) || !keyPattern.MatchString(req.Key) || !economyIDPattern.MatchString(req.GuildID) ||
+		req.Command != "" || req.TargetApplicationID != "" || req.UserID != "" || req.RecipientID != "" || req.ItemID != "" ||
+		req.Slot != "" || req.PresetAction != "" || req.PresetName != "" || req.PurchaseReference != "" || req.BankAction != "" ||
+		req.Limit != 0 || req.Score != nil || req.MinScore != nil || req.MaxScore != nil || req.ModerationAction != "" ||
+		req.ModerationPhase != "" || req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 {
+		return false
+	}
+	read := strings.HasSuffix(req.Operation, "-read")
+	if read && req.IdempotencyKey != "" {
+		return false
+	}
+	if !read && req.IdempotencyKey == "" {
+		return false
+	}
+	switch req.Operation {
+	case "hash-read":
+		return req.DataTypeAction == "get" && req.Member != "" && req.Amount == 0 && len(req.Value) == 0
+	case "hash-write":
+		return req.Amount == 0 && req.Member != "" && ((req.DataTypeAction == "set" && len(req.Value) <= 64<<10) || (req.DataTypeAction == "delete" && len(req.Value) == 0))
+	case "set-read":
+		return req.Amount == 0 && len(req.Value) == 0 && ((req.DataTypeAction == "contains" && req.Member != "") || (req.DataTypeAction == "members" && req.Member == ""))
+	case "set-write":
+		return req.Amount == 0 && len(req.Value) == 0 && req.Member != "" && (req.DataTypeAction == "add" || req.DataTypeAction == "remove")
+	case "list-read":
+		return len(req.Value) == 0 && req.Member == "" && (req.DataTypeAction == "length" && req.Amount == 0 || req.DataTypeAction == "get" && req.Amount >= 0)
+	case "list-write":
+		if req.Amount != 0 || req.Member != "" {
+			return false
+		}
+		switch req.DataTypeAction {
+		case "push-front", "push-back":
+			return len(req.Value) <= 64<<10
+		case "pop-front", "pop-back":
+			return len(req.Value) == 0
+		default:
+			return false
+		}
+	default:
+		return false
+	}
+}
+
+func (s *Server) handleCollection(appID string, req v1.Request, response v1.Response) v1.Response {
+	identity := sha256.Sum256([]byte(appID + "\x00" + req.Namespace + "\x00" + req.GuildID + "\x00" + req.Key))
+	name := "protocol/" + hex.EncodeToString(identity[:])
+	transactionID := func(kind string) string {
+		hash := sha256.Sum256([]byte("nekodb/protocol/" + kind + "/idempotency/v1\x00" + appID + "\x00" + req.Namespace + "\x00" + req.GuildID + "\x00" + req.IdempotencyKey))
+		return "protocol-" + kind + ":" + hex.EncodeToString(hash[:])
+	}
+	setReceipt := func(receipt storage.Receipt) {
+		response.Duplicate = receipt.Duplicate
+		response.Receipt = &v1.Receipt{Sequence: receipt.Sequence, Digest: receipt.Digest}
+	}
+	var err error
+	switch req.Operation {
+	case "hash-read", "hash-write":
+		var hashes *datatype.Hashes
+		hashes, err = datatype.NewHashes(s.store)
+		if err != nil {
+			break
+		}
+		switch req.DataTypeAction {
+		case "get":
+			response.Value, response.Found, err = hashes.Get(name, req.Member)
+			if response.Found && response.Value == nil {
+				response.Value = []byte{}
+			}
+		case "set":
+			var receipt storage.Receipt
+			receipt, err = hashes.Set(transactionID("hash"), name, req.Member, req.Value)
+			if err == nil {
+				response.SetChanged = boolPointer(true)
+				setReceipt(receipt)
+			}
+		case "delete":
+			var changed bool
+			var receipt storage.Receipt
+			changed, receipt, err = hashes.Delete(transactionID("hash"), name, req.Member)
+			if err == nil {
+				response.SetChanged = boolPointer(changed)
+				setReceipt(receipt)
+			}
+		}
+	case "set-read", "set-write":
+		var sets *datatype.Sets
+		sets, err = datatype.NewSets(s.store)
+		if err != nil {
+			break
+		}
+		switch req.DataTypeAction {
+		case "contains":
+			var members []string
+			members, err = sets.Members(name)
+			if err == nil {
+				exists := false
+				for _, member := range members {
+					if member == req.Member {
+						exists = true
+						break
+					}
+				}
+				response.SetExists = boolPointer(exists)
+			}
+		case "members":
+			var members []string
+			members, err = sets.Members(name)
+			if err == nil {
+				response.Members = &members
+			}
+		case "add", "remove":
+			var changed bool
+			var receipt storage.Receipt
+			if req.DataTypeAction == "add" {
+				changed, receipt, err = sets.Add(transactionID("set"), name, req.Member)
+			} else {
+				changed, receipt, err = sets.Remove(transactionID("set"), name, req.Member)
+			}
+			if err == nil {
+				response.SetChanged = boolPointer(changed)
+				setReceipt(receipt)
+			}
+		}
+	case "list-read", "list-write":
+		var lists *datatype.Lists
+		lists, err = datatype.NewLists(s.store)
+		if err != nil {
+			break
+		}
+		switch req.DataTypeAction {
+		case "length":
+			var items [][]byte
+			items, err = lists.Items(name)
+			if err == nil {
+				length := int64(len(items))
+				response.Counter, response.CounterExists = &length, boolPointer(true)
+			}
+		case "get":
+			var items [][]byte
+			items, err = lists.Items(name)
+			if err == nil && req.Amount < int64(len(items)) {
+				response.Value, response.Found = append([]byte{}, items[req.Amount]...), true
+			}
+		case "push-front", "push-back":
+			var receipt storage.Receipt
+			if req.DataTypeAction == "push-front" {
+				receipt, err = lists.PushFront(transactionID("list"), name, req.Value)
+			} else {
+				receipt, err = lists.PushBack(transactionID("list"), name, req.Value)
+			}
+			if err == nil {
+				response.SetChanged = boolPointer(true)
+				setReceipt(receipt)
+			}
+		case "pop-front", "pop-back":
+			var value []byte
+			var found bool
+			var receipt storage.Receipt
+			if req.DataTypeAction == "pop-front" {
+				value, found, receipt, err = lists.PopFront(transactionID("list"), name)
+			} else {
+				value, found, receipt, err = lists.PopBack(transactionID("list"), name)
+			}
+			if err == nil {
+				response.Value, response.Found = value, found
+				if found && response.Value == nil {
+					response.Value = []byte{}
+				}
+				setReceipt(receipt)
+			}
+		}
+	}
+	if err != nil {
+		response.OK = false
+		response.Code, response.Message = collectionError(err)
+		return response
+	}
+	response.OK = true
+	return response
+}
+
+func collectionError(err error) (string, string) {
+	switch {
+	case errors.Is(err, storage.ErrIdempotencyConflict):
+		return "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
+	case errors.Is(err, storage.ErrOutcomeUnknown):
+		return "COMMIT_UNKNOWN", "commit outcome is unknown; retry only with the same idempotency key"
+	case errors.Is(err, storage.ErrLimit), errors.Is(err, datatype.ErrHashLimit), errors.Is(err, datatype.ErrSetLimit), errors.Is(err, datatype.ErrListLimit), errors.Is(err, datatype.ErrListItemLimit):
+		return "LIMIT_REACHED", "collection limit reached"
+	case errors.Is(err, datatype.ErrHashCorrupt), errors.Is(err, datatype.ErrSetCorrupt), errors.Is(err, datatype.ErrListCorrupt):
+		return "CORRUPT", "collection data failed integrity validation"
+	case errors.Is(err, datatype.ErrInvalidName), errors.Is(err, datatype.ErrInvalidHashField), errors.Is(err, datatype.ErrInvalidSetMember):
+		return "INVALID_REQUEST", "collection request is invalid"
+	default:
+		return "UNAVAILABLE", "collection operation is unavailable"
 	}
 }
 

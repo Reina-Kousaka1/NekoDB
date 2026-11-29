@@ -46,6 +46,12 @@ corpus through `go test` and does not run a sustained fuzz campaign.
 | `sorted-set-write` | namespace, guild ID, set key, action, member; add also requires score and an idempotency key | Adds/updates or removes one member atomically. Requires an explicit `sorted-set-write` grant and an application/admin role. |
 | `counter-read` | namespace, guild ID, counter key | Reads one signed 64-bit value; response distinguishes absent from stored zero. Requires an explicit `counter-read` grant. |
 | `counter-write` | namespace, guild ID, counter key, signed `amount`, idempotency key | Atomically adds the signed delta and returns its durable result and receipt. Requires an explicit `counter-write` grant and an application/admin role. |
+| `hash-read` | namespace, guild ID, hash key, action `get`, field in `member` | Reads one field; `found` distinguishes absent fields from stored empty values. Requires an explicit `hash-read` grant. |
+| `hash-write` | namespace, guild ID, hash key, action `set` or `delete`, field in `member`, idempotency key | Stores or deletes one field atomically and returns a durable receipt; delete also returns whether the field existed at commit. Requires an explicit `hash-write` grant and an application/admin role. |
+| `set-read` | namespace, guild ID, set key, action `contains` or `members` | Checks one member or returns the complete bounded, sorted member list. Requires an explicit `set-read` grant. |
+| `set-write` | namespace, guild ID, set key, action `add` or `remove`, member, idempotency key | Changes membership atomically and returns the stable changed result and durable receipt. Requires an explicit `set-write` grant and an application/admin role. |
+| `list-read` | namespace, guild ID, list key, action `length` or zero-based `get` using `amount` | Reads the current bounded length or one item; `found` distinguishes an absent index from an empty item. Requires an explicit `list-read` grant. |
+| `list-write` | namespace, guild ID, list key, action `push-front`, `push-back`, `pop-front`, or `pop-back`, idempotency key | Mutates the bounded list atomically. Pop retries return their original item and presence result. Requires an explicit `list-write` grant and an application/admin role. |
 | `economy-balance` | authorized application namespace, `guild_id`, `user_id` | Reads one guild-scoped balance; absent accounts return zero. |
 | `economy-daily` | authorized application namespace, `guild_id`, `user_id`, idempotency key | Atomically updates balance, daily history and durable claim result. |
 | `economy-transfer` | authorized application namespace, `guild_id`, `user_id`, `recipient_id`, positive `amount`, idempotency key | Atomically debits one wallet, credits another, and records transfer history and result. |
@@ -275,3 +281,15 @@ The daemon's configured lifecycle is exercised in a local integration test
 with synthetic keys/certificates and a temporary store. Neko-Tori has a
 vendored protocol client and an automated loopback mTLS integration test; no
 live Discord runtime or production database is part of those tests.
+
+Hash, set, and list protocol operations use the same application-certificate,
+namespace, guild, and key scoping rule as counters and sorted sets. Writes require
+their own explicit operation grants; configuration examples do not grant these
+operations automatically. Read-only and controller roles can use only the
+corresponding explicitly granted read operations. Mutations require a stable
+idempotency key distinct from the request correlation ID. Hash field values and
+list items remain bounded by the typed storage APIs (64 KiB); set membership is
+bounded to 256 members. List reads return one indexed item at a time, avoiding an
+unbounded list response. Hash-wide enumeration is intentionally not exposed.
+These additive operations use the existing protocol-v1 frame and do not change
+the persistent data format.

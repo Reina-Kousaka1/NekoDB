@@ -180,6 +180,29 @@ func TestCounterProtocolPreservesSigned64BitValues(t *testing.T) {
 	}
 }
 
+func TestCollectionProtocolFrameRoundTrip(t *testing.T) {
+	request := Request{Version: Version, RequestID: "list-index-zero", Operation: "list-read", DataTypeAction: "get",
+		Namespace: "nekotori", GuildID: "guild-123", Key: "recent-events", Amount: 0}
+	var frame bytes.Buffer
+	if err := WriteRequest(&frame, request); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadRequest(&frame)
+	if err != nil || decoded.Operation != request.Operation || decoded.DataTypeAction != request.DataTypeAction || decoded.Amount != 0 {
+		t.Fatalf("decoded request=%+v err=%v", decoded, err)
+	}
+	members := []string{"first", "second"}
+	response := Response{Version: Version, RequestID: request.RequestID, OK: true, Members: &members}
+	frame.Reset()
+	if err := WriteResponse(&frame, response); err != nil {
+		t.Fatal(err)
+	}
+	decodedResponse, err := ReadResponse(&frame)
+	if err != nil || decodedResponse.Members == nil || len(*decodedResponse.Members) != 2 || (*decodedResponse.Members)[1] != "second" {
+		t.Fatalf("decoded response=%+v err=%v", decodedResponse, err)
+	}
+}
+
 func TestRequestReaderRejectsOversizedTruncatedAndUnknownFields(t *testing.T) {
 	t.Run("oversized", func(t *testing.T) {
 		var frame [4]byte
