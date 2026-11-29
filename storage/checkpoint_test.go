@@ -45,6 +45,11 @@ func TestCheckpointIsCompactReopenableAndPreservesIdempotency(t *testing.T) {
 	if checkpoint.format != checkpointVersion {
 		t.Fatalf("checkpoint format = %d, want %d", checkpoint.format, checkpointVersion)
 	}
+	compactStats, err := checkpoint.Stats()
+	if err != nil || compactStats.BaseBytes <= headerSize || compactStats.WALBytes != 0 ||
+		compactStats.StorageBytes != compactStats.BaseBytes || compactStats.MaxWALBytes != maxStoreBytes-compactStats.BaseBytes {
+		t.Fatalf("checkpoint storage stats = %#v, %v", compactStats, err)
+	}
 	for key, want := range map[string]string{"guild/1/wallet": "80", "guild/1/profile": "profile-v2"} {
 		got, ok, err := checkpoint.Get(key)
 		if err != nil || !ok || string(got) != want {
@@ -75,7 +80,8 @@ func TestCheckpointIsCompactReopenableAndPreservesIdempotency(t *testing.T) {
 	}
 	defer checkpoint.Close()
 	stats, err := checkpoint.Stats()
-	if err != nil || stats.Sequence != 4 || stats.Receipts != 4 {
+	if err != nil || stats.Sequence != 4 || stats.Receipts != 4 || stats.BaseBytes <= headerSize ||
+		stats.WALBytes <= 0 || stats.StorageBytes != stats.BaseBytes+stats.WALBytes {
 		t.Fatalf("reopened checkpoint stats = %#v, %v", stats, err)
 	}
 	if got, _, _ := checkpoint.Get("guild/1/wallet"); string(got) != "95" {

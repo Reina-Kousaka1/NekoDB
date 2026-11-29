@@ -270,7 +270,9 @@ func TestBoundedPrefixScanAndOperationalStats(t *testing.T) {
 		t.Fatalf("scan exposed mutable store value=%q ok=%v err=%v", value, ok, err)
 	}
 	stats, err := s.Stats()
-	if err != nil || !stats.Ready || stats.Sequence != 1 || stats.LiveKeys != 3 || stats.Receipts != 1 || stats.WALBytes <= 0 {
+	if err != nil || !stats.Ready || stats.Sequence != 1 || stats.LiveKeys != 3 || stats.Receipts != 1 ||
+		stats.BaseBytes != headerSize || stats.WALBytes <= 0 || stats.StorageBytes != stats.BaseBytes+stats.WALBytes ||
+		stats.MaxStorageBytes != maxStoreBytes || stats.MaxWALBytes != maxStoreBytes-stats.BaseBytes {
 		t.Fatalf("stats=%+v err=%v", stats, err)
 	}
 	if _, _, _, err := s.Scan("", "", maxScanPage+1); !errors.Is(err, ErrLimit) {

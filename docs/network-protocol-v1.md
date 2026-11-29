@@ -38,7 +38,7 @@ corpus through `go test` and does not run a sustained fuzz campaign.
 | --- | --- | --- |
 | `health` | none | Confirms the authenticated protocol listener responded. |
 | `readiness` | none | Returns readiness and bounded storage counters. |
-| `stats` | none | Returns sequence, live-key count, receipt count, WAL size and the hard capacity bounds for each counter. |
+| `stats` | none | Returns sequence, bounded counters, actual appended WAL bytes (excluding the header/checkpoint base), and the remaining WAL capacity under the store-file limit. Protocol v1 does not expose base or total file bytes. |
 | `get` | namespace, key | Reads one application-scoped value. |
 | `put` | namespace, key, value, idempotency key | Durable encrypted WAL transaction. |
 | `delete` | namespace, key, idempotency key | Durable encrypted WAL transaction. |

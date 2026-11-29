@@ -58,9 +58,9 @@ func run(args []string, out io.Writer) error {
 		if statsErr != nil || closeErr != nil {
 			return errors.New("unable to read or close NekoDB store statistics")
 		}
-		_, err = fmt.Fprintf(out, "Store stats: sequence=%d live_keys=%d/%d receipts=%d/%d wal_bytes=%d/%d ready=%t\n",
+		_, err = fmt.Fprintf(out, "Store stats: sequence=%d live_keys=%d/%d receipts=%d/%d base_bytes=%d wal_bytes=%d storage_bytes=%d/%d ready=%t\n",
 			stats.Sequence, stats.LiveKeys, stats.MaxLiveKeys, stats.Receipts, stats.MaxReceipts,
-			stats.WALBytes, stats.MaxWALBytes, stats.Ready)
+			stats.BaseBytes, stats.WALBytes, stats.StorageBytes, stats.MaxStorageBytes, stats.Ready)
 		return err
 	case "reconcile":
 		flags := flag.NewFlagSet("reconcile", flag.ContinueOnError)

@@ -87,14 +87,17 @@ type Entry struct {
 
 // Stats is a point-in-time view of bounded in-memory and WAL counters.
 type Stats struct {
-	Sequence    uint64
-	LiveKeys    int
-	Receipts    int
-	WALBytes    int64
-	MaxLiveKeys int
-	MaxReceipts int
-	MaxWALBytes int64
-	Ready       bool
+	Sequence        uint64
+	LiveKeys        int
+	Receipts        int
+	BaseBytes       int64
+	WALBytes        int64
+	StorageBytes    int64
+	MaxLiveKeys     int
+	MaxReceipts     int
+	MaxWALBytes     int64
+	MaxStorageBytes int64
+	Ready           bool
 }
 
 type transactionPayload struct {
@@ -299,18 +302,19 @@ func digestEntries(entries []Entry) [sha256.Size]byte {
 // Store serializes durable in-process WAL appends and holds an exclusive OS-level
 // file lock for its lifetime so a second process cannot open the same store path.
 type Store struct {
-	mu       sync.RWMutex
-	file     *os.File
-	path     string
-	dbID     [16]byte
-	aead     cipher.AEAD
-	header   []byte
-	values   map[string][]byte
-	receipts map[string]priorReceipt
-	sequence uint64
-	poisoned bool
-	closed   bool
-	format   uint16
+	mu        sync.RWMutex
+	file      *os.File
+	path      string
+	dbID      [16]byte
+	aead      cipher.AEAD
+	header    []byte
+	values    map[string][]byte
+	receipts  map[string]priorReceipt
+	sequence  uint64
+	baseBytes int64
+	poisoned  bool
+	closed    bool
+	format    uint16
 }
 
 // Open creates or opens path and replays its encrypted WAL. The master key is
@@ -415,6 +419,7 @@ func (s *Store) initialize(masterKey []byte) error {
 		s.poisoned = true
 		return ErrOutcomeUnknown
 	}
+	s.baseBytes = int64(len(s.header))
 	return nil
 }
 
@@ -458,6 +463,10 @@ func (s *Store) recover(masterKey []byte) error {
 		if err := s.recoverCheckpoint(masterKey); err != nil {
 			return err
 		}
+	}
+	s.baseBytes, err = s.file.Seek(0, io.SeekCurrent)
+	if err != nil || s.baseBytes < headerSize || s.baseBytes > stat.Size() {
+		return ErrCorrupt
 	}
 	for {
 		var prefix [framePrefixSize]byte
@@ -824,15 +833,15 @@ func (s *Store) Stats() (Stats, error) {
 	if err != nil {
 		return Stats{}, fmt.Errorf("stat NekoDB store: %w", err)
 	}
+	if s.baseBytes < headerSize || s.baseBytes > info.Size() {
+		return Stats{}, ErrCorrupt
+	}
+	storageBytes := info.Size()
 	return Stats{
-		Sequence:    s.sequence,
-		LiveKeys:    len(s.values),
-		Receipts:    len(s.receipts),
-		WALBytes:    info.Size(),
-		MaxLiveKeys: maxLiveKeys,
-		MaxReceipts: maxReceipts,
-		MaxWALBytes: maxStoreBytes,
-		Ready:       !s.poisoned,
+		Sequence: s.sequence, LiveKeys: len(s.values), Receipts: len(s.receipts), BaseBytes: s.baseBytes,
+		WALBytes: storageBytes - s.baseBytes, StorageBytes: storageBytes,
+		MaxLiveKeys: maxLiveKeys, MaxReceipts: maxReceipts, MaxWALBytes: maxStoreBytes - s.baseBytes,
+		MaxStorageBytes: maxStoreBytes, Ready: !s.poisoned,
 	}, nil
 }
 
