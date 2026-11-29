@@ -134,7 +134,13 @@ func TestSortedSetBoundsAndCorruptRecordsFailClosed(t *testing.T) {
 	if _, _, err := sets.Add("full-add", "guild/1/full", "extra", 1000); !errors.Is(err, ErrSortedSetLimit) {
 		t.Fatalf("full set error=%v", err)
 	}
-	for name, record := range map[string]string{"unsorted": `[{"member":"b","score":2},{"member":"a","score":1}]`, "duplicate": `[{"member":"a","score":1},{"member":"a","score":2}]`, "unknown": `[{"member":"a","score":1,"extra":true}]`} {
+	for name, record := range map[string]string{
+		"unsorted":        `[{"member":"b","score":2},{"member":"a","score":1}]`,
+		"duplicate":       `[{"member":"a","score":1},{"member":"a","score":2}]`,
+		"duplicate-field": `[{"member":"a","member":"b","score":1}]`,
+		"unknown":         `[{"member":"a","score":1,"extra":true}]`,
+		"missing-score":   `[{"member":"a"}]`,
+	} {
 		if _, err := store.Commit("seed-"+name, []storage.Mutation{{Key: sortedSetKey("guild/1/" + name), Value: []byte(record)}}); err != nil {
 			t.Fatal(err)
 		}
@@ -146,4 +152,17 @@ func TestSortedSetBoundsAndCorruptRecordsFailClosed(t *testing.T) {
 	if _, err := sets.Range("guild/1/full", &min, &max, 4); !errors.Is(err, ErrInvalidSortedSetRange) {
 		t.Fatalf("invalid range error=%v", err)
 	}
+}
+
+func FuzzDecodeSortedSet(f *testing.F) {
+	f.Add([]byte(`[{"member":"bell","score":3}]`))
+	f.Add([]byte(`[{"member":"a","member":"b","score":1}]`))
+	f.Add([]byte(`[]`))
+	f.Add([]byte(`null`))
+	f.Fuzz(func(t *testing.T, encoded []byte) {
+		if len(encoded) > maxSortedSetBytes+1 {
+			t.Skip()
+		}
+		_, _ = decodeSortedSet(encoded)
+	})
 }

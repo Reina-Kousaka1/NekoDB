@@ -238,20 +238,61 @@ func decodeSortedSet(encoded []byte) ([]SortedSetEntry, error) {
 		return nil, ErrSortedSetCorrupt
 	}
 	decoder := json.NewDecoder(bytes.NewReader(encoded))
-	decoder.DisallowUnknownFields()
-	var entries []SortedSetEntry
-	if decoder.Decode(&entries) != nil || decoder.Decode(new(any)) != io.EOF || len(entries) == 0 || len(entries) > maxSortedSetMembers {
+	start, err := decoder.Token()
+	if err != nil || start != json.Delim('[') {
 		return nil, ErrSortedSetCorrupt
 	}
+	entries := make([]SortedSetEntry, 0, maxSortedSetMembers)
 	seen := make(map[string]struct{}, len(entries))
-	for i, entry := range entries {
-		if !validSortedSetMember(entry.Member) || i > 0 && !lessSortedSetEntry(entries[i-1], entry) {
+	for decoder.More() {
+		if len(entries) >= maxSortedSetMembers {
+			return nil, ErrSortedSetCorrupt
+		}
+		start, err := decoder.Token()
+		if err != nil || start != json.Delim('{') {
+			return nil, ErrSortedSetCorrupt
+		}
+		entry := SortedSetEntry{}
+		fields := make(map[string]struct{}, 2)
+		for decoder.More() {
+			token, err := decoder.Token()
+			field, ok := token.(string)
+			if err != nil || !ok {
+				return nil, ErrSortedSetCorrupt
+			}
+			if _, duplicate := fields[field]; duplicate {
+				return nil, ErrSortedSetCorrupt
+			}
+			fields[field] = struct{}{}
+			switch field {
+			case "member":
+				if decoder.Decode(&entry.Member) != nil {
+					return nil, ErrSortedSetCorrupt
+				}
+			case "score":
+				if decoder.Decode(&entry.Score) != nil {
+					return nil, ErrSortedSetCorrupt
+				}
+			default:
+				return nil, ErrSortedSetCorrupt
+			}
+		}
+		end, err := decoder.Token()
+		if err != nil || end != json.Delim('}') || len(fields) != 2 || !validSortedSetMember(entry.Member) {
 			return nil, ErrSortedSetCorrupt
 		}
 		if _, exists := seen[entry.Member]; exists {
 			return nil, ErrSortedSetCorrupt
 		}
+		if len(entries) > 0 && !lessSortedSetEntry(entries[len(entries)-1], entry) {
+			return nil, ErrSortedSetCorrupt
+		}
 		seen[entry.Member] = struct{}{}
+		entries = append(entries, entry)
+	}
+	end, err := decoder.Token()
+	if err != nil || end != json.Delim(']') || len(entries) == 0 || decoder.Decode(new(any)) != io.EOF {
+		return nil, ErrSortedSetCorrupt
 	}
 	return entries, nil
 }
