@@ -192,13 +192,15 @@ func TestCollectionProtocolFrameRoundTrip(t *testing.T) {
 		t.Fatalf("decoded request=%+v err=%v", decoded, err)
 	}
 	members := []string{"first", "second"}
-	response := Response{Version: Version, RequestID: request.RequestID, OK: true, Members: &members}
+	changed, listLength := true, 2
+	response := Response{Version: Version, RequestID: request.RequestID, OK: true, Members: &members, Changed: &changed, ListLength: &listLength}
 	frame.Reset()
 	if err := WriteResponse(&frame, response); err != nil {
 		t.Fatal(err)
 	}
 	decodedResponse, err := ReadResponse(&frame)
-	if err != nil || decodedResponse.Members == nil || len(*decodedResponse.Members) != 2 || (*decodedResponse.Members)[1] != "second" {
+	if err != nil || decodedResponse.Members == nil || len(*decodedResponse.Members) != 2 || (*decodedResponse.Members)[1] != "second" ||
+		decodedResponse.Changed == nil || !*decodedResponse.Changed || decodedResponse.ListLength == nil || *decodedResponse.ListLength != 2 {
 		t.Fatalf("decoded response=%+v err=%v", decodedResponse, err)
 	}
 }

@@ -971,7 +971,7 @@ func (s *Server) handleCollection(appID string, req v1.Request, response v1.Resp
 			var receipt storage.Receipt
 			receipt, err = hashes.Set(transactionID("hash"), name, req.Member, req.Value)
 			if err == nil {
-				response.SetChanged = boolPointer(true)
+				response.Changed = boolPointer(true)
 				setReceipt(receipt)
 			}
 		case "delete":
@@ -979,7 +979,7 @@ func (s *Server) handleCollection(appID string, req v1.Request, response v1.Resp
 			var receipt storage.Receipt
 			changed, receipt, err = hashes.Delete(transactionID("hash"), name, req.Member)
 			if err == nil {
-				response.SetChanged = boolPointer(changed)
+				response.Changed = boolPointer(changed)
 				setReceipt(receipt)
 			}
 		}
@@ -1018,7 +1018,7 @@ func (s *Server) handleCollection(appID string, req v1.Request, response v1.Resp
 				changed, receipt, err = sets.Remove(transactionID("set"), name, req.Member)
 			}
 			if err == nil {
-				response.SetChanged = boolPointer(changed)
+				response.Changed = boolPointer(changed)
 				setReceipt(receipt)
 			}
 		}
@@ -1033,8 +1033,8 @@ func (s *Server) handleCollection(appID string, req v1.Request, response v1.Resp
 			var items [][]byte
 			items, err = lists.Items(name)
 			if err == nil {
-				length := int64(len(items))
-				response.Counter, response.CounterExists = &length, boolPointer(true)
+				length := len(items)
+				response.ListLength = &length
 			}
 		case "get":
 			var items [][]byte
@@ -1050,7 +1050,7 @@ func (s *Server) handleCollection(appID string, req v1.Request, response v1.Resp
 				receipt, err = lists.PushBack(transactionID("list"), name, req.Value)
 			}
 			if err == nil {
-				response.SetChanged = boolPointer(true)
+				response.Changed = boolPointer(true)
 				setReceipt(receipt)
 			}
 		case "pop-front", "pop-back":

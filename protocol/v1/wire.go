@@ -79,6 +79,8 @@ type Response struct {
 	Counter         *int64            `json:"counter,omitempty"`
 	CounterExists   *bool             `json:"counter_exists,omitempty"`
 	Members         *[]string         `json:"members,omitempty"`
+	Changed         *bool             `json:"changed,omitempty"`
+	ListLength      *int              `json:"list_length,omitempty"`
 }
 
 // SortedSetEntry is one member and signed score returned by a bounded protocol query.

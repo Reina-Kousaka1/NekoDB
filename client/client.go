@@ -377,7 +377,7 @@ func (c *Client) HashGet(ctx context.Context, namespace, guildID, name, field, r
 	if err != nil {
 		return nil, false, err
 	}
-	if !response.OK || response.Receipt != nil || response.SetChanged != nil || response.Members != nil || response.Counter != nil {
+	if !response.OK || response.Receipt != nil || response.Changed != nil || response.Members != nil || response.Counter != nil || response.ListLength != nil {
 		return nil, false, fmt.Errorf("NekoDB hash read was rejected: %s", response.Code)
 	}
 	return append([]byte(nil), response.Value...), response.Found, nil
@@ -393,7 +393,7 @@ func (c *Client) HashSet(ctx context.Context, namespace, guildID, name, field st
 	if err != nil {
 		return false, v1.Receipt{}, err
 	}
-	if !response.OK || response.SetChanged == nil || !*response.SetChanged || response.Receipt == nil {
+	if !response.OK || response.Changed == nil || !*response.Changed || response.Receipt == nil {
 		return false, v1.Receipt{}, fmt.Errorf("NekoDB hash set was rejected: %s", response.Code)
 	}
 	return response.Duplicate, *response.Receipt, nil
@@ -405,10 +405,10 @@ func (c *Client) HashDelete(ctx context.Context, namespace, guildID, name, field
 	if err != nil {
 		return false, false, v1.Receipt{}, err
 	}
-	if !response.OK || response.SetChanged == nil || response.Receipt == nil {
+	if !response.OK || response.Changed == nil || response.Receipt == nil {
 		return false, response.Duplicate, v1.Receipt{}, fmt.Errorf("NekoDB hash delete was rejected: %s", response.Code)
 	}
-	return *response.SetChanged, response.Duplicate, *response.Receipt, nil
+	return *response.Changed, response.Duplicate, *response.Receipt, nil
 }
 
 // SetContains reports whether one member exists in a bounded persistent set.
@@ -443,10 +443,10 @@ func (c *Client) SetAdd(ctx context.Context, namespace, guildID, name, member, r
 	if err != nil {
 		return false, false, v1.Receipt{}, err
 	}
-	if !response.OK || response.SetChanged == nil || response.Receipt == nil {
+	if !response.OK || response.Changed == nil || response.Receipt == nil {
 		return false, response.Duplicate, v1.Receipt{}, fmt.Errorf("NekoDB set add was rejected: %s", response.Code)
 	}
-	return *response.SetChanged, response.Duplicate, *response.Receipt, nil
+	return *response.Changed, response.Duplicate, *response.Receipt, nil
 }
 
 // SetRemove removes a member with a durable idempotency result.
@@ -455,10 +455,10 @@ func (c *Client) SetRemove(ctx context.Context, namespace, guildID, name, member
 	if err != nil {
 		return false, false, v1.Receipt{}, err
 	}
-	if !response.OK || response.SetChanged == nil || response.Receipt == nil {
+	if !response.OK || response.Changed == nil || response.Receipt == nil {
 		return false, response.Duplicate, v1.Receipt{}, fmt.Errorf("NekoDB set remove was rejected: %s", response.Code)
 	}
-	return *response.SetChanged, response.Duplicate, *response.Receipt, nil
+	return *response.Changed, response.Duplicate, *response.Receipt, nil
 }
 
 // ListLength reads the current bounded list length.
@@ -468,10 +468,10 @@ func (c *Client) ListLength(ctx context.Context, namespace, guildID, name, reque
 	if err != nil {
 		return 0, err
 	}
-	if !response.OK || response.Counter == nil || response.CounterExists == nil || !*response.CounterExists || *response.Counter < 0 || *response.Counter > 256 {
+	if !response.OK || response.ListLength == nil || *response.ListLength < 0 || *response.ListLength > 256 {
 		return 0, fmt.Errorf("NekoDB list length was rejected: %s", response.Code)
 	}
-	return int(*response.Counter), nil
+	return *response.ListLength, nil
 }
 
 // ListGet reads one zero-based item and distinguishes an absent index.
@@ -502,7 +502,7 @@ func (c *Client) listPush(ctx context.Context, action, namespace, guildID, name 
 	if err != nil {
 		return false, v1.Receipt{}, err
 	}
-	if !response.OK || response.SetChanged == nil || !*response.SetChanged || response.Receipt == nil {
+	if !response.OK || response.Changed == nil || !*response.Changed || response.Receipt == nil {
 		return false, v1.Receipt{}, fmt.Errorf("NekoDB list push was rejected: %s", response.Code)
 	}
 	return response.Duplicate, *response.Receipt, nil

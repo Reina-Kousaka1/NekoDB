@@ -293,3 +293,8 @@ bounded to 256 members. List reads return one indexed item at a time, avoiding a
 unbounded list response. Hash-wide enumeration is intentionally not exposed.
 These additive operations use the existing protocol-v1 frame and do not change
 the persistent data format.
+
+Collection mutation responses use the operation-neutral `changed` field and
+return the durable `receipt`; list length responses use `list_length` rather
+than overloading the signed counter response. Set membership reads use
+`set_exists`, and list/hash item reads use `found` with `value` where applicable.
