@@ -28,7 +28,7 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if out == nil || len(args) == 0 {
-		return errors.New("usage: nekodb-admin <backup|verify|restore|checkpoint|rekey|command> [options]")
+		return errors.New("usage: nekodb-admin <stats|backup|verify|restore|checkpoint|rekey|command> [options]")
 	}
 	key, err := readMasterKey(os.Getenv("NEKODB_MASTER_KEY_FILE"))
 	if err != nil {
@@ -37,6 +37,30 @@ func run(args []string, out io.Writer) error {
 	defer clear(key)
 
 	switch args[0] {
+	case "stats":
+		flags := flag.NewFlagSet("stats", flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
+		storePath := flags.String("store", "", "existing stopped NekoDB store file")
+		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *storePath == "" {
+			return errors.New("usage: nekodb-admin stats --store <stopped-store>")
+		}
+		info, err := os.Lstat(*storePath)
+		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("stats target must be an existing regular store file")
+		}
+		store, err := storage.Open(*storePath, key)
+		if err != nil {
+			return errors.New("unable to open stopped NekoDB store for statistics")
+		}
+		stats, statsErr := store.Stats()
+		closeErr := store.Close()
+		if statsErr != nil || closeErr != nil {
+			return errors.New("unable to read or close NekoDB store statistics")
+		}
+		_, err = fmt.Fprintf(out, "Store stats: sequence=%d live_keys=%d/%d receipts=%d/%d wal_bytes=%d/%d ready=%t\n",
+			stats.Sequence, stats.LiveKeys, stats.MaxLiveKeys, stats.Receipts, stats.MaxReceipts,
+			stats.WALBytes, stats.MaxWALBytes, stats.Ready)
+		return err
 	case "backup":
 		flags := flag.NewFlagSet("backup", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
@@ -229,7 +253,7 @@ func run(args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "Command definition stored: name=%s version=%s duplicate=%t\n", definition.Name, strconv.FormatUint(definition.Version, 10), duplicate)
 		return err
 	default:
-		return errors.New("usage: nekodb-admin <backup|verify|restore|checkpoint|rekey|command> [options]")
+		return errors.New("usage: nekodb-admin <stats|backup|verify|restore|checkpoint|rekey|command> [options]")
 	}
 }
 

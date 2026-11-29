@@ -112,6 +112,66 @@ func TestBackupCommandDoesNotCreateMissingSource(t *testing.T) {
 	}
 }
 
+func TestOfflineStatsReportsBoundedCountersWithoutStoreContents(t *testing.T) {
+	root := t.TempDir()
+	key := []byte("0123456789abcdef0123456789abcdef")
+	keyPath := filepath.Join(root, "test.key")
+	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
+	storePath := filepath.Join(root, "store.wal")
+	store, err := storage.Open(storePath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Commit("synthetic-stats", []storage.Mutation{{Key: "secret-profile-key", Value: []byte("private-profile-value")}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var output bytes.Buffer
+	if err := run([]string{"stats", "--store", storePath}, &output); err != nil {
+		t.Fatalf("stats command failed: %v", err)
+	}
+	text := output.String()
+	for _, expected := range []string{"sequence=1", "live_keys=1/250000", "receipts=1/100000", "wal_bytes=", "/268435456", "ready=true"} {
+		if !strings.Contains(text, expected) {
+			t.Errorf("stats output %q does not contain %q", text, expected)
+		}
+	}
+	for _, private := range []string{"secret-profile-key", "private-profile-value", storePath} {
+		if strings.Contains(text, private) {
+			t.Errorf("stats output exposed private value %q", private)
+		}
+	}
+}
+
+func TestOfflineStatsRejectsMissingAndSymlinkTargets(t *testing.T) {
+	root := t.TempDir()
+	keyPath := filepath.Join(root, "test.key")
+	if err := os.WriteFile(keyPath, make([]byte, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
+	if err := run([]string{"stats", "--store", filepath.Join(root, "missing.wal")}, &bytes.Buffer{}); err == nil {
+		t.Fatal("stats accepted a missing store")
+	}
+	storePath := filepath.Join(root, "regular.wal")
+	if err := os.WriteFile(storePath, []byte("not a database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(root, "linked.wal")
+	if err := os.Symlink(storePath, linkPath); err != nil {
+		t.Skipf("symlink creation is unavailable: %v", err)
+	}
+	if err := run([]string{"stats", "--store", linkPath}, &bytes.Buffer{}); err == nil {
+		t.Fatal("stats accepted a symlink target")
+	}
+}
+
 func TestOfflineCheckpointCommandPublishesVerifiedReopenableStore(t *testing.T) {
 	root := t.TempDir()
 	key := []byte("0123456789abcdef0123456789abcdef")

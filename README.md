@@ -45,10 +45,14 @@ An explicit admin identity registers allowlisted definitions; application identi
 execute them only with `command-execute`. A transfer commits both wallets, history, the
 idempotency result, and the rule version in one WAL transaction.
 
-The offline `nekodb-admin` utility provides authenticated backup creation,
-artifact verification, restore to a new store path, and versioned built-in
-command-definition registration while the database is stopped. Purchase
-definitions load a strict JSON catalog with `--products-file` (maximum 8 KiB).
+The offline `nekodb-admin` utility provides bounded store statistics,
+authenticated backup creation, artifact verification, restore to a new store
+path, and versioned built-in command-definition registration while the database
+is stopped. `nekodb-admin stats --store <wal>` reports sequence, live keys,
+receipts, WAL bytes, their fixed storage limits, and readiness without printing
+keys, values, or filesystem paths. The command requires the store to be stopped.
+Purchase definitions load a strict JSON catalog with `--products-file`
+(maximum 8 KiB).
 It reads the
 raw 32-byte key from `NEKODB_MASTER_KEY_FILE` and never accepts it as a
 command-line value.

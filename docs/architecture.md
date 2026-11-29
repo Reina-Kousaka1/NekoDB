@@ -49,8 +49,10 @@ and compatibility references only.
   reopens and verifies the temporary generation before publishing it to a new,
   previously unused path; the source store is never truncated or replaced.
   Checkpoint details are documented in `docs/checkpoint-format.md`.
-- `cmd/nekodb-admin` exposes offline backup, full restore-based verification,
-  and restore to a new path; it reads the 32-byte key only from a file.
+- `cmd/nekodb-admin` exposes offline bounded store statistics, backup,
+  full restore-based verification, restore to a new path, checkpoints, and
+  compact rekey copies; it reads the 32-byte key only from a file and does not
+  print stored keys or values.
 - The initial economy slice provides guild/user-scoped daily rewards,
   fixed-amount rolling-cooldown rewards, transaction history, and idempotency
   results in one storage transaction. Daily streaks reset after more than two
