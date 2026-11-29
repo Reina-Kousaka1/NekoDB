@@ -101,8 +101,9 @@ and compatibility references only.
   required before serving such a store.
 - The native command engine stores versioned, application-and-namespace-scoped
   data-only definitions. Its compiled allowlist contains daily, weekly, and
-  work rewards, XP awards, profile and balance reads, wallet transfers, catalog
-  purchases, inventory reads, one-time purchase refunds, and moderation case recording;
+  work rewards, XP awards, profile and balance reads, wallet transfers,
+  guild-bank deposits and withdrawals, catalog purchases, inventory reads,
+  one-time purchase refunds, and moderation case recording;
   arbitrary scripts and expression evaluation are not supported. A separately
   authorized admin principal can register definitions only for explicitly
   allowlisted application IDs.
