@@ -614,11 +614,11 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 			if invocation.PresetName != "" || !identifier.MatchString(invocation.IdempotencyKey) {
 				return Result{}, ErrInvalid
 			}
-			_, clearErr := economyEngine.ClearTransformation(invocation.GuildID, invocation.UserID, invocation.IdempotencyKey)
+			fresh, clearErr := economyEngine.ClearTransformation(invocation.GuildID, invocation.UserID, invocation.IdempotencyKey)
 			if clearErr != nil {
 				return Result{}, clearErr
 			}
-			result.Transformation = &economy.Transformation{GuildID: invocation.GuildID, UserID: invocation.UserID}
+			result.Duplicate = !fresh
 		case "set":
 			if !identifier.MatchString(invocation.IdempotencyKey) || invocation.PresetName == "" {
 				return Result{}, ErrInvalid
