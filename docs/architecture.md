@@ -113,8 +113,10 @@ and compatibility references only.
   the calling Discord application. It allocates a per-guild case number and
   atomically stores the immutable case and idempotency receipt in the encrypted
   WAL. Replaying the same request returns the original case; changed payloads
-  under the same key are rejected. It does not authorize or execute Discord
-  actions.
+  under the same key are rejected. The separately granted `moderation-history`
+  operation returns a bounded newest-first view from one consistent store
+  snapshot and fails closed on missing or corrupt numbered records. It does not
+  authorize or execute Discord actions.
 - `cmd/nekodb-server` provides a daemon entry point with strict, size-limited
   principal-policy loading, absolute-path configuration, raw 32-byte key-file
   input, loopback binding by default, JSON structured logs, and bounded
@@ -177,8 +179,8 @@ in-place/automatic compaction, WAL pruning, backup generations, or retention
 policy. The implemented economy is a bounded set of documented, compiled
 operations; arbitrary user-defined rules and additional economy features are
 not implemented. Moderation case storage records an already-authorized outcome,
-but Discord authorization/actions and case-history queries are not part of
-NekoDB. Backup v1 copies the full WAL up to the 256 MiB store cap. The
+but Discord authorization/actions and automated case reconciliation are not
+part of NekoDB. Backup v1 copies the full WAL up to the 256 MiB store cap. The
 server/client packages have local synthetic-certificate integration coverage
 only. No production-readiness or performance claim is made.
 

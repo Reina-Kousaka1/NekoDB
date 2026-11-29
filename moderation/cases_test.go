@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -77,6 +78,60 @@ func TestRecordIsGuildScopedAtomicAndIdempotentAcrossRestart(t *testing.T) {
 	third, duplicate, err := engine.Record(validRequest("interaction-2"))
 	if err != nil || duplicate || third.Number != 2 {
 		t.Fatalf("post-restart case=%+v duplicate=%v err=%v", third, duplicate, err)
+	}
+}
+
+func TestRecentReturnsBoundedNewestCasesFromOneGuild(t *testing.T) {
+	store := openModerationStore(t, filepath.Join(t.TempDir(), "moderation-history.wal"))
+	engine, err := NewScoped(store, "nekotori")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 4; i++ {
+		request := validRequest(fmt.Sprintf("history-%d", i))
+		if _, _, err := engine.Record(request); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := validRequest("history-other-guild")
+	other.GuildID = "guild-2"
+	if _, _, err := engine.Record(other); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := engine.Recent("guild-1", 3)
+	if err != nil || len(got) != 3 {
+		t.Fatalf("Recent() returned %d cases, err=%v", len(got), err)
+	}
+	for i, wantNumber := range []uint64{4, 3, 2} {
+		if got[i].Number != wantNumber || got[i].GuildID != "guild-1" || got[i].Status != StatusSucceeded {
+			t.Fatalf("recent[%d]=%+v, want guild-1 case #%d", i, got[i], wantNumber)
+		}
+	}
+	if _, err := engine.Recent("guild-1", 0); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("zero limit error=%v", err)
+	}
+	if _, err := engine.Recent("guild-1", maxRecentCases+1); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("oversized limit error=%v", err)
+	}
+}
+
+func TestRecentFailsClosedWhenNumberedCaseIsMissing(t *testing.T) {
+	store := openModerationStore(t, filepath.Join(t.TempDir(), "moderation-history-corrupt.wal"))
+	engine, err := NewScoped(store, "nekotori")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := engine.Record(validRequest("history-corrupt-1")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Transact("test-delete", strings.Repeat("0", 64), func(storage.ReadTx) ([]storage.Mutation, error) {
+		return []storage.Mutation{{Key: engine.caseKey("guild-1", 1), Delete: true}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Recent("guild-1", 1); !errors.Is(err, storage.ErrCorrupt) {
+		t.Fatalf("missing case was not reported as corruption: %v", err)
 	}
 }
 

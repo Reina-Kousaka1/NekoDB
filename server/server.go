@@ -362,6 +362,10 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
 	}
+	if req.Operation != "moderation-history" && req.Limit != 0 {
+		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
+		return response
+	}
 	switch req.Operation {
 	case "health":
 		if req.Command != "" || req.TargetApplicationID != "" || req.Namespace != "" || req.Key != "" || req.GuildID != "" || req.UserID != "" || req.RecipientID != "" || req.ItemID != "" || req.Amount != 0 || len(req.Value) != 0 || req.IdempotencyKey != "" {
@@ -383,6 +387,30 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		response.OK = true
 		response.Stats = &v1.StorageStats{Sequence: stats.Sequence, LiveKeys: stats.LiveKeys,
 			Receipts: stats.Receipts, WALBytes: stats.WALBytes, Ready: stats.Ready}
+		return response
+	case "moderation-history":
+		if !validModerationHistoryRequest(req) {
+			response.Code, response.Message = "INVALID_REQUEST", "moderation history request is invalid"
+			return response
+		}
+		engine, err := moderation.NewScoped(s.store, appID+"\x00"+req.Namespace)
+		if err != nil {
+			response.Code, response.Message = "UNAVAILABLE", "moderation history is unavailable"
+			return response
+		}
+		cases, err := engine.Recent(req.GuildID, req.Limit)
+		if err != nil {
+			response.Code, response.Message = "UNAVAILABLE", "moderation history is unavailable"
+			return response
+		}
+		response.ModerationCases = make([]v1.ModerationCase, len(cases))
+		for i, item := range cases {
+			response.ModerationCases[i] = v1.ModerationCase{GuildID: item.GuildID, Number: item.Number,
+				ActorID: item.ActorID, TargetID: item.TargetID, Action: string(item.Action), Reason: item.Reason,
+				Duration: item.Duration, CreatedAt: item.CreatedAt, Status: v1.ModerationCaseStatus(item.Status),
+				CompletedAt: item.CompletedAt}
+		}
+		response.OK = true
 		return response
 	case "get":
 		if !validDataRequest(req) || len(req.Value) != 0 || req.IdempotencyKey != "" {
@@ -771,11 +799,18 @@ func validRole(role string) bool {
 
 func knownOperation(operation string) bool {
 	switch operation {
-	case "health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-daily", "economy-transfer", "command-register", "command-execute":
+	case "health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-daily", "economy-transfer", "moderation-history", "command-register", "command-execute":
 		return true
 	default:
 		return false
 	}
+}
+
+func validModerationHistoryRequest(req v1.Request) bool {
+	return req.Command == "" && req.TargetApplicationID == "" && req.Key == "" && len(req.Value) == 0 &&
+		namespacePattern.MatchString(req.Namespace) && economyIDPattern.MatchString(req.GuildID) &&
+		req.UserID == "" && req.RecipientID == "" && req.ItemID == "" && req.PurchaseReference == "" &&
+		req.BankAction == "" && req.Amount == 0 && req.Limit >= 1 && req.Limit <= 20 && req.IdempotencyKey == ""
 }
 
 func validDataRequest(req v1.Request) bool {

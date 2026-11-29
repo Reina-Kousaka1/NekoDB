@@ -37,6 +37,7 @@ type Request struct {
 	PurchaseReference   string `json:"purchase_reference,omitempty"`
 	BankAction          string `json:"bank_action,omitempty"`
 	Amount              int64  `json:"amount,omitempty"`
+	Limit               int    `json:"limit,omitempty"`
 	ModerationAction    string `json:"moderation_action,omitempty"`
 	ModerationPhase     string `json:"moderation_phase,omitempty"`
 	ModerationOutcome   string `json:"moderation_outcome,omitempty"`
@@ -48,20 +49,21 @@ type Request struct {
 }
 
 type Response struct {
-	Version       int             `json:"version"`
-	RequestID     string          `json:"request_id"`
-	OK            bool            `json:"ok"`
-	Code          string          `json:"code,omitempty"`
-	Message       string          `json:"message,omitempty"`
-	Found         bool            `json:"found,omitempty"`
-	Value         []byte          `json:"value,omitempty"`
-	Duplicate     bool            `json:"duplicate,omitempty"`
-	Receipt       *Receipt        `json:"receipt,omitempty"`
-	Stats         *StorageStats   `json:"stats,omitempty"`
-	Daily         *DailyResult    `json:"daily,omitempty"`
-	Balance       *int64          `json:"balance,omitempty"`
-	Transfer      *TransferResult `json:"transfer,omitempty"`
-	CommandResult *CommandResult  `json:"command_result,omitempty"`
+	Version         int              `json:"version"`
+	RequestID       string           `json:"request_id"`
+	OK              bool             `json:"ok"`
+	Code            string           `json:"code,omitempty"`
+	Message         string           `json:"message,omitempty"`
+	Found           bool             `json:"found,omitempty"`
+	Value           []byte           `json:"value,omitempty"`
+	Duplicate       bool             `json:"duplicate,omitempty"`
+	Receipt         *Receipt         `json:"receipt,omitempty"`
+	Stats           *StorageStats    `json:"stats,omitempty"`
+	Daily           *DailyResult     `json:"daily,omitempty"`
+	Balance         *int64           `json:"balance,omitempty"`
+	Transfer        *TransferResult  `json:"transfer,omitempty"`
+	CommandResult   *CommandResult   `json:"command_result,omitempty"`
+	ModerationCases []ModerationCase `json:"moderation_cases,omitempty"`
 }
 
 // CommandDefinition is the bounded, data-only command schema accepted by the
@@ -254,6 +256,7 @@ func ValidateRequest(req Request) error {
 		len(req.Key) > maxKeyBytes || len(req.GuildID) > maxNameBytes || len(req.UserID) > maxNameBytes ||
 		len(req.RecipientID) > maxNameBytes ||
 		len(req.ItemID) > 32 || len(req.BankAction) > 8 ||
+		req.Limit < 0 || req.Limit > 20 ||
 		len(req.ModerationAction) > 32 || len(req.ModerationPhase) > 16 || len(req.ModerationOutcome) > 16 ||
 		len(req.TargetID) > maxNameBytes || len(req.Reason) > 512 || req.DurationMS < 0 ||
 		len(req.Value) > maxValueBytes || len(req.IdempotencyKey) > maxIDBytes {

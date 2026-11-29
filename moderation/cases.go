@@ -313,13 +313,66 @@ func (e *Engine) Get(guildID string, number uint64) (Case, error) {
 	if !ok {
 		return Case{}, ErrNotFound
 	}
+	result, err := decodeCase(encoded, guildID, number)
+	if err != nil {
+		return Case{}, storage.ErrCorrupt
+	}
+	return result, nil
+}
+
+const maxRecentCases = 20
+
+// Recent returns the newest cases for one guild from one consistent store view.
+// It reads at most limit case records and fails closed if a numbered record is
+// missing or malformed; callers never receive a silently incomplete page.
+func (e *Engine) Recent(guildID string, limit int) ([]Case, error) {
+	if e == nil || e.store == nil || !validID(guildID) || limit < 1 || limit > maxRecentCases {
+		return nil, ErrInvalidRequest
+	}
+	result := make([]Case, 0, limit)
+	err := e.store.View(func(tx storage.ReadTx) error {
+		var counter struct {
+			Number uint64 `json:"number"`
+		}
+		encoded, exists := tx.Get(e.key("counter:" + guildID))
+		if !exists {
+			return nil
+		}
+		if json.Unmarshal(encoded, &counter) != nil || counter.Number == 0 {
+			return storage.ErrCorrupt
+		}
+		for number := counter.Number; number > 0 && len(result) < limit; number-- {
+			encoded, exists := tx.Get(e.caseKey(guildID, number))
+			if !exists {
+				return storage.ErrCorrupt
+			}
+			item, err := decodeCase(encoded, guildID, number)
+			if err != nil {
+				return storage.ErrCorrupt
+			}
+			result = append(result, item)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func decodeCase(encoded []byte, guildID string, number uint64) (Case, error) {
 	var result Case
-	if json.Unmarshal(encoded, &result) != nil || result.GuildID != guildID || result.Number != number || !validAction(result.Action) {
+	if len(encoded) == 0 || len(encoded) > 2048 || json.Unmarshal(encoded, &result) != nil ||
+		result.GuildID != guildID || result.Number != number || !validID(result.ActorID) ||
+		!validID(result.TargetID) || !validAction(result.Action) || !utf8.ValidString(result.Reason) ||
+		len(result.Reason) > maxReasonBytes || result.CreatedAt.IsZero() {
 		return Case{}, storage.ErrCorrupt
 	}
 	result = normalizeCase(result)
 	if !validStatus(result.Status) || (result.Status == StatusPending && !result.CompletedAt.IsZero()) ||
-		(result.Status != StatusPending && result.CompletedAt.IsZero()) {
+		(result.Status != StatusPending && result.CompletedAt.IsZero()) ||
+		(result.Action == ActionTimeout && (result.Duration <= 0 || result.Duration > int64(maxTimeout/time.Millisecond))) ||
+		(result.Action != ActionTimeout && result.Duration != 0) {
 		return Case{}, storage.ErrCorrupt
 	}
 	return result, nil

@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -130,12 +131,12 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	cfg.Address = "127.0.0.1:0"
 	cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile = certs.serverCert, certs.serverKey, certs.caFile
 	cfg.Principals["nekotori"] = Principal{Role: RoleApplication, Namespaces: []string{"test", "other"},
-		Operations: []string{"health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance", "economy-transfer", "command-execute", "command-register"}}
+		Operations: []string{"health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance", "economy-transfer", "moderation-history", "command-execute", "command-register"}}
 	cfg.Principals["otherapp"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"get", "economy-balance", "command-execute"}}
 	cfg.Principals["nekoadmin"] = Principal{Role: RoleAdmin, Namespaces: []string{"test"},
 		Operations: []string{"command-register"}, CommandTargets: []string{"nekotori"}}
 	cfg.Principals["observer"] = Principal{Role: RoleReadOnly, Namespaces: []string{"test"},
-		Operations: []string{"get", "put", "economy-balance", "economy-daily", "command-execute", "command-register"}}
+		Operations: []string{"get", "put", "economy-balance", "economy-daily", "moderation-history", "command-execute", "command-register"}}
 	server, err := New(cfg, store)
 	if err != nil {
 		t.Fatal(err)
@@ -164,6 +165,9 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
+	if _, err := db.RecentModerationCases(ctx, "test", "guild-1", 21, "history-limit"); !errors.Is(err, v1.ErrInvalidFrame) {
+		t.Fatalf("oversized history request error=%v", err)
+	}
 	dailyDefinition := v1.CommandDefinition{Name: "daily", Version: 1, Kind: "economy.daily.v1", Enabled: true,
 		DailyReward: 150, CooldownMS: int64(24 * time.Hour / time.Millisecond)}
 	if _, err := db.RegisterCommand(ctx, "nekotori", "test", dailyDefinition); err == nil || !strings.Contains(err.Error(), "FORBIDDEN") {
@@ -199,6 +203,21 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		if _, err := admin.RegisterCommand(ctx, "nekotori", "test", definition); err != nil {
 			t.Fatalf("register %s: %v", definition.Name, err)
 		}
+	}
+	for i := 0; i < 3; i++ {
+		_, _, err := db.RecordModerationCase(ctx, "test", "guild-1", "mod-1", "user-1", "warn", "synthetic reason", 0,
+			"history-request-"+strconv.Itoa(i), "history-idempotency-"+strconv.Itoa(i))
+		if err != nil {
+			t.Fatalf("record synthetic moderation case: %v", err)
+		}
+	}
+	history, err := db.RecentModerationCases(ctx, "test", "guild-1", 2, "history-list-1")
+	if err != nil || len(history) != 2 || history[0].Number != 3 || history[1].Number != 2 {
+		t.Fatalf("recent moderation history=%+v err=%v", history, err)
+	}
+	otherGuildHistory, err := db.RecentModerationCases(ctx, "test", "guild-2", 5, "history-list-2")
+	if err != nil || len(otherGuildHistory) != 0 {
+		t.Fatalf("guild-isolated history=%+v err=%v", otherGuildHistory, err)
 	}
 	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", transferDefinition); err != nil {
 		t.Fatal(err)
@@ -423,6 +442,11 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	historyDenied, err := otherClient.Do(ctx, v1.Request{Version: v1.Version, RequestID: "history-forbidden", Operation: "moderation-history",
+		Namespace: "test", GuildID: "guild-1", Limit: 1})
+	if err != nil || historyDenied.OK || historyDenied.Code != "FORBIDDEN" {
+		t.Fatalf("ungranted application history response=%+v err=%v", historyDenied, err)
+	}
 	isolated, err := otherClient.Do(ctx, v1.Request{Version: v1.Version, RequestID: "other-1", Operation: "get", Namespace: "test", Key: "profile/u1"})
 	if err != nil || !isolated.OK || isolated.Found {
 		t.Fatalf("application isolation response=%+v err=%v", isolated, err)
@@ -443,6 +467,11 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		ClientCert: observerCert, ClientKey: observerKey, Timeout: 2 * time.Second})
 	if err != nil {
 		t.Fatal(err)
+	}
+	readOnlyHistory, err := observer.Do(ctx, v1.Request{Version: v1.Version, RequestID: "history-readonly-role", Operation: "moderation-history",
+		Namespace: "test", GuildID: "guild-1", Limit: 1})
+	if err != nil || readOnlyHistory.OK || readOnlyHistory.Code != "FORBIDDEN" {
+		t.Fatalf("read-only role history response=%+v err=%v", readOnlyHistory, err)
 	}
 	writeDenied, err := observer.Do(ctx, v1.Request{Version: v1.Version, RequestID: "observer-1", Operation: "put", Namespace: "test", Key: "profile/u2", Value: []byte("x"), IdempotencyKey: "id"})
 	if err != nil || writeDenied.OK || writeDenied.Code != "FORBIDDEN" {

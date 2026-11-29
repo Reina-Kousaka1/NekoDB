@@ -72,10 +72,10 @@ page and skips expired documents while advancing its cursor.
 
 Not implemented yet: MVCC,
 in-place/automatic compaction and WAL pruning, live certificate/key rotation,
-Discord moderation actions, moderation permission checks and case-history
-queries, business command kinds beyond the current economy and case-recording
-allowlist, and production deployment. NekoDB records an already-authorized
-moderation outcome; it does not perform Discord actions.
+Discord moderation actions, Discord-side moderation permission checks,
+automated case reconciliation, business command kinds beyond the current
+economy and case-recording allowlist, and production deployment. NekoDB records
+an already-authorized moderation outcome; it does not perform Discord actions.
 Backups currently copy the full WAL (up to the existing 256 MiB store cap), so
 they are independently restorable but not compact. The current format fails
 closed when recovery encounters corruption. Its configured lifecycle has been

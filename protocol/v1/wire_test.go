@@ -74,6 +74,36 @@ func TestBankCommandFieldsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestModerationHistoryRequestAndResponseRoundTripAndBounds(t *testing.T) {
+	request := Request{Version: Version, RequestID: "history-1", Operation: "moderation-history",
+		Namespace: "nekotori", GuildID: "guild-123", Limit: 20}
+	var requestFrame bytes.Buffer
+	if err := WriteRequest(&requestFrame, request); err != nil {
+		t.Fatal(err)
+	}
+	decodedRequest, err := ReadRequest(&requestFrame)
+	if err != nil || decodedRequest.Limit != request.Limit || decodedRequest.GuildID != request.GuildID {
+		t.Fatalf("decoded request=%+v err=%v", decodedRequest, err)
+	}
+	request.Limit = 21
+	if err := WriteRequest(&bytes.Buffer{}, request); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("oversized history limit error=%v", err)
+	}
+	response := Response{Version: Version, RequestID: "history-1", OK: true, ModerationCases: []ModerationCase{{
+		GuildID: "guild-123", Number: 9, ActorID: "mod-1", TargetID: "member-1", Action: "warn",
+		Reason: "synthetic test", CreatedAt: time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC),
+		Status: ModerationCaseStatusSucceeded, CompletedAt: time.Date(2026, 11, 29, 12, 0, 1, 0, time.UTC),
+	}}}
+	var responseFrame bytes.Buffer
+	if err := WriteResponse(&responseFrame, response); err != nil {
+		t.Fatal(err)
+	}
+	decodedResponse, err := ReadResponse(&responseFrame)
+	if err != nil || len(decodedResponse.ModerationCases) != 1 || decodedResponse.ModerationCases[0].Number != 9 {
+		t.Fatalf("decoded response=%+v err=%v", decodedResponse, err)
+	}
+}
+
 func TestRequestReaderRejectsOversizedTruncatedAndUnknownFields(t *testing.T) {
 	t.Run("oversized", func(t *testing.T) {
 		var frame [4]byte

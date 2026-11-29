@@ -198,6 +198,47 @@ func (c *Client) CompleteModerationCase(ctx context.Context, namespace, guildID,
 		"complete", outcome, requestID, idempotencyKey, v1.ModerationCaseStatus(outcome))
 }
 
+// RecentModerationCases reads a bounded newest-first history for one guild.
+// The caller must be granted the explicit moderation-history operation.
+func (c *Client) RecentModerationCases(ctx context.Context, namespace, guildID string, limit int,
+	requestID string) ([]v1.ModerationCase, error) {
+	if namespace == "" || guildID == "" || limit < 1 || limit > 20 || requestID == "" {
+		return nil, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID,
+		Operation: "moderation-history", Namespace: namespace, GuildID: guildID, Limit: limit})
+	if err != nil {
+		return nil, err
+	}
+	if !response.OK || len(response.ModerationCases) > limit {
+		return nil, fmt.Errorf("NekoDB moderation history was rejected: %s", response.Code)
+	}
+	for i, item := range response.ModerationCases {
+		if item.GuildID != guildID || item.Number == 0 || item.ActorID == "" || item.TargetID == "" ||
+			len(item.Reason) > 512 || item.CreatedAt.IsZero() || (i > 0 && response.ModerationCases[i-1].Number <= item.Number) {
+			return nil, v1.ErrInvalidFrame
+		}
+		switch item.Action {
+		case "warn", "timeout", "timeout_clear", "kick", "ban", "unban":
+		default:
+			return nil, v1.ErrInvalidFrame
+		}
+		switch item.Status {
+		case v1.ModerationCaseStatusPending:
+			if !item.CompletedAt.IsZero() {
+				return nil, v1.ErrInvalidFrame
+			}
+		case v1.ModerationCaseStatusSucceeded, v1.ModerationCaseStatusFailed, v1.ModerationCaseStatusUnknown:
+			if item.CompletedAt.IsZero() {
+				return nil, v1.ErrInvalidFrame
+			}
+		default:
+			return nil, v1.ErrInvalidFrame
+		}
+	}
+	return response.ModerationCases, nil
+}
+
 func (c *Client) executeModerationCase(ctx context.Context, namespace, guildID, actorID, targetID, action, reason string,
 	duration time.Duration, phase, outcome, requestID, idempotencyKey string, wantStatus v1.ModerationCaseStatus) (v1.ModerationCase, bool, error) {
 	if duration < 0 || duration%time.Millisecond != 0 || duration > 28*24*time.Hour ||
