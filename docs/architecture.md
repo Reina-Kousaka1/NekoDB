@@ -146,6 +146,18 @@ existing database file. Network
 filesystem lock semantics have not been validated and remain unsupported for
 production claims.
 
+Existing store files are opened without following a final-component symlink
+or Windows reparse point, and the opened handle is checked to be a regular
+file before recovery. On Unix, after acquiring the exclusive file lock, NekoDB
+changes an existing store file's mode to `0600`; it fails to open the store if
+that permission change fails. On Windows, Go mode bits do not set a restrictive
+ACL, so access control depends on the ACL inherited from the containing
+directory. NekoDB does not rewrite that ACL.
+On Unix, file locks are inode-scoped; the containing directory must also be
+protected from untrusted writers so they cannot rename or replace the path
+while the store is open. On Windows, the store handle does not share delete
+access, preventing replacement while that handle remains open.
+
 ## Not implemented
 
 There is a multi-architecture Dockerfile, local Neko-Tori Compose stack, and

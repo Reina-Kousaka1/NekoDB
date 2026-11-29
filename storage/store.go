@@ -333,6 +333,10 @@ func Open(path string, masterKey []byte) (*Store, error) {
 				_ = file.Close()
 				return nil, err
 			}
+			if err := secureStoreFile(file); err != nil {
+				_ = file.Close()
+				return nil, fmt.Errorf("secure existing store: %w", err)
+			}
 			s := newStore(file, abs)
 			if err := s.recover(masterKey); err != nil {
 				_ = file.Close()
@@ -383,27 +387,6 @@ func Open(path string, masterKey []byte) (*Store, error) {
 
 func newStore(file *os.File, path string) *Store {
 	return &Store{file: file, path: path, values: make(map[string][]byte), receipts: make(map[string]priorReceipt)}
-}
-
-func openExistingStoreFile(path string) (*os.File, error) {
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, os.ErrNotExist
-	}
-	if err != nil {
-		return nil, fmt.Errorf("inspect store path: %w", err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("store path must be a regular non-symlink file")
-	}
-	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, os.ErrNotExist
-	}
-	if err != nil {
-		return nil, fmt.Errorf("open store: %w", err)
-	}
-	return f, nil
 }
 
 func (s *Store) initialize(masterKey []byte) error {
