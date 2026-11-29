@@ -19,7 +19,8 @@ It is an early development protocol, not a stable compatibility promise.
   separate idempotency key.
 
 The request and response frame decoders have Go fuzz targets in
-`protocol/v1/wire_test.go`. Short local fuzz runs are useful parser checks, not
+`protocol/v1/wire_test.go`; encrypted store recovery has a separate fuzz target
+in `storage/store_test.go`. Short local fuzz runs are useful parser checks, not
 proof of exhaustive input coverage; CI currently runs the deterministic seed
 corpus through `go test` and does not run a sustained fuzz campaign.
 
@@ -164,8 +165,9 @@ zero-downtime rotation.
 
 The server library, daemon entry point, and multi-architecture container build
 definition exist, but there is no TLS certificate provisioning tool, persistent
-policy store, audit stream, or backup/restore network operation. Parser fuzz
-targets exist, but a sustained protocol fuzz campaign has not been run. The daemon
+policy store, audit stream, or backup/restore network operation. Protocol and
+store recovery fuzz targets exist, but sustained fuzz campaigns have not been
+run. The daemon
 defaults to loopback; non-loopback binding requires
 explicit configuration opt-in and still requires valid mTLS certificates.
 The daemon's configured lifecycle is exercised in a local integration test

@@ -191,7 +191,7 @@ outcomes poison the handle; bounded record/file/key/receipt sizes; read-set
 validation for successful and rejected transactions; and no plaintext
 fallback. Remaining high-risk gaps include network-filesystem lock semantics,
 key provisioning and file permissions, storage compaction, live certificate
-rotation, sustained protocol fuzzing, server lifecycle packaging, and recovery
+rotation, sustained protocol and WAL-recovery fuzzing, server lifecycle packaging, and recovery
 qualification under hardware failures. The local review also checked
 no-follow store/config opens, bounded configuration reads, and Unix store-mode
 enforcement; Windows ACLs and Unix parent-directory trust remain external

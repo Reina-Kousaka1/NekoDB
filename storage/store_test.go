@@ -18,6 +18,48 @@ import (
 
 func testKey() []byte { return bytes.Repeat([]byte{0x5a}, 32) }
 
+func FuzzOpenStoreRecovery(f *testing.F) {
+	f.Add([]byte{})
+	f.Add([]byte("NEKOWAL1"))
+	f.Add(bytes.Repeat([]byte{0xa5}, headerSize))
+
+	seedDir := f.TempDir()
+	seedPath := filepath.Join(seedDir, "valid.wal")
+	seedStore, err := Open(seedPath, testKey())
+	if err != nil {
+		f.Fatal(err)
+	}
+	if _, err := seedStore.Commit("fuzz-seed", []Mutation{{Key: "seed", Value: []byte("synthetic")}}); err != nil {
+		_ = seedStore.Close()
+		f.Fatal(err)
+	}
+	if err := seedStore.Close(); err != nil {
+		f.Fatal(err)
+	}
+	seed, err := os.ReadFile(seedPath)
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(seed)
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > maxStoreBytes {
+			t.Skip()
+		}
+		path := filepath.Join(t.TempDir(), "candidate.wal")
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		store, err := Open(path, testKey())
+		if err != nil {
+			return
+		}
+		if err := store.Close(); err != nil {
+			t.Fatalf("opened fuzz store could not close cleanly: %v", err)
+		}
+	})
+}
+
 func TestEncryptedBatchPersistsAndReplays(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "data", "nekodb.wal")
 	s, err := Open(path, testKey())
