@@ -73,10 +73,11 @@ changes across collections sharing one store in a single WAL transaction.
 page and skips expired documents while advancing its cursor.
 
 The `datatype` package provides persistent signed 64-bit counters, bounded
-hashes, string sets, and byte lists. Mutations commit through the Store's
-validated transaction path, with stable idempotent results for counter,
-hash-delete, set membership, and list-pop operations. Sorted sets remain
-unimplemented.
+hashes, string sets, byte lists, and score-ordered sorted sets. Mutations commit
+through the Store's validated transaction path, with stable idempotent results
+for counter, hash-delete, set membership, list-pop, and sorted-set membership
+operations. These datatypes are currently local Go APIs and are not exposed by
+the protocol-v1 server or official network client.
 
 Not implemented yet: MVCC,
 in-place/automatic compaction and WAL pruning, live certificate/key rotation,

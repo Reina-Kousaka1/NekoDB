@@ -83,11 +83,23 @@ subsequent pushes or pops. Empty lists are represented by an absent key. Do
 not write directly to the reserved `_datatype/list/` or
 `_datatype/list-result/` key prefixes.
 
-## Remaining data types
+## Sorted sets
 
-Persistent sorted sets are not implemented yet. They must use
-transactional bounded operations and restart-recovery tests before being
-described as supported. NekoDB currently does not provide a general query
-planner or MVCC snapshots. Counters and hashes are local Go storage primitives
+`datatype.NewSortedSets(store)` creates a bounded persistent sorted-set view.
+`SortedSets.Add` inserts or updates a member's signed 64-bit score, `Remove`
+deletes a member, `Score` reads one score, `Members` returns all members, and
+`Range` selects entries using inclusive optional score bounds. Results are
+ordered by score and then UTF-8 member bytes. Range requests must choose a
+limit from 1 through 256; if more entries match, the method returns an error
+instead of silently truncating the result. Membership and score changes are
+idempotent by transaction ID, with replay results retained by the Store.
+Each set is limited to 256 members, with names/member values bounded to 192
+bytes. Malformed, duplicate, unsorted, and oversized records fail closed.
+Names should include application and guild scopes. Do not write directly to
+the reserved `_datatype/sorted-set/` or `_datatype/sorted-set-result/` key
+prefixes.
+
+NekoDB currently does not provide a general query planner or MVCC snapshots.
+Counters, hashes, sets, lists, and sorted sets are local Go storage primitives
 today; they are not yet exposed through the protocol-v1 server or official
 network client.
