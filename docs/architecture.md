@@ -77,6 +77,10 @@ and compatibility references only.
   one WAL transaction; repeated requests return the original result. Refunds
   cannot remove a member's last owned copy while it remains equipped; clear
   the slot and retry the refund with a new request ID.
+- Members can save up to ten named outfit presets per guild. Applying a preset
+  validates every item against the current allowlist and owned inventory, then
+  replaces all equipped slots with one idempotent WAL transaction. Preset
+  listing, saving, applying, and deletion never cross guild or user boundaries.
 - Experience awards atomically update the guild-scoped account, award history,
   and durable idempotency receipt. The configured award is fixed per event,
   and command definitions enforce at least a 60-second per-user cooldown.

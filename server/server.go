@@ -368,14 +368,14 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 	}
 	switch req.Operation {
 	case "health":
-		if req.Command != "" || req.TargetApplicationID != "" || req.Namespace != "" || req.Key != "" || req.GuildID != "" || req.UserID != "" || req.RecipientID != "" || req.ItemID != "" || req.Amount != 0 || len(req.Value) != 0 || req.IdempotencyKey != "" {
+		if req.Command != "" || req.TargetApplicationID != "" || req.Namespace != "" || req.Key != "" || req.GuildID != "" || req.UserID != "" || req.RecipientID != "" || req.ItemID != "" || req.Slot != "" || req.PresetAction != "" || req.PresetName != "" || req.Amount != 0 || len(req.Value) != 0 || req.IdempotencyKey != "" {
 			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 			return response
 		}
 		response.OK = true
 		return response
 	case "readiness", "stats":
-		if req.Command != "" || req.TargetApplicationID != "" || req.Key != "" || req.GuildID != "" || req.UserID != "" || req.RecipientID != "" || req.ItemID != "" || req.Amount != 0 || len(req.Value) != 0 || req.IdempotencyKey != "" {
+		if req.Command != "" || req.TargetApplicationID != "" || req.Key != "" || req.GuildID != "" || req.UserID != "" || req.RecipientID != "" || req.ItemID != "" || req.Slot != "" || req.PresetAction != "" || req.PresetName != "" || req.Amount != 0 || len(req.Value) != 0 || req.IdempotencyKey != "" {
 			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 			return response
 		}
@@ -465,7 +465,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		}
 		result, err := s.commands.Execute(command.Invocation{ApplicationID: appID, Namespace: req.Namespace,
 			Name: req.Command, GuildID: req.GuildID, UserID: req.UserID, RecipientID: req.RecipientID, ItemID: req.ItemID,
-			Slot:              req.Slot,
+			Slot: req.Slot, PresetAction: req.PresetAction, PresetName: req.PresetName,
 			PurchaseReference: req.PurchaseReference,
 			BankAction:        req.BankAction, Amount: req.Amount, ModerationAction: req.ModerationAction, ModerationPhase: req.ModerationPhase,
 			ModerationOutcome: req.ModerationOutcome, TargetID: req.TargetID,
@@ -492,6 +492,10 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 				response.Code, response.Message = "ALREADY_REFUNDED", "purchase was already refunded"
 			case errors.Is(err, economy.ErrItemEquipped):
 				response.Code, response.Message = "ITEM_EQUIPPED", "unequip this cosmetic item before refunding its last copy"
+			case errors.Is(err, economy.ErrWardrobePresetNotFound):
+				response.Code, response.Message = "PRESET_NOT_FOUND", "wardrobe preset is not available for this user"
+			case errors.Is(err, economy.ErrWardrobePresetLimit):
+				response.Code, response.Message = "LIMIT_REACHED", "wardrobe preset limit reached"
 			case errors.Is(err, economy.ErrOverflow), errors.Is(err, economy.ErrInventoryFull), errors.Is(err, storage.ErrLimit):
 				response.Code, response.Message = "LIMIT_REACHED", "economy or storage limit reached"
 			case errors.Is(err, storage.ErrTransactionConflict):
@@ -579,6 +583,26 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			response.CommandResult.WardrobeChange = &v1.WardrobeResult{GuildID: item.GuildID, UserID: item.UserID,
 				Slot: item.Slot, ItemID: item.ItemID, Name: item.Name, EquippedAt: item.EquippedAt,
 				DefinitionVersion: item.DefinitionVersion}
+		}
+		if result.WardrobePresets != nil {
+			response.CommandResult.WardrobePresets = make([]v1.WardrobePreset, len(result.WardrobePresets))
+			for i, preset := range result.WardrobePresets {
+				response.CommandResult.WardrobePresets[i] = v1.WardrobePreset{Name: preset.Name, SavedAt: preset.SavedAt,
+					Items: make([]v1.WardrobeItem, len(preset.Items))}
+				for j, item := range preset.Items {
+					response.CommandResult.WardrobePresets[i].Items[j] = v1.WardrobeItem{Slot: item.Slot, ItemID: item.ItemID,
+						Name: item.Name, EquippedAt: item.EquippedAt, DefinitionVersion: item.DefinitionVersion}
+				}
+			}
+		}
+		if result.WardrobePreset != nil {
+			preset := result.WardrobePreset
+			response.CommandResult.WardrobePreset = &v1.WardrobePresetResult{GuildID: preset.GuildID, UserID: preset.UserID,
+				Name: preset.Name, At: preset.At, Deleted: preset.Deleted, Items: make([]v1.WardrobeItem, len(preset.Items))}
+			for i, item := range preset.Items {
+				response.CommandResult.WardrobePreset.Items[i] = v1.WardrobeItem{Slot: item.Slot, ItemID: item.ItemID,
+					Name: item.Name, EquippedAt: item.EquippedAt, DefinitionVersion: item.DefinitionVersion}
+			}
 		}
 		if result.Experience != nil {
 			response.CommandResult.Experience = &v1.ExperienceResult{GuildID: result.Experience.GuildID,
@@ -829,25 +853,25 @@ func knownOperation(operation string) bool {
 }
 
 func validModerationHistoryRequest(req v1.Request) bool {
-	return req.Command == "" && req.TargetApplicationID == "" && req.Key == "" && req.Slot == "" && len(req.Value) == 0 &&
+	return req.Command == "" && req.TargetApplicationID == "" && req.Key == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && len(req.Value) == 0 &&
 		namespacePattern.MatchString(req.Namespace) && economyIDPattern.MatchString(req.GuildID) &&
 		req.UserID == "" && req.RecipientID == "" && req.ItemID == "" && req.PurchaseReference == "" &&
 		req.BankAction == "" && req.Amount == 0 && req.Limit >= 1 && req.Limit <= 20 && req.IdempotencyKey == ""
 }
 
 func validDataRequest(req v1.Request) bool {
-	return req.Command == "" && req.TargetApplicationID == "" && req.ItemID == "" && req.Slot == "" && namespacePattern.MatchString(req.Namespace) && keyPattern.MatchString(req.Key) && req.GuildID == "" &&
+	return req.Command == "" && req.TargetApplicationID == "" && req.ItemID == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && namespacePattern.MatchString(req.Namespace) && keyPattern.MatchString(req.Key) && req.GuildID == "" &&
 		req.UserID == "" && req.RecipientID == "" && req.Amount == 0
 }
 
 func validEconomyRequest(req v1.Request) bool {
-	return req.Command == "" && req.TargetApplicationID == "" && req.ItemID == "" && req.Slot == "" && namespacePattern.MatchString(req.Namespace) && req.Key == "" &&
+	return req.Command == "" && req.TargetApplicationID == "" && req.ItemID == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && namespacePattern.MatchString(req.Namespace) && req.Key == "" &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
 		req.RecipientID == "" && req.Amount == 0
 }
 
 func validEconomyTransferRequest(req v1.Request) bool {
-	return req.Command == "" && req.TargetApplicationID == "" && req.ItemID == "" && req.Slot == "" && namespacePattern.MatchString(req.Namespace) && req.Key == "" &&
+	return req.Command == "" && req.TargetApplicationID == "" && req.ItemID == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && namespacePattern.MatchString(req.Namespace) && req.Key == "" &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
 		economyIDPattern.MatchString(req.RecipientID) && req.UserID != req.RecipientID &&
 		req.Amount > 0 && req.IdempotencyKey != ""
@@ -855,7 +879,7 @@ func validEconomyTransferRequest(req v1.Request) bool {
 
 func validCommandRegistration(req v1.Request) bool {
 	return appIDPattern.MatchString(req.TargetApplicationID) && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) &&
-		req.ItemID == "" && req.Slot == "" && req.Key == "" && req.GuildID == "" && req.UserID == "" && req.RecipientID == "" && req.Amount == 0 &&
+		req.ItemID == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && req.Key == "" && req.GuildID == "" && req.UserID == "" && req.RecipientID == "" && req.Amount == 0 &&
 		req.ModerationAction == "" && req.TargetID == "" && req.Reason == "" && req.DurationMS == 0 &&
 		req.ModerationPhase == "" && req.ModerationOutcome == "" &&
 		req.BankAction == "" && req.IdempotencyKey == "" && len(req.Value) > 0 && len(req.Value) <= 8<<10
@@ -865,7 +889,7 @@ func validCommandExecution(req v1.Request) bool {
 	validModerationPhase := req.ModerationPhase == "" || req.ModerationPhase == "begin" || req.ModerationPhase == "complete"
 	validModerationOutcome := req.ModerationOutcome == "" || req.ModerationOutcome == "succeeded" ||
 		req.ModerationOutcome == "failed" || req.ModerationOutcome == "unknown"
-	return req.TargetApplicationID == "" && (req.ItemID == "" || productIDPattern.MatchString(req.ItemID)) && len(req.Slot) <= 16 && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) && req.Key == "" && len(req.Value) == 0 &&
+	return req.TargetApplicationID == "" && (req.ItemID == "" || productIDPattern.MatchString(req.ItemID)) && len(req.Slot) <= 16 && len(req.PresetAction) <= 8 && len(req.PresetName) <= 24 && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) && req.Key == "" && len(req.Value) == 0 &&
 		len(req.PurchaseReference) <= 64 &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
 		validModerationPhase && validModerationOutcome && len(req.BankAction) <= 8 && len(req.ModerationAction) <= 32 && len(req.TargetID) <= 64 &&

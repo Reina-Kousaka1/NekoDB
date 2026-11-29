@@ -223,6 +223,106 @@ func (c *Client) executeWardrobe(ctx context.Context, namespace, guildID, userID
 	return *response.CommandResult, nil
 }
 
+// WardrobePresets lists the member's saved, guild-scoped outfits.
+func (c *Client) WardrobePresets(ctx context.Context, namespace, guildID, userID, requestID string) ([]v1.WardrobePreset, error) {
+	result, err := c.executeWardrobePreset(ctx, namespace, guildID, userID, "list", "", requestID, "")
+	if err != nil {
+		return nil, err
+	}
+	return result.WardrobePresets, nil
+}
+
+// SaveWardrobePreset snapshots the member's current outfit with an idempotent write.
+func (c *Client) SaveWardrobePreset(ctx context.Context, namespace, guildID, userID, name, requestID, idempotencyKey string) (v1.WardrobePresetResult, bool, error) {
+	result, err := c.executeWardrobePreset(ctx, namespace, guildID, userID, "save", name, requestID, idempotencyKey)
+	if err != nil || result.WardrobePreset == nil {
+		return v1.WardrobePresetResult{}, false, errOrFrame(err)
+	}
+	return *result.WardrobePreset, result.Duplicate, nil
+}
+
+// ApplyWardrobePreset atomically equips a saved outfit after server-side ownership checks.
+func (c *Client) ApplyWardrobePreset(ctx context.Context, namespace, guildID, userID, name, requestID, idempotencyKey string) (v1.WardrobePresetResult, bool, error) {
+	result, err := c.executeWardrobePreset(ctx, namespace, guildID, userID, "apply", name, requestID, idempotencyKey)
+	if err != nil || result.WardrobePreset == nil {
+		return v1.WardrobePresetResult{}, false, errOrFrame(err)
+	}
+	return *result.WardrobePreset, result.Duplicate, nil
+}
+
+// DeleteWardrobePreset removes a saved outfit with an idempotent write.
+func (c *Client) DeleteWardrobePreset(ctx context.Context, namespace, guildID, userID, name, requestID, idempotencyKey string) (v1.WardrobePresetResult, bool, error) {
+	result, err := c.executeWardrobePreset(ctx, namespace, guildID, userID, "delete", name, requestID, idempotencyKey)
+	if err != nil || result.WardrobePreset == nil {
+		return v1.WardrobePresetResult{}, false, errOrFrame(err)
+	}
+	return *result.WardrobePreset, result.Duplicate, nil
+}
+
+func (c *Client) executeWardrobePreset(ctx context.Context, namespace, guildID, userID, action, name, requestID, idempotencyKey string) (v1.CommandResult, error) {
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "command-execute",
+		Command: "wardrobe", Namespace: namespace, GuildID: guildID, UserID: userID,
+		PresetAction: action, PresetName: name, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.CommandResult{}, err
+	}
+	if !response.OK || response.CommandResult == nil || response.CommandResult.Name != "wardrobe" || response.CommandResult.Kind != "boutique.wardrobe.v1" {
+		return v1.CommandResult{}, fmt.Errorf("NekoDB wardrobe preset request was rejected: %s", response.Code)
+	}
+	result := response.CommandResult
+	if action == "list" {
+		if result.WardrobePresets == nil || result.WardrobePreset != nil || len(result.WardrobePresets) > 10 {
+			return v1.CommandResult{}, v1.ErrInvalidFrame
+		}
+		for i, preset := range result.WardrobePresets {
+			if !validWardrobePresetName(preset.Name) || preset.SavedAt.IsZero() || !validWardrobeEntries(preset.Items) ||
+				(i > 0 && result.WardrobePresets[i-1].Name >= preset.Name) {
+				return v1.CommandResult{}, v1.ErrInvalidFrame
+			}
+		}
+		return *result, nil
+	}
+	if result.WardrobePreset == nil || result.WardrobePresets != nil || result.WardrobePreset.GuildID != guildID ||
+		result.WardrobePreset.UserID != userID || result.WardrobePreset.Name != name || result.WardrobePreset.At.IsZero() ||
+		result.WardrobePreset.Deleted != (action == "delete") || !validWardrobeEntries(result.WardrobePreset.Items) {
+		return v1.CommandResult{}, v1.ErrInvalidFrame
+	}
+	return *result, nil
+}
+
+func validWardrobePresetName(value string) bool {
+	if len(value) == 0 || len(value) > 24 || value[0] < 'a' || value[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(value); i++ {
+		c := value[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func validWardrobeEntries(items []v1.WardrobeItem) bool {
+	if len(items) > 16 {
+		return false
+	}
+	for i, item := range items {
+		if !validWardrobeSlot(item.Slot) || !validWardrobeItemID(item.ItemID) || !validWardrobeName(item.Name) || item.EquippedAt.IsZero() ||
+			(i > 0 && items[i-1].Slot >= item.Slot) {
+			return false
+		}
+	}
+	return true
+}
+
+func errOrFrame(err error) error {
+	if err != nil {
+		return err
+	}
+	return v1.ErrInvalidFrame
+}
+
 func validWardrobeSlot(value string) bool {
 	if len(value) == 0 || len(value) > 16 || value[0] < 'a' || value[0] > 'z' {
 		return false

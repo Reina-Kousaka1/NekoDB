@@ -326,6 +326,32 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil || len(wardrobeItems) != 1 || wardrobeItems[0].Slot != "accessory" {
 		t.Fatalf("wardrobe view=%+v err=%v", wardrobeItems, err)
 	}
+	savedPreset, duplicate, err := db.SaveWardrobePreset(ctx, "test", "guild-command", "user-command", "tea-time",
+		"preset-save-1", "preset-save-1")
+	if err != nil || duplicate || savedPreset.Name != "tea-time" || len(savedPreset.Items) != 1 {
+		t.Fatalf("saved wardrobe preset=%+v duplicate=%v err=%v", savedPreset, duplicate, err)
+	}
+	presets, err := db.WardrobePresets(ctx, "test", "guild-command", "user-command", "preset-list-1")
+	if err != nil || len(presets) != 1 || presets[0].Name != "tea-time" || len(presets[0].Items) != 1 {
+		t.Fatalf("wardrobe presets=%+v err=%v", presets, err)
+	}
+	if _, _, err := db.SetWardrobeSlot(ctx, "test", "guild-command", "user-command", "accessory", "",
+		"wardrobe-clear-for-preset", "wardrobe-clear-for-preset"); err != nil {
+		t.Fatal(err)
+	}
+	appliedPreset, duplicate, err := db.ApplyWardrobePreset(ctx, "test", "guild-command", "user-command", "tea-time",
+		"preset-apply-1", "preset-apply-1")
+	if err != nil || duplicate || appliedPreset.Name != "tea-time" || len(appliedPreset.Items) != 1 || appliedPreset.Items[0].ItemID != "tea-cup" {
+		t.Fatalf("applied wardrobe preset=%+v duplicate=%v err=%v", appliedPreset, duplicate, err)
+	}
+	_, duplicate, err = db.ApplyWardrobePreset(ctx, "test", "guild-command", "user-command", "tea-time",
+		"preset-apply-replay", "preset-apply-1")
+	if err != nil || !duplicate {
+		t.Fatalf("wardrobe preset replay duplicate=%v err=%v", duplicate, err)
+	}
+	if _, err := db.WardrobePresets(ctx, "test", "guild-other", "user-command", "preset-other-guild"); err != nil {
+		t.Fatal(err)
+	}
 	emptyWardrobe, err := db.Wardrobe(ctx, "test", "guild-command", "user-without-outfit", "wardrobe-view-empty")
 	if err != nil || len(emptyWardrobe) != 0 {
 		t.Fatalf("empty wardrobe=%+v err=%v", emptyWardrobe, err)

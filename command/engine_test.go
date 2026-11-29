@@ -114,6 +114,31 @@ func TestWardrobeCommandRequiresGuildOwnershipAndPersistsEquipment(t *testing.T)
 	if err != nil || len(view.Wardrobe) != 1 || view.Wardrobe[0].Slot != "head" {
 		t.Fatalf("wardrobe view = %+v, err=%v", view, err)
 	}
+	save := Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "wardrobe", GuildID: "guild-1", UserID: "user-1",
+		PresetAction: "save", PresetName: "evening", IdempotencyKey: "save-evening"}
+	saved, err := engine.Execute(save)
+	if err != nil || saved.WardrobePreset == nil || len(saved.WardrobePreset.Items) != 1 {
+		t.Fatalf("saved outfit = %+v, err=%v", saved, err)
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "wardrobe", GuildID: "guild-1",
+		UserID: "user-1", Slot: "head", IdempotencyKey: "clear-before-apply"}); err != nil {
+		t.Fatal(err)
+	}
+	apply := Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "wardrobe", GuildID: "guild-1", UserID: "user-1",
+		PresetAction: "apply", PresetName: "evening", IdempotencyKey: "apply-evening"}
+	applied, err := engine.Execute(apply)
+	if err != nil || applied.WardrobePreset == nil || len(applied.WardrobePreset.Items) != 1 || applied.WardrobePreset.Items[0].ItemID != "moon-bow" {
+		t.Fatalf("applied outfit = %+v, err=%v", applied, err)
+	}
+	applyReplay, err := engine.Execute(apply)
+	if err != nil || !applyReplay.Duplicate || applyReplay.WardrobePreset == nil {
+		t.Fatalf("applied outfit replay = %+v, err=%v", applyReplay, err)
+	}
+	listed, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "wardrobe", GuildID: "guild-1",
+		UserID: "user-1", PresetAction: "list"})
+	if err != nil || len(listed.WardrobePresets) != 1 || listed.WardrobePresets[0].Name != "evening" {
+		t.Fatalf("outfit list = %+v, err=%v", listed, err)
+	}
 	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "boutique", Name: "wardrobe", GuildID: "guild-2",
 		UserID: "user-1", Slot: "head", ItemID: "moon-bow", IdempotencyKey: "equip-other-guild"}); !errors.Is(err, economy.ErrItemNotOwned) {
 		t.Fatalf("cross-guild equip error = %v", err)

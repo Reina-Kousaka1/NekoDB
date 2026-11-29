@@ -114,6 +114,14 @@ A refund that would remove a member's last owned copy of an equipped item is
 rejected with `ITEM_EQUIPPED`. Clearing the slot and submitting the refund with
 a new idempotency key permits the operation.
 
+Preset operations use `preset_action` (`list`, `save`, `apply`, or `delete`)
+and a bounded lowercase `preset_name`. Each guild member can retain up to ten
+presets, each containing at most 16 slots. Applying validates each saved item
+against the current allowlist and inventory, then replaces all equipped slots
+atomically. Mutating preset operations require an idempotency key; a replay
+returns the original structured result. Empty list responses are encoded as
+`wardrobe_presets: []`.
+
 The `moderation.case.v1` definition accepts a typed action, target ID, optional
 reason, and timeout duration. The legacy invocation records an already
 confirmed outcome. New callers can use `moderation_phase: "begin"` to reserve

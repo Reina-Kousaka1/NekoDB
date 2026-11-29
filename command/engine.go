@@ -110,6 +110,8 @@ type Invocation struct {
 	RecipientID       string
 	ItemID            string
 	Slot              string
+	PresetAction      string
+	PresetName        string
 	PurchaseReference string
 	BankAction        string
 	Amount            int64
@@ -124,24 +126,26 @@ type Invocation struct {
 
 // Result is a typed result for one executed command definition.
 type Result struct {
-	Name              string                    `json:"name"`
-	DefinitionVersion uint64                    `json:"definition_version"`
-	Kind              string                    `json:"kind"`
-	Duplicate         bool                      `json:"duplicate,omitempty"`
-	Daily             *economy.DailyResult      `json:"daily,omitempty"`
-	Balance           *int64                    `json:"balance,omitempty"`
-	Transfer          *economy.TransferResult   `json:"transfer,omitempty"`
-	Bank              *economy.BankResult       `json:"bank,omitempty"`
-	Reward            *economy.RewardResult     `json:"reward,omitempty"`
-	Profile           *economy.Profile          `json:"profile,omitempty"`
-	Purchase          *economy.PurchaseResult   `json:"purchase,omitempty"`
-	Refund            *economy.RefundResult     `json:"refund,omitempty"`
-	Inventory         []economy.InventoryEntry  `json:"inventory,omitempty"`
-	Catalog           []CatalogEntry            `json:"catalog,omitempty"`
-	Experience        *economy.ExperienceResult `json:"experience,omitempty"`
-	ModerationCase    *moderation.Case          `json:"moderation_case,omitempty"`
-	Wardrobe          []economy.WardrobeEntry   `json:"wardrobe,omitempty"`
-	WardrobeChange    *economy.WardrobeResult   `json:"wardrobe_change,omitempty"`
+	Name              string                        `json:"name"`
+	DefinitionVersion uint64                        `json:"definition_version"`
+	Kind              string                        `json:"kind"`
+	Duplicate         bool                          `json:"duplicate,omitempty"`
+	Daily             *economy.DailyResult          `json:"daily,omitempty"`
+	Balance           *int64                        `json:"balance,omitempty"`
+	Transfer          *economy.TransferResult       `json:"transfer,omitempty"`
+	Bank              *economy.BankResult           `json:"bank,omitempty"`
+	Reward            *economy.RewardResult         `json:"reward,omitempty"`
+	Profile           *economy.Profile              `json:"profile,omitempty"`
+	Purchase          *economy.PurchaseResult       `json:"purchase,omitempty"`
+	Refund            *economy.RefundResult         `json:"refund,omitempty"`
+	Inventory         []economy.InventoryEntry      `json:"inventory,omitempty"`
+	Catalog           []CatalogEntry                `json:"catalog,omitempty"`
+	Experience        *economy.ExperienceResult     `json:"experience,omitempty"`
+	ModerationCase    *moderation.Case              `json:"moderation_case,omitempty"`
+	Wardrobe          []economy.WardrobeEntry       `json:"wardrobe,omitempty"`
+	WardrobeChange    *economy.WardrobeResult       `json:"wardrobe_change,omitempty"`
+	WardrobePresets   []economy.WardrobePreset      `json:"wardrobe_presets,omitempty"`
+	WardrobePreset    *economy.WardrobePresetResult `json:"wardrobe_preset,omitempty"`
 }
 
 // Engine stores command definitions and delegates execution only to its
@@ -317,7 +321,7 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 	if !definition.Enabled {
 		return Result{}, ErrDisabled
 	}
-	if definition.Kind != KindWardrobe && invocation.Slot != "" {
+	if definition.Kind != KindWardrobe && (invocation.Slot != "" || invocation.PresetAction != "" || invocation.PresetName != "") {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindModerationCase && (invocation.ModerationAction != "" || invocation.ModerationPhase != "" ||
@@ -380,8 +384,54 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		result.Inventory = inventory
 	case KindWardrobe:
 		if invocation.RecipientID != "" || invocation.Amount != 0 || invocation.PurchaseReference != "" ||
-			invocation.BankAction != "" || invocation.IdempotencyKey == "" && (invocation.Slot != "" || invocation.ItemID != "") ||
-			invocation.IdempotencyKey != "" && invocation.Slot == "" {
+			invocation.BankAction != "" {
+			return Result{}, ErrInvalid
+		}
+		if invocation.PresetAction != "" {
+			if invocation.Slot != "" || invocation.ItemID != "" || invocation.RecipientID != "" || invocation.Amount != 0 {
+				return Result{}, ErrInvalid
+			}
+			switch invocation.PresetAction {
+			case "list":
+				if invocation.PresetName != "" || invocation.IdempotencyKey != "" {
+					return Result{}, ErrInvalid
+				}
+				result.WardrobePresets, err = economyEngine.ListWardrobePresets(invocation.GuildID, invocation.UserID)
+			case "save":
+				if !safePresetName(invocation.PresetName) || !identifier.MatchString(invocation.IdempotencyKey) {
+					return Result{}, ErrInvalid
+				}
+				var change economy.WardrobePresetResult
+				change, err = economyEngine.SaveWardrobePreset(invocation.GuildID, invocation.UserID, invocation.PresetName, invocation.IdempotencyKey)
+				result.Duplicate, result.WardrobePreset = change.Duplicate, &change
+			case "delete":
+				if !safePresetName(invocation.PresetName) || !identifier.MatchString(invocation.IdempotencyKey) {
+					return Result{}, ErrInvalid
+				}
+				var change economy.WardrobePresetResult
+				change, err = economyEngine.DeleteWardrobePreset(invocation.GuildID, invocation.UserID, invocation.PresetName, invocation.IdempotencyKey)
+				result.Duplicate, result.WardrobePreset = change.Duplicate, &change
+			case "apply":
+				if !safePresetName(invocation.PresetName) || !identifier.MatchString(invocation.IdempotencyKey) {
+					return Result{}, ErrInvalid
+				}
+				allowed := make([]economy.WardrobeEntry, len(definition.Products))
+				for i, product := range definition.Products {
+					allowed[i] = economy.WardrobeEntry{Slot: product.Slot, ItemID: product.ID, Name: product.Name}
+				}
+				var change economy.WardrobePresetResult
+				change, err = economyEngine.ApplyWardrobePreset(invocation.GuildID, invocation.UserID, invocation.PresetName,
+					invocation.IdempotencyKey, allowed, definition.Version)
+				result.Duplicate, result.WardrobePreset = change.Duplicate, &change
+			default:
+				return Result{}, ErrInvalid
+			}
+			if err != nil {
+				return Result{}, err
+			}
+			break
+		}
+		if invocation.PresetName != "" {
 			return Result{}, ErrInvalid
 		}
 		if invocation.Slot == "" {
@@ -565,6 +615,19 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		return Result{}, storage.ErrCorrupt
 	}
 	return result, nil
+}
+
+func safePresetName(name string) bool {
+	if len(name) == 0 || len(name) > 24 || name[0] < 'a' || name[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		c := name[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 func definitionKey(applicationID, namespace, name string) string {

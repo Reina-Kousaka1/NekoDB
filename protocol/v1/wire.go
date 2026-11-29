@@ -35,6 +35,8 @@ type Request struct {
 	RecipientID         string `json:"recipient_id,omitempty"`
 	ItemID              string `json:"item_id,omitempty"`
 	Slot                string `json:"slot,omitempty"`
+	PresetAction        string `json:"preset_action,omitempty"`
+	PresetName          string `json:"preset_name,omitempty"`
 	PurchaseReference   string `json:"purchase_reference,omitempty"`
 	BankAction          string `json:"bank_action,omitempty"`
 	Amount              int64  `json:"amount,omitempty"`
@@ -92,24 +94,26 @@ type CatalogProduct struct {
 
 // CommandResult is the typed result of executing one stored command definition.
 type CommandResult struct {
-	Name              string            `json:"name"`
-	DefinitionVersion uint64            `json:"definition_version"`
-	Kind              string            `json:"kind"`
-	Duplicate         bool              `json:"duplicate,omitempty"`
-	Daily             *DailyResult      `json:"daily,omitempty"`
-	Balance           *int64            `json:"balance,omitempty"`
-	Transfer          *TransferResult   `json:"transfer,omitempty"`
-	Reward            *RewardResult     `json:"reward,omitempty"`
-	Profile           *ProfileResult    `json:"profile,omitempty"`
-	Purchase          *PurchaseResult   `json:"purchase,omitempty"`
-	Refund            *RefundResult     `json:"refund,omitempty"`
-	Inventory         []InventoryItem   `json:"inventory,omitempty"`
-	Catalog           []CatalogProduct  `json:"catalog,omitempty"`
-	Experience        *ExperienceResult `json:"experience,omitempty"`
-	ModerationCase    *ModerationCase   `json:"moderation_case,omitempty"`
-	Bank              *BankResult       `json:"bank,omitempty"`
-	Wardrobe          []WardrobeItem    `json:"wardrobe"`
-	WardrobeChange    *WardrobeResult   `json:"wardrobe_change,omitempty"`
+	Name              string                `json:"name"`
+	DefinitionVersion uint64                `json:"definition_version"`
+	Kind              string                `json:"kind"`
+	Duplicate         bool                  `json:"duplicate,omitempty"`
+	Daily             *DailyResult          `json:"daily,omitempty"`
+	Balance           *int64                `json:"balance,omitempty"`
+	Transfer          *TransferResult       `json:"transfer,omitempty"`
+	Reward            *RewardResult         `json:"reward,omitempty"`
+	Profile           *ProfileResult        `json:"profile,omitempty"`
+	Purchase          *PurchaseResult       `json:"purchase,omitempty"`
+	Refund            *RefundResult         `json:"refund,omitempty"`
+	Inventory         []InventoryItem       `json:"inventory,omitempty"`
+	Catalog           []CatalogProduct      `json:"catalog,omitempty"`
+	Experience        *ExperienceResult     `json:"experience,omitempty"`
+	ModerationCase    *ModerationCase       `json:"moderation_case,omitempty"`
+	Bank              *BankResult           `json:"bank,omitempty"`
+	Wardrobe          []WardrobeItem        `json:"wardrobe"`
+	WardrobeChange    *WardrobeResult       `json:"wardrobe_change,omitempty"`
+	WardrobePresets   []WardrobePreset      `json:"wardrobe_presets"`
+	WardrobePreset    *WardrobePresetResult `json:"wardrobe_preset,omitempty"`
 }
 
 // WardrobeItem is one equipped cosmetic item in a guild-scoped slot.
@@ -130,6 +134,23 @@ type WardrobeResult struct {
 	Name              string    `json:"name,omitempty"`
 	EquippedAt        time.Time `json:"equipped_at"`
 	DefinitionVersion uint64    `json:"definition_version,omitempty"`
+}
+
+// WardrobePreset is a saved outfit scoped to one guild member.
+type WardrobePreset struct {
+	Name    string         `json:"name"`
+	Items   []WardrobeItem `json:"items"`
+	SavedAt time.Time      `json:"saved_at"`
+}
+
+// WardrobePresetResult is the durable result of one preset operation.
+type WardrobePresetResult struct {
+	GuildID string         `json:"guild_id"`
+	UserID  string         `json:"user_id"`
+	Name    string         `json:"name"`
+	Items   []WardrobeItem `json:"items"`
+	At      time.Time      `json:"at"`
+	Deleted bool           `json:"deleted,omitempty"`
 }
 
 // ModerationCaseStatus is the durable external-action state of a moderation case.
@@ -283,7 +304,7 @@ func ValidateRequest(req Request) error {
 		req.Operation == "" || len(req.Operation) > 32 || len(req.Command) > 32 || len(req.TargetApplicationID) > maxNameBytes || len(req.Namespace) > maxNameBytes ||
 		len(req.Key) > maxKeyBytes || len(req.GuildID) > maxNameBytes || len(req.UserID) > maxNameBytes ||
 		len(req.RecipientID) > maxNameBytes ||
-		len(req.ItemID) > 32 || len(req.Slot) > 16 || len(req.BankAction) > 8 ||
+		len(req.ItemID) > 32 || len(req.Slot) > 16 || len(req.PresetAction) > 8 || len(req.PresetName) > 24 || len(req.BankAction) > 8 ||
 		req.Limit < 0 || req.Limit > 20 ||
 		len(req.ModerationAction) > 32 || len(req.ModerationPhase) > 16 || len(req.ModerationOutcome) > 16 ||
 		len(req.TargetID) > maxNameBytes || len(req.Reason) > 512 || req.DurationMS < 0 ||
