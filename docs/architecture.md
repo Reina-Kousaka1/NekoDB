@@ -9,6 +9,11 @@ and compatibility references only.
 ## Implemented now
 
 - A local append-only storage file with an authenticated format header.
+- The `datatype` package offers bounded persistent signed counters and hashes
+  on top of the Store's transactional WAL. Counter increments and hash writes
+  commit with durable idempotency receipts; hash deletion preserves its
+  original boolean result for retries. These local primitives are not yet
+  exposed through protocol v1.
 - AES-256-GCM encrypted records and HKDF-SHA-256-derived encryption and header
   authentication keys using Go's standard cryptography packages.
 - Each WAL frame stores one batch transaction. The sequence is authenticated

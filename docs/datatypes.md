@@ -42,9 +42,27 @@ first execution. The storage contract acknowledges a commit only after the WAL
 frame sync succeeds; if append or sync outcome is uncertain, the Store requires
 reopening before another write.
 
+## Hashes
+
+`datatype.NewHashes(store)` creates a bounded hash view. `Hashes.Set` stores a
+field value, `Hashes.Get` reads a copy, `Hashes.Entries` returns a deep copy of
+all fields, and `Hashes.Delete` removes a field. Field maps are limited to 128
+fields, 64 KiB per value, and 1 MiB of encoded JSON per hash. Field names use
+the same UTF-8, control-character, and byte-length checks as counter names.
+Each `Set` and `Delete` uses a durable idempotency receipt. Delete also stores
+its boolean result atomically, so replay reports whether the field existed at
+the original commit even if later updates changed the hash. Malformed,
+duplicate-field, or oversized records fail closed.
+
+Names should include application and guild scopes, for example
+`app/nekotori/guild/456/profile`. Applications must not write directly to the
+reserved `_datatype/hash/` or `_datatype/hash-result/` key prefixes.
+
 ## Remaining data types
 
-Persistent hashes, lists, sets, and sorted sets are not implemented yet. They
-must use transactional bounded operations and restart-recovery tests before
-being described as supported. NekoDB currently does not provide a general
-query planner or MVCC snapshots.
+Persistent lists, sets, and sorted sets are not implemented yet. They must use
+transactional bounded operations and restart-recovery tests before being
+described as supported. NekoDB currently does not provide a general query
+planner or MVCC snapshots. Counters and hashes are local Go storage primitives
+today; they are not yet exposed through the protocol-v1 server or official
+network client.
