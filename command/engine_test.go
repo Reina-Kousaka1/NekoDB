@@ -30,6 +30,7 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "profile", Version: 1, Kind: KindProfile, Enabled: true},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "tea-cup", Name: "Tea Cup", Price: 25}}},
 		{Name: "inventory", Version: 1, Kind: KindInventory, Enabled: true},
+		{Name: "refund", Version: 1, Kind: KindRefund, Enabled: true},
 		{Name: "experience", Version: 1, Kind: KindExperience, Enabled: true, RewardAmount: 10, CooldownMS: 60000},
 		{Name: "pay", Version: 1, Kind: KindTransfer, Enabled: true},
 		{Name: "moderation-case", Version: 1, Kind: KindModerationCase, Enabled: true},
@@ -154,7 +155,8 @@ func TestCatalogPurchaseAndInventoryCommandsAreVersionedAndGuildScoped(t *testin
 	shop := Definition{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true,
 		Products: []Product{{ID: "tea-cup", Name: "Wonderland Tea Cup", Price: 30}, {ID: "storybook", Name: "Story Book", Price: 50}}}
 	inventoryDefinition := Definition{Name: "inventory", Version: 1, Kind: KindInventory, Enabled: true}
-	for _, definition := range []Definition{daily, balanceDefinition, shop, inventoryDefinition} {
+	refundDefinition := Definition{Name: "refund", Version: 1, Kind: KindRefund, Enabled: true}
+	for _, definition := range []Definition{daily, balanceDefinition, shop, inventoryDefinition, refundDefinition} {
 		if _, err := engine.PutDefinition("nekotori", "economy", definition); err != nil {
 			t.Fatal(err)
 		}
@@ -180,6 +182,7 @@ func TestCatalogPurchaseAndInventoryCommandsAreVersionedAndGuildScoped(t *testin
 		UserID: "user-1", ItemID: "tea-cup", IdempotencyKey: "buy-1"}
 	purchased, err := engine.Execute(invocation)
 	if err != nil || purchased.Purchase == nil || purchased.Purchase.Price != 30 || purchased.Purchase.Balance != 70 ||
+		purchased.Purchase.Reference != "buy-1" ||
 		purchased.Purchase.Quantity != 1 || purchased.DefinitionVersion != 1 {
 		t.Fatalf("purchase=%+v err=%v", purchased, err)
 	}
@@ -187,13 +190,28 @@ func TestCatalogPurchaseAndInventoryCommandsAreVersionedAndGuildScoped(t *testin
 	if err != nil || !replayed.Duplicate || replayed.Purchase == nil || replayed.Purchase.Balance != 70 || replayed.Purchase.Quantity != 1 {
 		t.Fatalf("purchase replay=%+v err=%v", replayed, err)
 	}
+	refundInvocation := Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "refund", GuildID: "guild-1",
+		UserID: "user-1", PurchaseReference: purchased.Purchase.Reference, IdempotencyKey: "refund-1"}
+	refunded, err := engine.Execute(refundInvocation)
+	if err != nil || refunded.Refund == nil || refunded.Refund.Amount != 30 || refunded.Refund.Balance != 100 ||
+		refunded.Refund.Quantity != 0 || refunded.DefinitionVersion != 1 {
+		t.Fatalf("refund=%+v err=%v", refunded, err)
+	}
+	refundReplay, err := engine.Execute(refundInvocation)
+	if err != nil || !refundReplay.Duplicate || refundReplay.Refund == nil || refundReplay.Refund.Balance != 100 {
+		t.Fatalf("refund replay=%+v err=%v", refundReplay, err)
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "refund", GuildID: "guild-1",
+		UserID: "user-1", PurchaseReference: purchased.Purchase.Reference, IdempotencyKey: "refund-2"}); !errors.Is(err, economy.ErrAlreadyRefunded) {
+		t.Fatalf("second refund error=%v", err)
+	}
 	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "buy", GuildID: "guild-1",
 		UserID: "user-1", ItemID: "unknown", IdempotencyKey: "buy-unknown"}); !errors.Is(err, economy.ErrItemNotFound) {
 		t.Fatalf("unconfigured catalog item error=%v", err)
 	}
 	items, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "inventory",
 		GuildID: "guild-1", UserID: "user-1"})
-	if err != nil || len(items.Inventory) != 1 || items.Inventory[0] != (economy.InventoryEntry{ItemID: "tea-cup", Quantity: 1}) {
+	if err != nil || len(items.Inventory) != 0 {
 		t.Fatalf("inventory result=%+v err=%v", items, err)
 	}
 	otherGuild, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "inventory",

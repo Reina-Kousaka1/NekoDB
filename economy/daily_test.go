@@ -396,6 +396,98 @@ func TestConcurrentPurchaseWithSameKeyDebitsOnce(t *testing.T) {
 	}
 }
 
+func TestRefundIsAtomicGuildScopedAndIdempotentAcrossRestart(t *testing.T) {
+	now := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "refund.wal")
+	store, engine := openTestEngine(t, path, &now)
+	if _, err := engine.ClaimDaily("guild-1", "user-1", "refund-seed"); err != nil {
+		t.Fatal(err)
+	}
+	purchase, err := engine.Purchase("guild-1", "user-1", "purchase-reference-1", PurchaseConfig{
+		ItemID: "tea-cup", Name: "Tea Cup", Price: 35, DefinitionVersion: 1})
+	if err != nil || purchase.Reference != "purchase-reference-1" || purchase.Balance != 65 || purchase.Quantity != 1 {
+		t.Fatalf("purchase=%+v err=%v", purchase, err)
+	}
+	first, err := engine.Refund("guild-1", "user-1", purchase.Reference, "refund-request-1")
+	if err != nil || first.Duplicate || first.Amount != 35 || first.Balance != 100 || first.Quantity != 0 || first.ItemID != "tea-cup" {
+		t.Fatalf("first refund=%+v err=%v", first, err)
+	}
+	replay, err := engine.Refund("guild-1", "user-1", purchase.Reference, "refund-request-1")
+	if err != nil || !replay.Duplicate || replay != firstWithDuplicate(first) {
+		t.Fatalf("refund replay=%+v err=%v", replay, err)
+	}
+	if _, err := engine.Refund("guild-1", "user-1", purchase.Reference, "refund-request-2"); !errors.Is(err, ErrAlreadyRefunded) {
+		t.Fatalf("second refund error=%v", err)
+	}
+	if _, err := engine.Refund("guild-2", "user-1", purchase.Reference, "refund-other-guild"); !errors.Is(err, ErrPurchaseNotFound) {
+		t.Fatalf("cross-guild refund error=%v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopenedStore, reopened := openTestEngine(t, path, &now)
+	defer reopenedStore.Close()
+	profile, err := reopened.GetProfile("guild-1", "user-1")
+	if err != nil || profile.Balance != 100 {
+		t.Fatalf("restored profile=%+v err=%v", profile, err)
+	}
+	inventory, err := reopened.Inventory("guild-1", "user-1")
+	if err != nil || len(inventory) != 0 {
+		t.Fatalf("restored inventory=%+v err=%v", inventory, err)
+	}
+	postRestartReplay, err := reopened.Refund("guild-1", "user-1", purchase.Reference, "refund-request-1")
+	if err != nil || !postRestartReplay.Duplicate || postRestartReplay.Balance != 100 || postRestartReplay.Quantity != 0 {
+		t.Fatalf("post-restart replay=%+v err=%v", postRestartReplay, err)
+	}
+}
+
+func firstWithDuplicate(result RefundResult) RefundResult {
+	result.Duplicate = true
+	return result
+}
+
+func TestConcurrentRefundsCannotDoubleCredit(t *testing.T) {
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "refund-concurrent.wal"), &now)
+	defer store.Close()
+	if _, err := engine.ClaimDaily("guild", "user", "concurrent-refund-seed"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Purchase("guild", "user", "purchase-ref", PurchaseConfig{ItemID: "cup", Name: "Cup", Price: 40, DefinitionVersion: 1}); err != nil {
+		t.Fatal(err)
+	}
+	const workers = 16
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	succeeded := 0
+	duplicates := 0
+	var failures []error
+	for i := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := engine.Refund("guild", "user", "purchase-ref", fmt.Sprintf("refund-%d", i))
+			mu.Lock()
+			defer mu.Unlock()
+			if err == nil {
+				succeeded++
+			} else if errors.Is(err, ErrAlreadyRefunded) {
+				duplicates++
+			} else {
+				failures = append(failures, err)
+			}
+		}()
+	}
+	wg.Wait()
+	profile, err := engine.GetProfile("guild", "user")
+	inventory, inventoryErr := engine.Inventory("guild", "user")
+	if succeeded != 1 || duplicates != workers-1 || len(failures) != 0 || err != nil || inventoryErr != nil ||
+		profile.Balance != 100 || len(inventory) != 0 {
+		t.Fatalf("success=%d already-refunded=%d failures=%v profile=%+v inventory=%+v errors=%v/%v",
+			succeeded, duplicates, failures, profile, inventory, err, inventoryErr)
+	}
+}
+
 func TestExperienceAwardIsGuildScopedCooldownSafeAndIdempotentAcrossRestart(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	path := filepath.Join(t.TempDir(), "experience.wal")

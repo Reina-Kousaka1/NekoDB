@@ -32,7 +32,7 @@ It is an early development protocol, not a stable compatibility promise.
 | `economy-daily` | authorized application namespace, `guild_id`, `user_id`, idempotency key | Atomically updates balance, daily history and durable claim result. |
 | `economy-transfer` | authorized application namespace, `guild_id`, `user_id`, `recipient_id`, positive `amount`, idempotency key | Atomically debits one wallet, credits another, and records transfer history and result. |
 | `command-register` | admin-granted namespace, target application ID, command name, versioned definition JSON | Atomically installs or updates one allowlisted data-only command definition. Definition version and content form its idempotency identity. |
-| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases require `item_id`; mutating operations require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog reads and purchases, inventory reads, or moderation-case recording. |
+| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases require `item_id`; refunds require `purchase_reference`; mutating operations require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog reads and purchases, inventory reads, one-time purchase refunds, or moderation-case recording. |
 
 The application namespace is checked against the principal policy; Discord
 guild and user identifiers are separate fields and remain strings. Economy
@@ -59,6 +59,15 @@ guild-scoped item quantity, records history, and stores its idempotency receipt
 in one transaction. Replaying the same item and key returns the original
 receipt; using that key for a different item is rejected. Product names use a
 restricted plain-text character set to prevent mentions and markup injection.
+The purchase reference is the original purchase idempotency key and is returned
+with the receipt. `economy.refund.v1` accepts that reference only for the same
+guild, application namespace, and user. It atomically credits the original
+price, decrements one matching inventory unit, and records refund history,
+idempotency receipt, and a permanent one-refund marker. Replaying the same
+refund key returns its original result; a different key cannot refund the same
+purchase again. A reference is not a bearer credential: callers are still
+scoped by their authenticated application identity and the supplied guild/user.
+Refunds are not available through the legacy `economy-purchase` operation.
 The `economy.inventory.v1` command reads a consistent, sorted inventory with
 at most 64 distinct item IDs. Reaching that bound fails closed; entries are
 never silently truncated. Purchases and inventory are isolated by application,

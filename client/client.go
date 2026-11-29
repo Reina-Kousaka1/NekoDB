@@ -242,6 +242,33 @@ func (c *Client) ExecuteCatalog(ctx context.Context, namespace, name, guildID, u
 	return result.Catalog, nil
 }
 
+// Refund reverses the caller's purchase in one guild. The purchase reference
+// identifies the original purchase request; idempotencyKey must remain stable
+// when resolving an unknown refund outcome. The client never retries a mutation.
+func (c *Client) Refund(ctx context.Context, namespace, guildID, userID, purchaseReference,
+	requestID, idempotencyKey string) (v1.RefundResult, bool, error) {
+	if namespace == "" || guildID == "" || userID == "" || purchaseReference == "" ||
+		len(purchaseReference) > 64 || requestID == "" || idempotencyKey == "" {
+		return v1.RefundResult{}, false, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID,
+		Operation: "command-execute", Command: "refund", Namespace: namespace, GuildID: guildID,
+		UserID: userID, PurchaseReference: purchaseReference, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.RefundResult{}, false, err
+	}
+	if !response.OK || response.CommandResult == nil || response.CommandResult.Name != "refund" ||
+		response.CommandResult.Refund == nil {
+		return v1.RefundResult{}, false, fmt.Errorf("NekoDB refund was rejected: %s", response.Code)
+	}
+	result := *response.CommandResult.Refund
+	if result.GuildID != guildID || result.UserID != userID || result.Reference != purchaseReference ||
+		result.ItemID == "" || result.Name == "" || result.Amount <= 0 || result.Balance < 0 || result.Quantity < 0 || result.RefundedAt.IsZero() {
+		return v1.RefundResult{}, false, v1.ErrInvalidFrame
+	}
+	return result, response.CommandResult.Duplicate, nil
+}
+
 func (c *Client) executeCommand(ctx context.Context, namespace, name, guildID, userID, recipientID, itemID string,
 	amount int64, requestID, idempotencyKey string) (v1.CommandResult, error) {
 	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID,

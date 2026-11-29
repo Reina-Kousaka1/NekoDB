@@ -437,7 +437,8 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		}
 		result, err := s.commands.Execute(command.Invocation{ApplicationID: appID, Namespace: req.Namespace,
 			Name: req.Command, GuildID: req.GuildID, UserID: req.UserID, RecipientID: req.RecipientID, ItemID: req.ItemID,
-			Amount: req.Amount, ModerationAction: req.ModerationAction, ModerationPhase: req.ModerationPhase,
+			PurchaseReference: req.PurchaseReference,
+			Amount:            req.Amount, ModerationAction: req.ModerationAction, ModerationPhase: req.ModerationPhase,
 			ModerationOutcome: req.ModerationOutcome, TargetID: req.TargetID,
 			Reason: req.Reason, DurationMS: req.DurationMS, IdempotencyKey: req.IdempotencyKey})
 		if err != nil {
@@ -452,6 +453,10 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 				response.Code, response.Message = "INSUFFICIENT_FUNDS", "wallet balance is insufficient"
 			case errors.Is(err, economy.ErrItemNotFound):
 				response.Code, response.Message = "ITEM_NOT_FOUND", "catalog item is unavailable"
+			case errors.Is(err, economy.ErrPurchaseNotFound):
+				response.Code, response.Message = "PURCHASE_NOT_FOUND", "purchase is not available for this account"
+			case errors.Is(err, economy.ErrAlreadyRefunded):
+				response.Code, response.Message = "ALREADY_REFUNDED", "purchase was already refunded"
 			case errors.Is(err, economy.ErrOverflow), errors.Is(err, economy.ErrInventoryFull), errors.Is(err, storage.ErrLimit):
 				response.Code, response.Message = "LIMIT_REACHED", "economy or storage limit reached"
 			case errors.Is(err, storage.ErrTransactionConflict):
@@ -498,9 +503,14 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		}
 		if result.Purchase != nil {
 			response.CommandResult.Purchase = &v1.PurchaseResult{GuildID: result.Purchase.GuildID, UserID: result.Purchase.UserID,
-				ItemID: result.Purchase.ItemID, Name: result.Purchase.Name, Price: result.Purchase.Price,
+				Reference: result.Purchase.Reference, ItemID: result.Purchase.ItemID, Name: result.Purchase.Name, Price: result.Purchase.Price,
 				Balance: result.Purchase.Balance, Quantity: result.Purchase.Quantity,
 				PurchasedAt: result.Purchase.PurchasedAt, DefinitionVersion: result.Purchase.DefinitionVersion}
+		}
+		if result.Refund != nil {
+			response.CommandResult.Refund = &v1.RefundResult{GuildID: result.Refund.GuildID, UserID: result.Refund.UserID,
+				Reference: result.Refund.Reference, ItemID: result.Refund.ItemID, Name: result.Refund.Name, Amount: result.Refund.Amount,
+				Balance: result.Refund.Balance, Quantity: result.Refund.Quantity, RefundedAt: result.Refund.RefundedAt}
 		}
 		if result.Catalog != nil {
 			response.CommandResult.Catalog = make([]v1.CatalogProduct, len(result.Catalog))
@@ -793,6 +803,7 @@ func validCommandExecution(req v1.Request) bool {
 	validModerationOutcome := req.ModerationOutcome == "" || req.ModerationOutcome == "succeeded" ||
 		req.ModerationOutcome == "failed" || req.ModerationOutcome == "unknown"
 	return req.TargetApplicationID == "" && (req.ItemID == "" || productIDPattern.MatchString(req.ItemID)) && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) && req.Key == "" && len(req.Value) == 0 &&
+		len(req.PurchaseReference) <= 64 &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
 		validModerationPhase && validModerationOutcome && len(req.ModerationAction) <= 32 && len(req.TargetID) <= 64 &&
 		len(req.Reason) <= 512 && req.DurationMS >= 0 && req.DurationMS <= int64((28*24*time.Hour)/time.Millisecond) &&

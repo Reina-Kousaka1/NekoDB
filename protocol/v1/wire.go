@@ -34,6 +34,7 @@ type Request struct {
 	UserID              string `json:"user_id,omitempty"`
 	RecipientID         string `json:"recipient_id,omitempty"`
 	ItemID              string `json:"item_id,omitempty"`
+	PurchaseReference   string `json:"purchase_reference,omitempty"`
 	Amount              int64  `json:"amount,omitempty"`
 	ModerationAction    string `json:"moderation_action,omitempty"`
 	ModerationPhase     string `json:"moderation_phase,omitempty"`
@@ -94,6 +95,7 @@ type CommandResult struct {
 	Reward            *RewardResult     `json:"reward,omitempty"`
 	Profile           *ProfileResult    `json:"profile,omitempty"`
 	Purchase          *PurchaseResult   `json:"purchase,omitempty"`
+	Refund            *RefundResult     `json:"refund,omitempty"`
 	Inventory         []InventoryItem   `json:"inventory,omitempty"`
 	Catalog           []CatalogProduct  `json:"catalog,omitempty"`
 	Experience        *ExperienceResult `json:"experience,omitempty"`
@@ -165,6 +167,7 @@ type ExperienceResult struct {
 type PurchaseResult struct {
 	GuildID           string    `json:"guild_id"`
 	UserID            string    `json:"user_id"`
+	Reference         string    `json:"reference"`
 	ItemID            string    `json:"item_id"`
 	Name              string    `json:"name"`
 	Price             int64     `json:"price"`
@@ -172,6 +175,19 @@ type PurchaseResult struct {
 	Quantity          int64     `json:"quantity"`
 	PurchasedAt       time.Time `json:"purchased_at"`
 	DefinitionVersion uint64    `json:"definition_version,omitempty"`
+}
+
+// RefundResult is the committed result of reversing one guild-scoped purchase.
+type RefundResult struct {
+	GuildID    string    `json:"guild_id"`
+	UserID     string    `json:"user_id"`
+	Reference  string    `json:"reference"`
+	ItemID     string    `json:"item_id"`
+	Name       string    `json:"name"`
+	Amount     int64     `json:"amount"`
+	Balance    int64     `json:"balance"`
+	Quantity   int64     `json:"quantity"`
+	RefundedAt time.Time `json:"refunded_at"`
 }
 
 // InventoryItem reports one owned product and its quantity.

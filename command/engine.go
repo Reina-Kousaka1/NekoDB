@@ -40,6 +40,8 @@ const (
 	KindTransfer = "economy.transfer.v1"
 	// KindModerationCase identifies an immutable guild-scoped case record.
 	KindModerationCase = "moderation.case.v1"
+	// KindRefund identifies an idempotent reversal of a user's own purchase.
+	KindRefund         = "economy.refund.v1"
 	maxDefinitionBytes = 8 << 10
 )
 
@@ -90,6 +92,7 @@ type Invocation struct {
 	UserID            string
 	RecipientID       string
 	ItemID            string
+	PurchaseReference string
 	Amount            int64
 	ModerationAction  string
 	ModerationPhase   string
@@ -112,6 +115,7 @@ type Result struct {
 	Reward            *economy.RewardResult     `json:"reward,omitempty"`
 	Profile           *economy.Profile          `json:"profile,omitempty"`
 	Purchase          *economy.PurchaseResult   `json:"purchase,omitempty"`
+	Refund            *economy.RefundResult     `json:"refund,omitempty"`
 	Inventory         []economy.InventoryEntry  `json:"inventory,omitempty"`
 	Catalog           []Product                 `json:"catalog,omitempty"`
 	Experience        *economy.ExperienceResult `json:"experience,omitempty"`
@@ -168,7 +172,7 @@ func ValidateDefinition(definition Definition) error {
 			}
 			seen[product.ID] = struct{}{}
 		}
-	case KindInventory:
+	case KindInventory, KindRefund:
 		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 || len(definition.Products) != 0 {
 			return ErrInvalid
 		}
@@ -278,6 +282,9 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		invocation.ModerationOutcome != "" || invocation.TargetID != "" || invocation.Reason != "" || invocation.DurationMS != 0) {
 		return Result{}, ErrInvalid
 	}
+	if definition.Kind != KindRefund && invocation.PurchaseReference != "" {
+		return Result{}, ErrInvalid
+	}
 	result := Result{Name: definition.Name, DefinitionVersion: definition.Version, Kind: definition.Kind}
 	dailyConfig := economy.DailyConfig{Reward: 1, Cooldown: time.Millisecond, DefinitionVersion: definition.Version}
 	if definition.Kind == KindDaily {
@@ -372,6 +379,17 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		result.DefinitionVersion = purchase.DefinitionVersion
 		result.Duplicate, result.Purchase = purchase.Duplicate, &purchase
+	case KindRefund:
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.PurchaseReference == "" ||
+			invocation.Amount != 0 || invocation.IdempotencyKey == "" {
+			return Result{}, ErrInvalid
+		}
+		refund, err := economyEngine.Refund(invocation.GuildID, invocation.UserID, invocation.PurchaseReference,
+			invocation.IdempotencyKey)
+		if err != nil {
+			return Result{}, err
+		}
+		result.Duplicate, result.Refund = refund.Duplicate, &refund
 	case KindTransfer:
 		if !entityID.MatchString(invocation.RecipientID) || invocation.ItemID != "" || invocation.Amount <= 0 || invocation.IdempotencyKey == "" {
 			return Result{}, ErrInvalid

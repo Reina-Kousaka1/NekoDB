@@ -20,8 +20,9 @@ the same lock protection used by other opens. Repeating the same application,
 namespace, command name, version, and content is idempotent. A content change
 requires a higher version. Only the compiled `economy.daily.v1`,
 `economy.weekly.v1`, `economy.work.v1`, `economy.profile.v1`,
-`economy.balance.v1`, `economy.transfer.v1`, `economy.purchase.v1`, and
-`economy.inventory.v1`, and `economy.experience.v1` kinds are accepted. Purchase catalogs are supplied as
+`economy.balance.v1`, `economy.transfer.v1`, `economy.purchase.v1`,
+`economy.inventory.v1`, `economy.refund.v1`, and `economy.experience.v1` kinds
+are accepted. Purchase catalogs are supplied as
 strict JSON through `--products-file` and are limited to 8 KiB. For example:
 
 ```sh

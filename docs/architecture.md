@@ -56,6 +56,14 @@ and compatibility references only.
   per-user inventory, append purchase history, and persist a stable
   idempotency result. Inventory reads are consistent, sorted, and fail closed
   above the fixed 64-item bound. Product labels are validated plain text.
+- A purchase can be refunded once. Refund atomically credits its original
+  amount, decrements the purchased item, and stores refund history, replay
+  receipt, and a permanent refunded marker. The reference is the original
+  purchase idempotency key; another refund key cannot apply a second credit.
+- A purchase can be refunded once. Refund atomically credits its original
+  amount, decrements the purchased item, and stores refund history, replay
+  receipt, and a permanent refunded marker. The reference is the original
+  purchase idempotency key; another refund key cannot apply a second credit.
 - Experience awards atomically update the guild-scoped account, award history,
   and durable idempotency receipt. The configured award is fixed per event,
   and command definitions enforce at least a 60-second per-user cooldown.
@@ -76,7 +84,7 @@ and compatibility references only.
   operations through explicit principal grants. Versioned command execution
   also supports configured daily, weekly, and work rewards, profile reads,
   balance reads, transfers, catalog reads, fixed-price purchases, inventory
-  reads, XP awards, and moderation case recording. The guild ID is separate
+  reads, one-time purchase refunds, XP awards, and moderation case recording. The guild ID is separate
   from the app policy namespace. Economy mutations atomically write affected
   balances, history, and their durable idempotency receipts.
 - Network economy state is isolated by both authenticated application identity
@@ -86,7 +94,7 @@ and compatibility references only.
 - The native command engine stores versioned, application-and-namespace-scoped
   data-only definitions. Its compiled allowlist contains daily, weekly, and
   work rewards, XP awards, profile and balance reads, wallet transfers, catalog
-  purchases, inventory reads, and moderation case recording;
+  purchases, inventory reads, one-time purchase refunds, and moderation case recording;
   arbitrary scripts and expression evaluation are not supported. A separately
   authorized admin principal can register definitions only for explicitly
   allowlisted application IDs.
@@ -134,7 +142,7 @@ CI image build, but no published package or local Docker runtime verification.
 There is no certificate provisioning or live rotation, MVCC,
 cross-collection transactions, in-place/automatic compaction, WAL pruning,
 backup generations or retention, or complete
-economy. Command definitions currently support nine compiled economy kinds;
+economy. Command definitions currently support ten compiled economy kinds;
 moderation and arbitrary
 user-defined logic are not implemented. Backup v1 copies the full WAL up to the
 256 MiB store cap. The server/client packages have local synthetic-certificate

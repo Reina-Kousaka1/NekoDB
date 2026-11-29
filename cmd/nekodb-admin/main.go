@@ -145,7 +145,7 @@ func run(args []string, out io.Writer) error {
 		productsFile := flags.String("products-file", "", "JSON catalog file for economy.purchase.v1 (maximum 8 KiB)")
 		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *storePath == "" || *applicationID == "" ||
 			*namespace == "" || *name == "" || *version == 0 || *kind == "" {
-			return errors.New("usage: nekodb-admin command --store <existing-wal> --application <id> --namespace <name> --name <command> --version <n> --kind <economy.daily.v1|economy.weekly.v1|economy.work.v1|economy.experience.v1|economy.balance.v1|economy.profile.v1|economy.purchase.v1|economy.inventory.v1|economy.transfer.v1> [--enabled=true] [--daily-reward <n>|--reward-amount <n> --cooldown-ms <n>|--products-file <catalog.json>]")
+			return errors.New("usage: nekodb-admin command --store <existing-wal> --application <id> --namespace <name> --name <command> --version <n> --kind <economy.daily.v1|economy.weekly.v1|economy.work.v1|economy.experience.v1|economy.balance.v1|economy.profile.v1|economy.purchase.v1|economy.inventory.v1|economy.refund.v1|economy.transfer.v1> [--enabled=true] [--daily-reward <n>|--reward-amount <n> --cooldown-ms <n>|--products-file <catalog.json>]")
 		}
 		products, err := readProducts(*productsFile)
 		if err != nil {

@@ -17,13 +17,15 @@ import (
 )
 
 var (
-	ErrInvalidRequest = errors.New("invalid economy request")
-	ErrCooldown       = errors.New("economy reward is on cooldown")
-	ErrIdempotency    = errors.New("idempotency key was reused for another request")
-	ErrOverflow       = errors.New("economy balance limit exceeded")
-	ErrInsufficient   = errors.New("economy balance is insufficient")
-	ErrInventoryFull  = errors.New("economy inventory entry limit reached")
-	ErrItemNotFound   = errors.New("economy catalog item is unavailable")
+	ErrInvalidRequest   = errors.New("invalid economy request")
+	ErrCooldown         = errors.New("economy reward is on cooldown")
+	ErrIdempotency      = errors.New("idempotency key was reused for another request")
+	ErrOverflow         = errors.New("economy balance limit exceeded")
+	ErrInsufficient     = errors.New("economy balance is insufficient")
+	ErrInventoryFull    = errors.New("economy inventory entry limit reached")
+	ErrItemNotFound     = errors.New("economy catalog item is unavailable")
+	ErrPurchaseNotFound = errors.New("economy purchase was not found")
+	ErrAlreadyRefunded  = errors.New("economy purchase was already refunded")
 )
 
 const maxCooldown = 365 * 24 * time.Hour
@@ -116,6 +118,7 @@ type PurchaseConfig struct {
 type PurchaseResult struct {
 	GuildID           string    `json:"guild_id"`
 	UserID            string    `json:"user_id"`
+	Reference         string    `json:"reference"`
 	ItemID            string    `json:"item_id"`
 	Name              string    `json:"name"`
 	Price             int64     `json:"price"`
@@ -124,6 +127,20 @@ type PurchaseResult struct {
 	PurchasedAt       time.Time `json:"purchased_at"`
 	DefinitionVersion uint64    `json:"definition_version,omitempty"`
 	Duplicate         bool      `json:"-"`
+}
+
+// RefundResult is the durable result of reversing one guild-scoped purchase.
+type RefundResult struct {
+	GuildID    string    `json:"guild_id"`
+	UserID     string    `json:"user_id"`
+	Reference  string    `json:"reference"`
+	ItemID     string    `json:"item_id"`
+	Name       string    `json:"name"`
+	Amount     int64     `json:"amount"`
+	Balance    int64     `json:"balance"`
+	Quantity   int64     `json:"quantity"`
+	RefundedAt time.Time `json:"refunded_at"`
+	Duplicate  bool      `json:"-"`
 }
 
 // InventoryEntry is the owned quantity of one item in one guild.
@@ -158,6 +175,16 @@ type persistedReward struct {
 type persistedPurchase struct {
 	Fingerprint string         `json:"fingerprint"`
 	Result      PurchaseResult `json:"result"`
+}
+
+type persistedRefund struct {
+	Fingerprint string       `json:"fingerprint"`
+	Result      RefundResult `json:"result"`
+}
+
+type refundedPurchase struct {
+	RefundReference string    `json:"refund_reference"`
+	RefundedAt      time.Time `json:"refunded_at"`
 }
 
 type persistedExperience struct {
@@ -591,7 +618,7 @@ func (e *Engine) Purchase(guildID, userID, requestID string, config PurchaseConf
 		current.Balance -= config.Price
 		owned.ItemID = config.ItemID
 		owned.Quantity++
-		result = PurchaseResult{GuildID: guildID, UserID: userID, ItemID: config.ItemID, Name: config.Name,
+		result = PurchaseResult{GuildID: guildID, UserID: userID, Reference: requestID, ItemID: config.ItemID, Name: config.Name,
 			Price: config.Price, Balance: current.Balance, Quantity: owned.Quantity, PurchasedAt: now,
 			DefinitionVersion: config.DefinitionVersion}
 		accountBytes, err := json.Marshal(current)
@@ -637,6 +664,125 @@ func (e *Engine) Purchase(guildID, userID, requestID string, config PurchaseConf
 		var prior persistedPurchase
 		if json.Unmarshal(encoded, &prior) != nil || prior.Fingerprint != fingerprint {
 			return PurchaseResult{}, storage.ErrCorrupt
+		}
+		prior.Result.Reference = requestID
+		prior.Result.Duplicate = true
+		return prior.Result, nil
+	}
+	return result, nil
+}
+
+// Refund reverses one purchase made by this user in this guild. It atomically
+// credits the original price, removes one owned item, records the refund and
+// marks the purchase as refunded. purchaseReference is the original purchase
+// request ID returned by Purchase; refundRequestID is a separate stable key.
+func (e *Engine) Refund(guildID, userID, purchaseReference, refundRequestID string) (RefundResult, error) {
+	if e == nil || e.store == nil || !safeID.MatchString(guildID) || !safeID.MatchString(userID) ||
+		!safeID.MatchString(purchaseReference) || !safeID.MatchString(refundRequestID) {
+		return RefundResult{}, ErrInvalidRequest
+	}
+	purchaseTxID := "purchase:" + hashID(e.scope+"\x00"+guildID+"\x00"+userID+"\x00"+purchaseReference)
+	purchaseReceiptKey := e.key("purchase-receipt:" + hashID(purchaseTxID))
+	refundedKey := e.key("purchase-refunded:" + hashID(purchaseTxID))
+	txID := "refund:" + hashID(e.scope+"\x00"+guildID+"\x00"+userID+"\x00"+refundRequestID)
+	fingerprint := requestFingerprintScoped(e.scope, guildID, userID, "refund:v1:"+purchaseReference)
+	refundReceiptKey := e.key("refund-receipt:" + hashID(txID))
+	historyKey := e.key("refund-history:" + hashID(txID))
+	accountKey := e.key("account:" + guildID + ":" + userID)
+	now := e.now().UTC().Truncate(time.Millisecond)
+	if now.UnixMilli() <= 0 {
+		return RefundResult{}, ErrInvalidRequest
+	}
+	var result RefundResult
+	receipt, err := e.store.Transact(txID, fingerprint, func(tx storage.ReadTx) ([]storage.Mutation, error) {
+		purchaseBytes, exists := tx.Get(purchaseReceiptKey)
+		if !exists {
+			return nil, ErrPurchaseNotFound
+		}
+		var purchase persistedPurchase
+		if json.Unmarshal(purchaseBytes, &purchase) != nil || purchase.Result.GuildID != guildID ||
+			purchase.Result.UserID != userID || purchase.Result.Reference != "" && purchase.Result.Reference != purchaseReference ||
+			purchase.Result.Price <= 0 || !safeID.MatchString(purchase.Result.ItemID) ||
+			purchase.Fingerprint != requestFingerprintScoped(e.scope, guildID, userID, "purchase:v1:"+purchase.Result.ItemID) {
+			return nil, storage.ErrCorrupt
+		}
+		if _, alreadyRefunded := tx.Get(refundedKey); alreadyRefunded {
+			return nil, ErrAlreadyRefunded
+		}
+		var current account
+		if encoded, ok := tx.Get(accountKey); ok && json.Unmarshal(encoded, &current) != nil {
+			return nil, storage.ErrCorrupt
+		}
+		if invalidAccount(current) {
+			return nil, storage.ErrCorrupt
+		}
+		if current.Balance > math.MaxInt64-purchase.Result.Price {
+			return nil, ErrOverflow
+		}
+		inventoryKey := e.key("inventory:" + guildID + ":" + userID + ":" + hashID(purchase.Result.ItemID))
+		inventoryBytes, exists := tx.Get(inventoryKey)
+		var owned inventoryRecord
+		if !exists || json.Unmarshal(inventoryBytes, &owned) != nil || owned.ItemID != purchase.Result.ItemID || owned.Quantity <= 0 {
+			return nil, storage.ErrCorrupt
+		}
+		current.Balance += purchase.Result.Price
+		owned.Quantity--
+		result = RefundResult{GuildID: guildID, UserID: userID, Reference: purchaseReference,
+			ItemID: purchase.Result.ItemID, Name: purchase.Result.Name, Amount: purchase.Result.Price, Balance: current.Balance,
+			Quantity: owned.Quantity, RefundedAt: now}
+		accountBytes, err := json.Marshal(current)
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		refundBytes, err := json.Marshal(persistedRefund{Fingerprint: fingerprint, Result: result})
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		historyBytes, err := json.Marshal(result)
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		markerBytes, err := json.Marshal(refundedPurchase{RefundReference: refundRequestID, RefundedAt: now})
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		mutations := []storage.Mutation{
+			{Key: accountKey, Value: accountBytes},
+			{Key: refundReceiptKey, Value: refundBytes},
+			{Key: historyKey, Value: historyBytes},
+			{Key: refundedKey, Value: markerBytes},
+		}
+		if owned.Quantity == 0 {
+			mutations = append(mutations, storage.Mutation{Key: inventoryKey, Delete: true})
+		} else {
+			inventoryBytes, err := json.Marshal(owned)
+			if err != nil {
+				return nil, storage.ErrCorrupt
+			}
+			mutations = append(mutations, storage.Mutation{Key: inventoryKey, Value: inventoryBytes})
+		}
+		return mutations, nil
+	})
+	if errors.Is(err, storage.ErrIdempotencyConflict) {
+		return RefundResult{}, ErrIdempotency
+	}
+	if errors.Is(err, ErrPurchaseNotFound) || errors.Is(err, ErrAlreadyRefunded) || errors.Is(err, ErrOverflow) {
+		return RefundResult{}, err
+	}
+	if err != nil {
+		return RefundResult{}, err
+	}
+	if receipt.Duplicate {
+		encoded, found, err := e.store.Get(refundReceiptKey)
+		if err != nil {
+			return RefundResult{}, err
+		}
+		if !found {
+			return RefundResult{}, storage.ErrCorrupt
+		}
+		var prior persistedRefund
+		if json.Unmarshal(encoded, &prior) != nil || prior.Fingerprint != fingerprint || prior.Result.Reference != purchaseReference {
+			return RefundResult{}, storage.ErrCorrupt
 		}
 		prior.Result.Duplicate = true
 		return prior.Result, nil
