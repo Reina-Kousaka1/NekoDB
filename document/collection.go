@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
@@ -38,6 +39,14 @@ var identifierPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 type Index struct {
 	Field  string `json:"field"`
 	Unique bool   `json:"unique,omitempty"`
+	Range  bool   `json:"range,omitempty"`
+}
+
+// RangeBound is an inclusive or exclusive scalar endpoint for FindRange.
+// A nil endpoint is unbounded.
+type RangeBound struct {
+	Value     any
+	Inclusive bool
 }
 
 // Document contains a JSON object, its stable identifier, and its durable
@@ -241,7 +250,11 @@ func (c *Collection) Apply(transactionID string, operations []Operation) (storag
 			if !item.exists {
 				continue
 			}
-			mutations = append(mutations, c.removeIndexMutations(item.operation.ID, item.oldValues)...)
+			removed, err := c.removeIndexMutations(item.operation.ID, item.oldValues)
+			if err != nil {
+				return nil, storage.ErrCorrupt
+			}
+			mutations = append(mutations, removed...)
 			mutations = append(mutations, storage.Mutation{Key: documentKey(c.name, item.operation.ID), Delete: true})
 			mutations = append(mutations, storage.Mutation{Key: versionKey(c.name, item.operation.ID), Value: []byte(strconv.FormatUint(item.version+1, 10))})
 		}
@@ -250,7 +263,11 @@ func (c *Collection) Apply(transactionID string, operations []Operation) (storag
 				continue
 			}
 			for field, value := range item.newValues {
-				mutations = append(mutations, c.addIndexMutations(item.operation.ID, field, value)...)
+				added, err := c.addIndexMutations(item.operation.ID, field, value)
+				if err != nil {
+					return nil, err
+				}
+				mutations = append(mutations, added...)
 			}
 			mutations = append(mutations, storage.Mutation{Key: documentKey(c.name, item.operation.ID), Value: item.operation.Data})
 			version := item.version + 1
@@ -341,6 +358,99 @@ func (c *Collection) Find(field string, value any) ([]Document, error) {
 	return result, err
 }
 
+// FindRange returns documents ordered by the selected range-index value and
+// then document ID. Results are read from one consistent view and bounded to
+// 1,000 matching documents; larger result sets fail instead of being partial.
+func (c *Collection) FindRange(field string, lower, upper *RangeBound) ([]Document, error) {
+	if c == nil {
+		return nil, ErrInvalidCollection
+	}
+	index, ok := c.byField[field]
+	if !ok || !index.Range {
+		return nil, ErrInvalidCollection
+	}
+	var lowerKey, upperKey string
+	var err error
+	if lower != nil {
+		lowerKey, err = orderedScalar(lower.Value)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if upper != nil {
+		upperKey, err = orderedScalar(upper.Value)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if lower != nil && upper != nil && lowerKey > upperKey {
+		return nil, ErrInvalidCollection
+	}
+	var result []Document
+	err = c.store.View(func(tx storage.ReadTx) error {
+		result = make([]Document, 0)
+		prefix, after := rangeIndexPrefix(c.name, field), ""
+		for {
+			entries, next, more, err := tx.Scan(prefix, after, 1000)
+			if err != nil {
+				return err
+			}
+			for _, entry := range entries {
+				rest := strings.TrimPrefix(entry.Key, prefix)
+				separator := strings.LastIndexByte(rest, '/')
+				if separator <= 0 || separator == len(rest)-1 {
+					return storage.ErrCorrupt
+				}
+				valueKey, id := rest[:separator], rest[separator+1:]
+				if !identifierPattern.MatchString(id) || string(entry.Value) != id {
+					return storage.ErrCorrupt
+				}
+				if lower != nil && (valueKey < lowerKey || (!lower.Inclusive && valueKey == lowerKey)) {
+					continue
+				}
+				if upper != nil && (valueKey > upperKey || (!upper.Inclusive && valueKey == upperKey)) {
+					continue
+				}
+				data, exists := tx.Get(documentKey(c.name, id))
+				if !exists {
+					return storage.ErrCorrupt
+				}
+				fields, _, err := decodeObject(data)
+				if err != nil {
+					return storage.ErrCorrupt
+				}
+				fieldValue, exists := fields[field]
+				if !exists {
+					return storage.ErrCorrupt
+				}
+				actualKey, err := orderedScalar(fieldValue)
+				if err != nil || actualKey != valueKey {
+					return storage.ErrCorrupt
+				}
+				version, err := readVersion(tx, c.name, id)
+				if err != nil {
+					return err
+				}
+				result = append(result, Document{ID: id, Data: json.RawMessage(data), Version: version})
+				if len(result) > 1000 {
+					return storage.ErrLimit
+				}
+			}
+			if !more {
+				return nil
+			}
+			if next == "" || next <= after {
+				return storage.ErrCorrupt
+			}
+			after = next
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 func (c *Collection) indexValues(fields map[string]any) (map[string]string, error) {
 	values := make(map[string]string, len(c.indexes))
 	for _, index := range c.indexes {
@@ -352,28 +462,47 @@ func (c *Collection) indexValues(fields map[string]any) (map[string]string, erro
 		if err != nil {
 			return nil, fmt.Errorf("indexed field %q: %w", index.Field, err)
 		}
+		if index.Range {
+			if _, err := orderedScalar(value); err != nil {
+				return nil, fmt.Errorf("range index field %q: %w", index.Field, err)
+			}
+		}
 		values[index.Field] = encoded
 	}
 	return values, nil
 }
 
-func (c *Collection) addIndexMutations(id, field, value string) []storage.Mutation {
+func (c *Collection) addIndexMutations(id, field, value string) ([]storage.Mutation, error) {
 	mutations := []storage.Mutation{{Key: indexPrefix(c.name, field, value) + id, Value: []byte(id)}}
 	if c.byField[field].Unique {
 		mutations = append(mutations, storage.Mutation{Key: uniqueKey(c.name, field, value), Value: []byte(id)})
 	}
-	return mutations
+	if c.byField[field].Range {
+		ordered, err := orderedFromEncoded(value)
+		if err != nil {
+			return nil, err
+		}
+		mutations = append(mutations, storage.Mutation{Key: rangeIndexPrefix(c.name, field) + ordered + "/" + id, Value: []byte(id)})
+	}
+	return mutations, nil
 }
 
-func (c *Collection) removeIndexMutations(id string, values map[string]string) []storage.Mutation {
+func (c *Collection) removeIndexMutations(id string, values map[string]string) ([]storage.Mutation, error) {
 	mutations := make([]storage.Mutation, 0, len(values)*2)
 	for field, value := range values {
 		mutations = append(mutations, storage.Mutation{Key: indexPrefix(c.name, field, value) + id, Delete: true})
 		if c.byField[field].Unique {
 			mutations = append(mutations, storage.Mutation{Key: uniqueKey(c.name, field, value), Delete: true})
 		}
+		if c.byField[field].Range {
+			ordered, err := orderedFromEncoded(value)
+			if err != nil {
+				return nil, err
+			}
+			mutations = append(mutations, storage.Mutation{Key: rangeIndexPrefix(c.name, field) + ordered + "/" + id, Delete: true})
+		}
 	}
-	return mutations
+	return mutations, nil
 }
 
 func decodeObject(raw []byte) (map[string]any, []byte, error) {
@@ -478,6 +607,43 @@ func scalarValue(value any) (string, error) {
 	return hex.EncodeToString(encoded), nil
 }
 
+func orderedFromEncoded(encoded string) (string, error) {
+	raw, err := hex.DecodeString(encoded)
+	if err != nil {
+		return "", ErrInvalidCollection
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	if decoder.Decode(&value) != nil || decoder.Decode(new(any)) != io.EOF {
+		return "", ErrInvalidCollection
+	}
+	return orderedScalar(value)
+}
+
+// orderedScalar produces lexically sortable keys. Cross-type ordering is
+// boolean < integer < string; integers are signed int64; strings use UTF-8 byte
+// ordering. Floating-point and out-of-range JSON numbers are rejected.
+func orderedScalar(value any) (string, error) {
+	switch typed := value.(type) {
+	case bool:
+		if typed {
+			return "1", nil
+		}
+		return "0", nil
+	case json.Number:
+		integer, err := typed.Int64()
+		if err != nil {
+			return "", ErrInvalidCollection
+		}
+		return "2" + fmt.Sprintf("%016x", uint64(integer)^(uint64(1)<<63)), nil
+	case string:
+		return "3" + hex.EncodeToString([]byte(typed)) + "!", nil
+	default:
+		return "", ErrInvalidCollection
+	}
+}
+
 func schemaKey(name string) string { return "_schema/collection/" + name }
 func schemaTransactionID(name string) string {
 	digest := sha256.Sum256([]byte(name))
@@ -487,6 +653,7 @@ func documentKey(name, id string) string { return "_doc/" + name + "/" + id }
 func indexPrefix(name, field, value string) string {
 	return "_idx/" + name + "/" + field + "/" + value + "/"
 }
+func rangeIndexPrefix(name, field string) string { return "_rng/" + name + "/" + field + "/" }
 func uniqueKey(name, field, value string) string {
 	return "_uniq/" + name + "/" + field + "/" + value
 }

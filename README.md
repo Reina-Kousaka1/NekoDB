@@ -55,7 +55,10 @@ store. This is not automatic compaction or WAL pruning; keep the source and its
 recovery files until a separate retention procedure is implemented and
 verified. See [`docs/checkpoint-format.md`](docs/checkpoint-format.md).
 
-Not implemented yet: MVCC, range indexes, cross-collection transactions,
+The document layer also offers optional ordered range indexes and bounded,
+consistent range queries for booleans, signed 64-bit integers, and UTF-8 strings.
+
+Not implemented yet: MVCC, cross-collection transactions,
 in-place/automatic compaction and WAL pruning, live certificate/key rotation,
 moderation and business command kinds beyond the initial economy allowlist,
 and production deployment.

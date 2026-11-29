@@ -22,7 +22,9 @@ and compatibility references only.
   snapshot across concurrent writes.
 - `document` implements versioned JSON collections with durable schema
   metadata, scalar top-level secondary indexes, atomic unique-index enforcement,
-  consistent bounded index reads, and per-collection multi-document batches.
+  consistent bounded equality and ordered range-index reads, and per-collection
+  multi-document batches. Range indexes order booleans, signed 64-bit JSON
+  integers, and UTF-8 strings; fractional or out-of-range numbers are rejected.
   Each document and its indexes update in one storage transaction.
 - Standalone backup v1 authenticates the complete encrypted WAL artifact and
   restores it to a new path after full normal recovery/replay. The format
@@ -117,7 +119,7 @@ production claims.
 
 There is a multi-architecture Dockerfile, local Neko-Tori Compose stack, and
 CI image build, but no published package or local Docker runtime verification.
-There is no certificate provisioning or live rotation, MVCC, range indexes,
+There is no certificate provisioning or live rotation, MVCC,
 cross-collection transactions, in-place/automatic compaction, WAL pruning,
 backup generations or retention, or complete
 economy. Command definitions currently support nine compiled economy kinds;

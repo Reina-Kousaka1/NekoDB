@@ -78,6 +78,108 @@ func TestCollectionPersistsDocumentsAndAtomicIndexes(t *testing.T) {
 	}
 }
 
+func TestRangeIndexOrdersSignedIntegersAndHonorsBounds(t *testing.T) {
+	store, path := openTestStore(t)
+	items, err := Open(store, "scores", []Index{{Field: "score", Range: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []struct{ id, score string }{
+		{"ten", "10"}, {"minus-four", "-4"}, {"zero", "0"}, {"two", "2"},
+	} {
+		if _, err := items.Put("put-"+item.id, item.id, json.RawMessage(`{"score":`+item.score+`}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := items.FindRange("score", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"minus-four", "zero", "two", "ten"}
+	if len(all) != len(want) {
+		t.Fatalf("all range results=%+v", all)
+	}
+	for i := range want {
+		if all[i].ID != want[i] {
+			t.Fatalf("range order=%v want=%v", documentIDs(all), want)
+		}
+	}
+	lower, upper := RangeBound{Value: json.Number("0"), Inclusive: false}, RangeBound{Value: json.Number("10"), Inclusive: true}
+	bounded, err := items.FindRange("score", &lower, &upper)
+	if err != nil || len(bounded) != 2 || bounded[0].ID != "two" || bounded[1].ID != "ten" {
+		t.Fatalf("exclusive/inclusive range=%v err=%v", documentIDs(bounded), err)
+	}
+	if _, err := items.FindRange("score", &RangeBound{Value: json.Number("1.5")}, nil); !errors.Is(err, ErrInvalidCollection) {
+		t.Fatalf("fractional integer-index bound error=%v", err)
+	}
+	if _, err := items.FindRange("score", &RangeBound{Value: json.Number("5")}, &RangeBound{Value: json.Number("2")}); !errors.Is(err, ErrInvalidCollection) {
+		t.Fatalf("reversed bounds error=%v", err)
+	}
+	if _, err := items.Put("fractional", "fractional", json.RawMessage(`{"score":1.5}`)); !errors.Is(err, ErrInvalidCollection) {
+		t.Fatalf("fractional range-index value error=%v", err)
+	}
+	if _, err := items.Put("update-ten", "ten", json.RawMessage(`{"score":-8}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := items.Delete("delete-zero", "zero"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := storage.Open(path, testDocumentKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	items, err = Open(reopened, "scores", []Index{{Field: "score", Range: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err = items.FindRange("score", nil, nil)
+	if err != nil || len(all) != 3 || all[0].ID != "ten" || all[1].ID != "minus-four" || all[2].ID != "two" {
+		t.Fatalf("reopened updated range=%v err=%v", documentIDs(all), err)
+	}
+}
+
+func documentIDs(documents []Document) []string {
+	ids := make([]string, len(documents))
+	for i, document := range documents {
+		ids[i] = document.ID
+	}
+	return ids
+}
+
+func TestRangeIndexOrdersStringsAndBooleans(t *testing.T) {
+	store, _ := openTestStore(t)
+	items, err := Open(store, "labels", []Index{{Field: "label", Range: true}, {Field: "enabled", Range: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []struct{ id, value string }{
+		{"b", `{"label":"apple","enabled":true}`},
+		{"c", `{"label":"beta","enabled":false}`},
+		{"a", `{"label":"ant","enabled":false}`},
+	} {
+		if _, err := items.Put("put-"+raw.id, raw.id, json.RawMessage(raw.value)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lower, upper := RangeBound{Value: "ant", Inclusive: true}, RangeBound{Value: "beta", Inclusive: false}
+	labels, err := items.FindRange("label", &lower, &upper)
+	if err != nil || fmt.Sprint(documentIDs(labels)) != "[a b]" {
+		t.Fatalf("string range=%v err=%v", documentIDs(labels), err)
+	}
+	falseBound, trueBound := RangeBound{Value: false, Inclusive: true}, RangeBound{Value: true, Inclusive: true}
+	enabled, err := items.FindRange("enabled", &falseBound, &trueBound)
+	if err != nil || fmt.Sprint(documentIDs(enabled)) != "[a c b]" {
+		t.Fatalf("boolean range=%v err=%v", documentIDs(enabled), err)
+	}
+	if _, err := items.FindRange("label", &RangeBound{Value: "beta"}, &RangeBound{Value: false}); !errors.Is(err, ErrInvalidCollection) {
+		t.Fatalf("reversed cross-type bound error=%v", err)
+	}
+}
+
 func TestConcurrentUniqueIndexClaimsHaveOneWinner(t *testing.T) {
 	store, _ := openTestStore(t)
 	users, err := Open(store, "users", []Index{{Field: "username", Unique: true}})
