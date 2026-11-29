@@ -194,7 +194,8 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		Products: []v1.CatalogProduct{{ID: "tea-cup", Name: "Royal Tea Cup", Price: 30},
 			{ID: "storybook", Name: "Storybook", Price: 45}}}
 	inventoryDefinition := v1.CommandDefinition{Name: "inventory", Version: 1, Kind: "economy.inventory.v1", Enabled: true}
-	for _, definition := range []v1.CommandDefinition{balanceDefinition, profileDefinition, purchaseDefinition, inventoryDefinition} {
+	moderationDefinition := v1.CommandDefinition{Name: "moderation-case", Version: 1, Kind: "moderation.case.v1", Enabled: true}
+	for _, definition := range []v1.CommandDefinition{balanceDefinition, profileDefinition, purchaseDefinition, inventoryDefinition, moderationDefinition} {
 		if _, err := admin.RegisterCommand(ctx, "nekotori", "test", definition); err != nil {
 			t.Fatalf("register %s: %v", definition.Name, err)
 		}
@@ -293,6 +294,21 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if _, err := db.ExecuteCommand(ctx, "test", "weekly", "guild-command", "weekly-user", "", 0,
 		"weekly-command-2", "weekly-command-2"); err == nil || !strings.Contains(err.Error(), "COOLDOWN") {
 		t.Fatalf("second weekly claim ignored cooldown: %v", err)
+	}
+	moderationCase, duplicate, err := db.RecordModerationCase(ctx, "test", "guild-command", "moderator-1", "member-1",
+		"timeout", "Repeated spam", time.Minute, "moderation-request-1", "discord-interaction-1")
+	if err != nil || duplicate || moderationCase.Number != 1 || moderationCase.Duration != int64(time.Minute/time.Millisecond) {
+		t.Fatalf("moderation case=%+v duplicate=%v err=%v", moderationCase, duplicate, err)
+	}
+	replayedCase, duplicate, err := db.RecordModerationCase(ctx, "test", "guild-command", "moderator-1", "member-1",
+		"timeout", "Repeated spam", time.Minute, "moderation-retry-1", "discord-interaction-1")
+	if err != nil || !duplicate || replayedCase != moderationCase {
+		t.Fatalf("moderation replay=%+v duplicate=%v err=%v", replayedCase, duplicate, err)
+	}
+	otherCase, duplicate, err := db.RecordModerationCase(ctx, "test", "guild-other", "moderator-1", "member-1",
+		"warn", "Repeated spam", 0, "moderation-request-2", "discord-interaction-1")
+	if err != nil || duplicate || otherCase.Number != 1 || otherCase.GuildID != "guild-other" {
+		t.Fatalf("guild-isolated moderation case=%+v duplicate=%v err=%v", otherCase, duplicate, err)
 	}
 	health, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "r1", Operation: "health"})
 	if err != nil || !health.OK {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Reina-Kousaka1/NekoDB/economy"
+	"github.com/Reina-Kousaka1/NekoDB/moderation"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
 
@@ -36,7 +37,9 @@ const (
 	// KindExperience identifies an idempotent guild-scoped XP award.
 	KindExperience = "economy.experience.v1"
 	// KindTransfer identifies the compiled wallet-transfer operation.
-	KindTransfer       = "economy.transfer.v1"
+	KindTransfer = "economy.transfer.v1"
+	// KindModerationCase identifies an immutable guild-scoped case record.
+	KindModerationCase = "moderation.case.v1"
 	maxDefinitionBytes = 8 << 10
 )
 
@@ -80,15 +83,19 @@ type Product struct {
 // Invocation contains identifiers already authenticated and authorized by the
 // protocol server. Mutation idempotency uses IdempotencyKey, not RequestID.
 type Invocation struct {
-	ApplicationID  string
-	Namespace      string
-	Name           string
-	GuildID        string
-	UserID         string
-	RecipientID    string
-	ItemID         string
-	Amount         int64
-	IdempotencyKey string
+	ApplicationID    string
+	Namespace        string
+	Name             string
+	GuildID          string
+	UserID           string
+	RecipientID      string
+	ItemID           string
+	Amount           int64
+	ModerationAction string
+	TargetID         string
+	Reason           string
+	DurationMS       int64
+	IdempotencyKey   string
 }
 
 // Result is a typed result for one executed command definition.
@@ -106,6 +113,7 @@ type Result struct {
 	Inventory         []economy.InventoryEntry  `json:"inventory,omitempty"`
 	Catalog           []Product                 `json:"catalog,omitempty"`
 	Experience        *economy.ExperienceResult `json:"experience,omitempty"`
+	ModerationCase    *moderation.Case          `json:"moderation_case,omitempty"`
 }
 
 // Engine stores command definitions and delegates execution only to its
@@ -163,6 +171,10 @@ func ValidateDefinition(definition Definition) error {
 			return ErrInvalid
 		}
 	case KindBalance, KindProfile, KindTransfer:
+		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 || len(definition.Products) != 0 {
+			return ErrInvalid
+		}
+	case KindModerationCase:
 		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 || len(definition.Products) != 0 {
 			return ErrInvalid
 		}
@@ -259,6 +271,10 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 	}
 	if !definition.Enabled {
 		return Result{}, ErrDisabled
+	}
+	if definition.Kind != KindModerationCase && (invocation.ModerationAction != "" || invocation.TargetID != "" ||
+		invocation.Reason != "" || invocation.DurationMS != 0) {
+		return Result{}, ErrInvalid
 	}
 	result := Result{Name: definition.Name, DefinitionVersion: definition.Version, Kind: definition.Kind}
 	dailyConfig := economy.DailyConfig{Reward: 1, Cooldown: time.Millisecond, DefinitionVersion: definition.Version}
@@ -365,6 +381,22 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		result.DefinitionVersion = transfer.DefinitionVersion
 		result.Duplicate, result.Transfer = transfer.Duplicate, &transfer
+	case KindModerationCase:
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" ||
+			invocation.ModerationAction == "" || invocation.TargetID == "" || invocation.DurationMS < 0 {
+			return Result{}, ErrInvalid
+		}
+		caseEngine, err := moderation.NewScoped(e.store, invocation.ApplicationID+"\x00"+invocation.Namespace)
+		if err != nil {
+			return Result{}, err
+		}
+		recorded, duplicate, err := caseEngine.Record(moderation.Request{GuildID: invocation.GuildID, ActorID: invocation.UserID,
+			TargetID: invocation.TargetID, Action: moderation.Action(invocation.ModerationAction), Reason: invocation.Reason,
+			Duration: time.Duration(invocation.DurationMS) * time.Millisecond, IdempotencyKey: invocation.IdempotencyKey})
+		if err != nil {
+			return Result{}, err
+		}
+		result.Duplicate, result.ModerationCase = duplicate, &recorded
 	case KindWeekly, KindWork:
 		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
 			return Result{}, ErrInvalid

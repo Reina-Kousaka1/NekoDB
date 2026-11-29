@@ -24,6 +24,7 @@ import (
 
 	"github.com/Reina-Kousaka1/NekoDB/command"
 	"github.com/Reina-Kousaka1/NekoDB/economy"
+	"github.com/Reina-Kousaka1/NekoDB/moderation"
 	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
@@ -356,6 +357,10 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		response.Code, response.Message = "FORBIDDEN", "operation is not authorized"
 		return response
 	}
+	if req.Operation != "command-execute" && (req.ModerationAction != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0) {
+		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
+		return response
+	}
 	switch req.Operation {
 	case "health":
 		if req.Command != "" || req.TargetApplicationID != "" || req.Namespace != "" || req.Key != "" || req.GuildID != "" || req.UserID != "" || req.RecipientID != "" || req.ItemID != "" || req.Amount != 0 || len(req.Value) != 0 || req.IdempotencyKey != "" {
@@ -431,7 +436,8 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		}
 		result, err := s.commands.Execute(command.Invocation{ApplicationID: appID, Namespace: req.Namespace,
 			Name: req.Command, GuildID: req.GuildID, UserID: req.UserID, RecipientID: req.RecipientID, ItemID: req.ItemID,
-			Amount: req.Amount, IdempotencyKey: req.IdempotencyKey})
+			Amount: req.Amount, ModerationAction: req.ModerationAction, TargetID: req.TargetID,
+			Reason: req.Reason, DurationMS: req.DurationMS, IdempotencyKey: req.IdempotencyKey})
 		if err != nil {
 			switch {
 			case errors.Is(err, command.ErrNotFound):
@@ -450,9 +456,11 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 				response.Code, response.Message = "TRANSACTION_CONFLICT", "concurrent update detected; retry with the same request identifier"
 			case errors.Is(err, economy.ErrIdempotency), errors.Is(err, storage.ErrIdempotencyConflict):
 				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
+			case errors.Is(err, moderation.ErrIdempotency):
+				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
 			case errors.Is(err, storage.ErrOutcomeUnknown):
 				response.Code, response.Message = "COMMIT_UNKNOWN", "commit outcome is unknown; retry only with the same idempotency key"
-			case errors.Is(err, command.ErrInvalid), errors.Is(err, economy.ErrInvalidRequest):
+			case errors.Is(err, command.ErrInvalid), errors.Is(err, economy.ErrInvalidRequest), errors.Is(err, moderation.ErrInvalidRequest):
 				response.Code, response.Message = "INVALID_REQUEST", "command invocation is invalid"
 			default:
 				response.Code, response.Message = "UNAVAILABLE", "command execution is unavailable"
@@ -507,6 +515,12 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 				UserID: result.Experience.UserID, Amount: result.Experience.Amount, Total: result.Experience.Total,
 				Level: result.Experience.Level, AwardedAt: result.Experience.AwardedAt,
 				DefinitionVersion: result.Experience.DefinitionVersion}
+		}
+		if result.ModerationCase != nil {
+			item := result.ModerationCase
+			response.CommandResult.ModerationCase = &v1.ModerationCase{GuildID: item.GuildID, Number: item.Number,
+				ActorID: item.ActorID, TargetID: item.TargetID, Action: string(item.Action), Reason: item.Reason,
+				Duration: item.Duration, CreatedAt: item.CreatedAt}
 		}
 		return response
 	case "economy-balance":
@@ -765,12 +779,14 @@ func validEconomyTransferRequest(req v1.Request) bool {
 func validCommandRegistration(req v1.Request) bool {
 	return appIDPattern.MatchString(req.TargetApplicationID) && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) &&
 		req.ItemID == "" && req.Key == "" && req.GuildID == "" && req.UserID == "" && req.RecipientID == "" && req.Amount == 0 &&
+		req.ModerationAction == "" && req.TargetID == "" && req.Reason == "" && req.DurationMS == 0 &&
 		req.IdempotencyKey == "" && len(req.Value) > 0 && len(req.Value) <= 8<<10
 }
 
 func validCommandExecution(req v1.Request) bool {
 	return req.TargetApplicationID == "" && (req.ItemID == "" || productIDPattern.MatchString(req.ItemID)) && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) && req.Key == "" && len(req.Value) == 0 &&
-		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID)
+		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
+		len(req.ModerationAction) <= 32 && len(req.TargetID) <= 64 && len(req.Reason) <= 512 && req.DurationMS >= 0 && req.DurationMS <= int64((28*24*time.Hour)/time.Millisecond)
 }
 
 func commandProducts(products []v1.CatalogProduct) []command.Product {

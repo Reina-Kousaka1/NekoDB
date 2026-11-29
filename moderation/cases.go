@@ -1,0 +1,237 @@
+// Package moderation stores guild-scoped moderation cases in NekoDB.
+package moderation
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/Reina-Kousaka1/NekoDB/storage"
+)
+
+var (
+	// ErrInvalidRequest indicates that a case request violates its typed bounds.
+	ErrInvalidRequest = errors.New("invalid moderation case request")
+	// ErrIdempotency indicates that a key was reused for different case data.
+	ErrIdempotency = errors.New("moderation idempotency key was reused")
+	// ErrNotFound indicates that the requested guild case does not exist.
+	ErrNotFound = errors.New("moderation case not found")
+)
+
+const maxReasonBytes = 512
+const maxTimeout = 28 * 24 * time.Hour
+
+// Action is a supported, recorded moderation action. NekoDB records outcomes;
+// it does not execute Discord moderation operations.
+type Action string
+
+const (
+	// ActionWarn records a warning.
+	ActionWarn Action = "warn"
+	// ActionTimeout records a timeout with a required duration.
+	ActionTimeout Action = "timeout"
+	// ActionTimeoutClear records removal of a timeout.
+	ActionTimeoutClear Action = "timeout_clear"
+	// ActionKick records a kick.
+	ActionKick Action = "kick"
+	// ActionBan records a ban.
+	ActionBan Action = "ban"
+	// ActionUnban records removal of a ban.
+	ActionUnban Action = "unban"
+)
+
+// Request describes a moderation action already authorized and performed by
+// the calling application. IdempotencyKey must be stable across retries.
+type Request struct {
+	GuildID        string
+	ActorID        string
+	TargetID       string
+	Action         Action
+	Reason         string
+	Duration       time.Duration
+	IdempotencyKey string
+}
+
+// Case is an immutable, durable record with a monotonically increasing number
+// within its guild.
+type Case struct {
+	GuildID   string    `json:"guild_id"`
+	Number    uint64    `json:"number"`
+	ActorID   string    `json:"actor_id"`
+	TargetID  string    `json:"target_id"`
+	Action    Action    `json:"action"`
+	Reason    string    `json:"reason,omitempty"`
+	Duration  int64     `json:"duration_ms,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type receipt struct {
+	RequestDigest string `json:"request_digest"`
+	Case          Case   `json:"case"`
+}
+
+// Engine writes cases to the encrypted NekoDB store. A scope separates
+// applications and namespaces that share one store.
+type Engine struct {
+	store *storage.Store
+	scope string
+	now   func() time.Time
+}
+
+// NewScoped creates a case engine isolated to one application namespace.
+func NewScoped(store *storage.Store, scope string) (*Engine, error) {
+	if store == nil || strings.TrimSpace(scope) == "" || len(scope) > 256 {
+		return nil, ErrInvalidRequest
+	}
+	return &Engine{store: store, scope: hash(scope), now: time.Now}, nil
+}
+
+// Record atomically allocates the guild case number, stores the case, and
+// writes the durable idempotency receipt. Replaying the same key and request
+// returns the original case; a changed request with that key is rejected.
+func (e *Engine) Record(request Request) (Case, bool, error) {
+	if e == nil || e.store == nil || !validID(request.GuildID) || !validID(request.ActorID) ||
+		!validID(request.TargetID) || !validID(request.IdempotencyKey) || !validAction(request.Action) ||
+		!utf8.ValidString(request.Reason) || len(request.Reason) > maxReasonBytes ||
+		strings.IndexFunc(request.Reason, func(r rune) bool { return r < 0x20 && r != '\n' && r != '\t' }) >= 0 {
+		return Case{}, false, ErrInvalidRequest
+	}
+	if request.Action == ActionTimeout {
+		if request.Duration <= 0 || request.Duration > maxTimeout || request.Duration%time.Millisecond != 0 {
+			return Case{}, false, ErrInvalidRequest
+		}
+	} else if request.Duration != 0 {
+		return Case{}, false, ErrInvalidRequest
+	}
+
+	requestBytes, err := json.Marshal(request)
+	if err != nil {
+		return Case{}, false, ErrInvalidRequest
+	}
+	requestDigest := digest(requestBytes)
+	transactionID := "moderation:" + hash(e.scope+"\x00"+request.GuildID+"\x00"+request.IdempotencyKey)
+	receiptKey := e.key("receipt:" + hash(request.GuildID+"\x00"+request.IdempotencyKey))
+	counterKey := e.key("counter:" + request.GuildID)
+	var recorded Case
+	now := e.now().UTC().Truncate(time.Millisecond)
+	if now.UnixMilli() <= 0 {
+		return Case{}, false, ErrInvalidRequest
+	}
+
+	commit, err := e.store.Transact(transactionID, requestDigest, func(tx storage.ReadTx) ([]storage.Mutation, error) {
+		var counter struct {
+			Number uint64 `json:"number"`
+		}
+		if encoded, ok := tx.Get(counterKey); ok {
+			if json.Unmarshal(encoded, &counter) != nil || counter.Number == 0 {
+				return nil, storage.ErrCorrupt
+			}
+		}
+		if counter.Number == ^uint64(0) {
+			return nil, storage.ErrLimit
+		}
+		counter.Number++
+		recorded = Case{GuildID: request.GuildID, Number: counter.Number, ActorID: request.ActorID,
+			TargetID: request.TargetID, Action: request.Action, Reason: request.Reason,
+			Duration: request.Duration.Milliseconds(), CreatedAt: now}
+		counterBytes, err := json.Marshal(counter)
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		receiptBytes, err := json.Marshal(receipt{RequestDigest: requestDigest, Case: recorded})
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		caseBytes, err := json.Marshal(recorded)
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		return []storage.Mutation{
+			{Key: counterKey, Value: counterBytes},
+			{Key: receiptKey, Value: receiptBytes},
+			{Key: e.caseKey(request.GuildID, counter.Number), Value: caseBytes},
+		}, nil
+	})
+	if errors.Is(err, storage.ErrIdempotencyConflict) {
+		return Case{}, false, ErrIdempotency
+	}
+	if err != nil {
+		return Case{}, false, err
+	}
+	if commit.Duplicate {
+		stored, ok, err := e.store.Get(receiptKey)
+		if err != nil {
+			return Case{}, false, err
+		}
+		if !ok {
+			return Case{}, false, storage.ErrCorrupt
+		}
+		var previous receipt
+		if json.Unmarshal(stored, &previous) != nil || previous.RequestDigest != requestDigest {
+			return Case{}, false, ErrIdempotency
+		}
+		return previous.Case, true, nil
+	}
+	return recorded, false, nil
+}
+
+// Get returns one case by its guild-scoped number.
+func (e *Engine) Get(guildID string, number uint64) (Case, error) {
+	if e == nil || e.store == nil || !validID(guildID) || number == 0 {
+		return Case{}, ErrInvalidRequest
+	}
+	encoded, ok, err := e.store.Get(e.caseKey(guildID, number))
+	if err != nil {
+		return Case{}, err
+	}
+	if !ok {
+		return Case{}, ErrNotFound
+	}
+	var result Case
+	if json.Unmarshal(encoded, &result) != nil || result.GuildID != guildID || result.Number != number || !validAction(result.Action) {
+		return Case{}, storage.ErrCorrupt
+	}
+	return result, nil
+}
+
+func (e *Engine) key(suffix string) string {
+	return "moderation:v1:" + e.scope + ":" + suffix
+}
+
+func (e *Engine) caseKey(guildID string, number uint64) string {
+	return e.key(fmt.Sprintf("case:%s:%020d", guildID, number))
+}
+
+func validAction(action Action) bool {
+	switch action {
+	case ActionWarn, ActionTimeout, ActionTimeoutClear, ActionKick, ActionBan, ActionUnban:
+		return true
+	default:
+		return false
+	}
+}
+
+func validID(value string) bool {
+	if len(value) == 0 || len(value) > 64 {
+		return false
+	}
+	for i, r := range value {
+		if !((r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') ||
+			(i > 0 && (r == '_' || r == '.' || r == ':' || r == '-'))) {
+			return false
+		}
+	}
+	return true
+}
+
+func digest(value []byte) string {
+	sum := sha256.Sum256(value)
+	return hex.EncodeToString(sum[:])
+}
+
+func hash(value string) string { return digest([]byte(value)) }

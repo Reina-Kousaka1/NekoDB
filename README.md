@@ -60,8 +60,10 @@ consistent range queries for booleans, signed 64-bit integers, and UTF-8 strings
 
 Not implemented yet: MVCC, cross-collection transactions,
 in-place/automatic compaction and WAL pruning, live certificate/key rotation,
-moderation and business command kinds beyond the initial economy allowlist,
-and production deployment.
+Discord moderation actions, moderation permission checks and case-history
+queries, business command kinds beyond the current economy and case-recording
+allowlist, and production deployment. NekoDB records an already-authorized
+moderation outcome; it does not perform Discord actions.
 Backups currently copy the full WAL (up to the existing 256 MiB store cap), so
 they are independently restorable but not compact. The current format fails
 closed when recovery encounters corruption. Its configured lifecycle has been

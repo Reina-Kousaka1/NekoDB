@@ -75,11 +75,10 @@ and compatibility references only.
 - Protocol v1 offers direct daily-reward, balance, and guild-scoped transfer
   operations through explicit principal grants. Versioned command execution
   also supports configured daily, weekly, and work rewards, profile reads,
-  balance reads, transfers, catalog reads, fixed-price purchases, inventory reads, and XP
-  awards. The
-  guild ID is separate from the app policy
-  namespace; each mutation atomically writes all affected balances, history,
-  and its durable idempotency receipt.
+  balance reads, transfers, catalog reads, fixed-price purchases, inventory
+  reads, XP awards, and moderation case recording. The guild ID is separate
+  from the app policy namespace. Economy mutations atomically write affected
+  balances, history, and their durable idempotency receipts.
 - Network economy state is isolated by both authenticated application identity
   and authorized namespace. The server refuses to open a store containing the
   earlier unscoped economy key layout; an explicit data-mapping migration is
@@ -87,12 +86,18 @@ and compatibility references only.
 - The native command engine stores versioned, application-and-namespace-scoped
   data-only definitions. Its compiled allowlist contains daily, weekly, and
   work rewards, XP awards, profile and balance reads, wallet transfers, catalog
-  purchases, and inventory reads;
+  purchases, inventory reads, and moderation case recording;
   arbitrary scripts and expression evaluation are not supported. A separately
   authorized admin principal can register definitions only for explicitly
   allowlisted application IDs.
   Executions return the definition version used, and economy idempotency
   receipts preserve that version across retries and restarts.
+- The moderation ledger records actions already authorized and performed by
+  the calling Discord application. It allocates a per-guild case number and
+  atomically stores the immutable case and idempotency receipt in the encrypted
+  WAL. Replaying the same request returns the original case; changed payloads
+  under the same key are rejected. It does not authorize or execute Discord
+  actions.
 - `cmd/nekodb-server` provides a daemon entry point with strict, size-limited
   principal-policy loading, absolute-path configuration, raw 32-byte key-file
   input, loopback binding by default, JSON structured logs, and bounded
@@ -150,6 +155,8 @@ qualification under hardware failures. Purchase-specific checks considered
 transaction atomicity across wallet/history/inventory/receipt, stable replay
 semantics, item-key scoping, nonnegative balances and XP, integer overflow,
 level threshold boundaries, restricted product labels, bounded XP cooldowns,
-and bounded catalog/inventory sizes. The offline catalog loader rejects
+and bounded catalog/inventory sizes. Moderation case checks cover bounds,
+timeout limits, idempotency, guild isolation, and concurrent case numbering.
+The offline catalog loader rejects
 symlinks, non-regular files, unknown JSON fields, trailing data, and files
 over 8 KiB.

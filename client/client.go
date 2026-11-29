@@ -167,6 +167,33 @@ func (c *Client) ExecuteCommandWithItem(ctx context.Context, namespace, name, gu
 	return c.executeCommand(ctx, namespace, name, guildID, userID, "", itemID, 0, requestID, idempotencyKey)
 }
 
+// RecordModerationCase submits an already-authorized moderation outcome to a
+// configured command. It does not perform the Discord action and never retries
+// an uncertain mutation automatically.
+func (c *Client) RecordModerationCase(ctx context.Context, namespace, guildID, actorID, targetID, action, reason string,
+	duration time.Duration, requestID, idempotencyKey string) (v1.ModerationCase, bool, error) {
+	if duration < 0 || duration%time.Millisecond != 0 || duration > 28*24*time.Hour ||
+		requestID == "" || idempotencyKey == "" || len(reason) > 512 {
+		return v1.ModerationCase{}, false, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID,
+		Operation: "command-execute", Command: "moderation-case", Namespace: namespace,
+		GuildID: guildID, UserID: actorID, TargetID: targetID, ModerationAction: action,
+		Reason: reason, DurationMS: duration.Milliseconds(), IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.ModerationCase{}, false, err
+	}
+	if !response.OK || response.CommandResult == nil || response.CommandResult.ModerationCase == nil {
+		return v1.ModerationCase{}, false, fmt.Errorf("NekoDB moderation case was rejected: %s", response.Code)
+	}
+	result := *response.CommandResult.ModerationCase
+	if result.GuildID != guildID || result.ActorID != actorID || result.TargetID != targetID || result.Action != action ||
+		result.Duration != duration.Milliseconds() || len(result.Reason) > 512 {
+		return v1.ModerationCase{}, false, v1.ErrInvalidFrame
+	}
+	return result, response.CommandResult.Duplicate, nil
+}
+
 // ExecuteCatalog reads products from the same versioned definition used for
 // purchases. It carries no mutation idempotency key and performs no write.
 func (c *Client) ExecuteCatalog(ctx context.Context, namespace, name, guildID, userID, requestID string) ([]v1.CatalogProduct, error) {

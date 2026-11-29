@@ -32,7 +32,7 @@ It is an early development protocol, not a stable compatibility promise.
 | `economy-daily` | authorized application namespace, `guild_id`, `user_id`, idempotency key | Atomically updates balance, daily history and durable claim result. |
 | `economy-transfer` | authorized application namespace, `guild_id`, `user_id`, `recipient_id`, positive `amount`, idempotency key | Atomically debits one wallet, credits another, and records transfer history and result. |
 | `command-register` | admin-granted namespace, target application ID, command name, versioned definition JSON | Atomically installs or updates one allowlisted data-only command definition. Definition version and content form its idempotency identity. |
-| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases require `item_id`; mutating operations require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog reads and purchases, or inventory reads. |
+| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases require `item_id`; mutating operations require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog reads and purchases, inventory reads, or moderation-case recording. |
 
 The application namespace is checked against the principal policy; Discord
 guild and user identifiers are separate fields and remain strings. Economy
@@ -63,6 +63,15 @@ The `economy.inventory.v1` command reads a consistent, sorted inventory with
 at most 64 distinct item IDs. Reaching that bound fails closed; entries are
 never silently truncated. Purchases and inventory are isolated by application,
 namespace, guild, and user.
+
+The `moderation.case.v1` definition accepts a typed action, target ID, optional
+reason, and timeout duration. It records an already-authorized action only;
+NekoDB does not validate Discord role hierarchy or execute Discord REST calls.
+Case numbering is monotone within the application, namespace, and guild. Case
+data, counter, and idempotency receipt commit atomically. The same request key
+returns the original case; reuse with changed case data is rejected. Timeouts
+must be positive, millisecond-aligned, and no longer than 28 days; other action
+types cannot carry a duration. Reasons are limited to 512 bytes.
 
 The `economy.experience.v1` definition awards one fixed integer XP amount and
 enforces a per-user rolling cooldown of at least 60 seconds in each guild. The

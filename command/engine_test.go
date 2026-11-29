@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Reina-Kousaka1/NekoDB/economy"
+	"github.com/Reina-Kousaka1/NekoDB/moderation"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
 
@@ -31,6 +32,7 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "inventory", Version: 1, Kind: KindInventory, Enabled: true},
 		{Name: "experience", Version: 1, Kind: KindExperience, Enabled: true, RewardAmount: 10, CooldownMS: 60000},
 		{Name: "pay", Version: 1, Kind: KindTransfer, Enabled: true},
+		{Name: "moderation-case", Version: 1, Kind: KindModerationCase, Enabled: true},
 	}
 	for _, definition := range valid {
 		if err := ValidateDefinition(definition); err != nil {
@@ -57,6 +59,46 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		if err := ValidateDefinition(definition); !errors.Is(err, ErrInvalid) {
 			t.Errorf("invalid definition %+v error=%v", definition, err)
 		}
+	}
+}
+
+func TestModerationCaseCommandRecordsIdempotentlyPerGuild(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "moderation-command.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition := Definition{Name: "moderation-case", Version: 1, Kind: KindModerationCase, Enabled: true}
+	if _, err := engine.PutDefinition("nekotori", "moderation", definition); err != nil {
+		t.Fatal(err)
+	}
+	invocation := Invocation{ApplicationID: "nekotori", Namespace: "moderation", Name: definition.Name,
+		GuildID: "guild-1", UserID: "moderator-1", TargetID: "member-1", ModerationAction: string(moderation.ActionTimeout),
+		Reason: "Repeated spam", DurationMS: 60000, IdempotencyKey: "interaction-123"}
+	first, err := engine.Execute(invocation)
+	if err != nil || first.ModerationCase == nil || first.Duplicate || first.ModerationCase.Number != 1 || first.ModerationCase.Duration != 60000 {
+		t.Fatalf("first result=%+v err=%v", first, err)
+	}
+	retry, err := engine.Execute(invocation)
+	if err != nil || retry.ModerationCase == nil || !retry.Duplicate || *retry.ModerationCase != *first.ModerationCase {
+		t.Fatalf("retry result=%+v err=%v", retry, err)
+	}
+	changed := invocation
+	changed.Reason = "different reason"
+	if _, err := engine.Execute(changed); err == nil {
+		t.Fatal("changed moderation request reused an idempotency key")
+	}
+	otherGuild := invocation
+	otherGuild.GuildID, otherGuild.IdempotencyKey = "guild-2", "interaction-123"
+	other, err := engine.Execute(otherGuild)
+	if err != nil || other.ModerationCase == nil || other.ModerationCase.Number != 1 || other.ModerationCase.GuildID != "guild-2" {
+		t.Fatalf("other guild result=%+v err=%v", other, err)
+	}
+	invalid := invocation
+	invalid.Name = "daily"
+	if _, err := engine.Execute(invalid); err == nil {
+		t.Fatal("moderation payload was accepted by an economy command")
 	}
 }
 

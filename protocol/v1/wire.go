@@ -35,6 +35,10 @@ type Request struct {
 	RecipientID         string `json:"recipient_id,omitempty"`
 	ItemID              string `json:"item_id,omitempty"`
 	Amount              int64  `json:"amount,omitempty"`
+	ModerationAction    string `json:"moderation_action,omitempty"`
+	TargetID            string `json:"target_id,omitempty"`
+	Reason              string `json:"reason,omitempty"`
+	DurationMS          int64  `json:"duration_ms,omitempty"`
 	Value               []byte `json:"value,omitempty"`
 	IdempotencyKey      string `json:"idempotency_key,omitempty"`
 }
@@ -91,6 +95,19 @@ type CommandResult struct {
 	Inventory         []InventoryItem   `json:"inventory,omitempty"`
 	Catalog           []CatalogProduct  `json:"catalog,omitempty"`
 	Experience        *ExperienceResult `json:"experience,omitempty"`
+	ModerationCase    *ModerationCase   `json:"moderation_case,omitempty"`
+}
+
+// ModerationCase is one durable server-scoped moderation record.
+type ModerationCase struct {
+	GuildID   string    `json:"guild_id"`
+	Number    uint64    `json:"number"`
+	ActorID   string    `json:"actor_id"`
+	TargetID  string    `json:"target_id"`
+	Action    string    `json:"action"`
+	Reason    string    `json:"reason,omitempty"`
+	Duration  int64     `json:"duration_ms,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // RewardResult is a committed non-daily reward claim returned by the command engine.
@@ -188,6 +205,7 @@ func ValidateRequest(req Request) error {
 		len(req.Key) > maxKeyBytes || len(req.GuildID) > maxNameBytes || len(req.UserID) > maxNameBytes ||
 		len(req.RecipientID) > maxNameBytes ||
 		len(req.ItemID) > 32 ||
+		len(req.ModerationAction) > 32 || len(req.TargetID) > maxNameBytes || len(req.Reason) > 512 || req.DurationMS < 0 ||
 		len(req.Value) > maxValueBytes || len(req.IdempotencyKey) > maxIDBytes {
 		return ErrInvalidFrame
 	}
