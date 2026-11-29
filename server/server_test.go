@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,6 +34,19 @@ type testCertificates struct {
 	caKey                         *ecdsa.PrivateKey
 	dir                           string
 	now                           time.Time
+}
+
+type countingListener struct {
+	net.Listener
+	accepted atomic.Int64
+}
+
+func (l *countingListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err == nil {
+		l.accepted.Add(1)
+	}
+	return conn, err
 }
 
 func makeCertificates(t *testing.T, appID string) testCertificates {
@@ -142,10 +156,11 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listener, err := net.Listen("tcp", cfg.Address)
+	baseListener, err := net.Listen("tcp", cfg.Address)
 	if err != nil {
 		t.Fatal(err)
 	}
+	listener := &countingListener{Listener: baseListener}
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- server.Serve(listener) }()
 	t.Cleanup(func() {
@@ -165,7 +180,17 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = db.Close() })
 	ctx := context.Background()
+	if _, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "pool-health-1", Operation: "health"}); err != nil {
+		t.Fatalf("first pooled health request: %v", err)
+	}
+	if _, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "pool-health-2", Operation: "health"}); err != nil {
+		t.Fatalf("second pooled health request: %v", err)
+	}
+	if accepted := listener.accepted.Load(); accepted != 1 {
+		t.Fatalf("two serial mTLS requests opened %d connections, want 1", accepted)
+	}
 	if _, err := db.RecentModerationCases(ctx, "test", "guild-1", 21, "history-limit"); !errors.Is(err, v1.ErrInvalidFrame) {
 		t.Fatalf("oversized history request error=%v", err)
 	}
@@ -180,6 +205,7 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = admin.Close() })
 	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", dailyDefinition); err != nil {
 		t.Fatalf("admin command registration: %v", err)
 	}
@@ -513,12 +539,14 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = otherClient.Close() })
 	ungrantedCert, ungrantedKey := makeClientCertificate(t, certs, "ungranted")
 	ungrantedClient, err := client.New(client.Config{Address: listener.Addr().String(), ServerName: "nekodb.test", CAFile: certs.caFile,
 		ClientCert: ungrantedCert, ClientKey: ungrantedKey, Timeout: 2 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = ungrantedClient.Close() })
 	historyDenied, err := otherClient.Do(ctx, v1.Request{Version: v1.Version, RequestID: "history-forbidden", Operation: "moderation-history",
 		Namespace: "test", GuildID: "guild-1", Limit: 1})
 	if err != nil || historyDenied.OK || historyDenied.Code != "FORBIDDEN" {
@@ -545,6 +573,7 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = observer.Close() })
 	const counterName = "economy/visits"
 	if value, exists, err := db.CounterGet(ctx, "test", "guild-1", counterName, "counter-before"); err != nil || exists || value != 0 {
 		t.Fatalf("new counter value=%d exists=%v err=%v", value, exists, err)
@@ -718,8 +747,15 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = unknown.Close() })
 	if _, err := unknown.Do(ctx, v1.Request{Version: v1.Version, RequestID: "unknown-1", Operation: "health"}); err == nil {
 		t.Fatal("unregistered certificate identity received a response")
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close pooled database client: %v", err)
+	}
+	if _, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "closed-health", Operation: "health"}); err == nil {
+		t.Fatal("closed database client accepted a new request")
 	}
 
 	caPEM, err := os.ReadFile(certs.caFile)

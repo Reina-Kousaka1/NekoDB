@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -24,18 +25,29 @@ type Config struct {
 	ClientCert string
 	ClientKey  string
 	Timeout    time.Duration
+	// MaxIdleConnections bounds reusable authenticated connections. Zero selects
+	// the default of four; values above 64 are rejected.
+	MaxIdleConnections int
 }
 
 type Client struct {
 	address string
 	timeout time.Duration
 	tls     *tls.Config
+	mu      sync.Mutex
+	idle    []net.Conn
+	maxIdle int
+	closed  bool
 }
 
 func New(cfg Config) (*Client, error) {
 	if cfg.Address == "" || cfg.ServerName == "" || cfg.CAFile == "" || cfg.ClientCert == "" ||
-		cfg.ClientKey == "" || cfg.Timeout <= 0 || cfg.Timeout > 2*time.Minute {
+		cfg.ClientKey == "" || cfg.Timeout <= 0 || cfg.Timeout > 2*time.Minute || cfg.MaxIdleConnections < 0 || cfg.MaxIdleConnections > 64 {
 		return nil, errors.New("invalid NekoDB client configuration")
+	}
+	maxIdle := cfg.MaxIdleConnections
+	if maxIdle == 0 {
+		maxIdle = 4
 	}
 	caPEM, err := os.ReadFile(cfg.CAFile)
 	if err != nil {
@@ -49,30 +61,36 @@ func New(cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, errors.New("unable to load NekoDB client certificate")
 	}
-	return &Client{address: cfg.Address, timeout: cfg.Timeout, tls: &tls.Config{
+	return &Client{address: cfg.Address, timeout: cfg.Timeout, maxIdle: maxIdle, tls: &tls.Config{
 		MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
 		ServerName: cfg.ServerName, RootCAs: roots, Certificates: []tls.Certificate{certificate},
 		NextProtos: []string{"nekodb/1"},
 	}}, nil
 }
 
-// Do exchanges one request over one authenticated TLS connection. The client
-// does not retry automatically; callers must decide how to resolve unknown
-// mutation outcomes using the same idempotency key.
+// Do exchanges one request over an authenticated TLS connection, reusing an
+// idle connection when available. It never retries automatically; callers
+// must resolve unknown mutation outcomes with the same idempotency key.
 func (c *Client) Do(ctx context.Context, request v1.Request) (v1.Response, error) {
 	if c == nil || c.tls == nil || ctx == nil || v1.ValidateRequest(request) != nil {
 		return v1.Response{}, v1.ErrInvalidFrame
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	dialer := &tls.Dialer{NetDialer: &net.Dialer{}, Config: c.tls.Clone()}
-	conn, err := dialer.DialContext(dialCtx, "tcp", c.address)
+	conn, err := c.acquire(dialCtx)
 	if err != nil {
 		return v1.Response{}, err
 	}
-	defer conn.Close()
 	stopClose := context.AfterFunc(dialCtx, func() { _ = conn.Close() })
-	defer stopClose()
+	reusable := false
+	defer func() {
+		stopped := stopClose()
+		if !reusable || !stopped || dialCtx.Err() != nil {
+			_ = conn.Close()
+			return
+		}
+		c.release(conn)
+	}()
 	deadline := time.Now().Add(c.timeout)
 	if ctxDeadline, ok := dialCtx.Deadline(); ok && ctxDeadline.Before(deadline) {
 		deadline = ctxDeadline
@@ -90,7 +108,81 @@ func (c *Client) Do(ctx context.Context, request v1.Request) (v1.Response, error
 	if response.RequestID != request.RequestID || response.Version != request.Version {
 		return v1.Response{}, v1.ErrInvalidFrame
 	}
+	reusable = true
 	return response, nil
+}
+
+func (c *Client) acquire(ctx context.Context) (net.Conn, error) {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil, errors.New("NekoDB client is closed")
+	}
+	last := len(c.idle) - 1
+	if last >= 0 {
+		conn := c.idle[last]
+		c.idle = c.idle[:last]
+		c.mu.Unlock()
+		return conn, nil
+	}
+	c.mu.Unlock()
+	dialer := &tls.Dialer{NetDialer: &net.Dialer{}, Config: c.tls.Clone()}
+	conn, err := dialer.DialContext(ctx, "tcp", c.address)
+	if err != nil {
+		return nil, err
+	}
+	tlsConn, ok := conn.(*tls.Conn)
+	if !ok || tlsConn.ConnectionState().NegotiatedProtocol != "nekodb/1" {
+		_ = conn.Close()
+		return nil, errors.New("NekoDB server did not negotiate the required ALPN protocol")
+	}
+	c.mu.Lock()
+	closed := c.closed
+	c.mu.Unlock()
+	if closed {
+		_ = conn.Close()
+		return nil, errors.New("NekoDB client is closed")
+	}
+	return conn, nil
+}
+
+func (c *Client) release(conn net.Conn) {
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		_ = conn.Close()
+		return
+	}
+	c.mu.Lock()
+	if c.closed || len(c.idle) >= c.maxIdle {
+		c.mu.Unlock()
+		_ = conn.Close()
+		return
+	}
+	c.idle = append(c.idle, conn)
+	c.mu.Unlock()
+}
+
+// Close prevents new requests and closes all idle connections. In-flight
+// requests are allowed to finish and close their connection when returned.
+func (c *Client) Close() error {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil
+	}
+	c.closed = true
+	idle := c.idle
+	c.idle = nil
+	c.mu.Unlock()
+	var firstErr error
+	for _, conn := range idle {
+		if err := conn.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // ClaimDaily forwards one guild-scoped economy claim. Repeating the exact same

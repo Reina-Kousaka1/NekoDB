@@ -89,6 +89,7 @@ func TestConfiguredDaemonLifecycleUsesAuthenticatedProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer database.Close()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		ctxRequest, stop := context.WithTimeout(context.Background(), time.Second)
@@ -113,6 +114,9 @@ func TestConfiguredDaemonLifecycleUsesAuthenticatedProtocol(t *testing.T) {
 	balance, err := database.Balance(context.Background(), "test", "guild-1", "user-1", "balance-request")
 	if err != nil || balance != 100 {
 		t.Fatalf("daemon balance=%d err=%v", balance, err)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatalf("close pooled daemon client: %v", err)
 	}
 	cancel()
 	if err := <-result; err != nil {

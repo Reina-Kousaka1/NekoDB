@@ -18,6 +18,14 @@ It is an early development protocol, not a stable compatibility promise.
 - Request IDs correlate one request and response only. Mutations require a
   separate idempotency key.
 
+The official client reuses up to four idle authenticated connections by
+default; `MaxIdleConnections` can set a smaller or larger bound (maximum 64).
+Call `Client.Close` during application shutdown to close idle sockets. Active
+requests finish normally and their connections are discarded if the client is
+closed before they return. A stale pooled connection can fail a request; the
+client never retries it, so a mutation with an unknown result must be resolved
+using the same idempotency key.
+
 The request and response frame decoders have Go fuzz targets in
 `protocol/v1/wire_test.go`; encrypted store recovery has a separate fuzz target
 in `storage/store_test.go`. Short local fuzz runs are useful parser checks, not
