@@ -12,6 +12,7 @@ Set these environment variables for the daemon:
 NEKODB_BACKUP_DIRECTORY=/mnt/independent-backups/nekodb
 NEKODB_BACKUP_INTERVAL=24h
 NEKODB_BACKUP_RETAIN=2
+# NEKODB_WAL_COMPACT_THRESHOLD_BYTES=134217728
 ```
 
 The directory must already exist, be an absolute non-symlink directory, and be
@@ -34,6 +35,20 @@ On failure the daemon logs the error category without file paths or stored
 data, then tries again at the next interval. A backup already in progress is
 allowed to finish before the store is closed during shutdown.
 
+After a verified backup generation is published, the daemon checks the active
+WAL size. If it reaches `NEKODB_WAL_COMPACT_THRESHOLD_BYTES`, the daemon
+compacts the active WAL using the existing verified atomic checkpoint path.
+The threshold defaults to half of the store's current WAL capacity; an
+explicit value must be between 1 MiB and 256 MiB. Active compaction preserves
+all current values and idempotency receipts. It does not prune receipts or
+retain the superseded raw WAL. If compaction fails, the already-published
+backup remains valid and the daemon retries compaction during a later scheduled
+backup cycle when the store remains healthy. A concurrent write can cause a
+safe compaction conflict; writes are not retried by the maintenance worker. If
+publication durability is uncertain, the store follows its existing poisoned
+read-only behavior and requires a controlled reopen/recovery before more writes
+or scheduled backups are accepted.
+
 ## Consistency and retention
 
 Each run uses `Store.CreateBackupGeneration`, which takes a consistent view of
@@ -49,9 +64,10 @@ directory has its own cross-process writer lock. An interrupted staging file
 causes later runs to stop for operator review rather than deleting it
 automatically.
 
-The scheduler does not alter the active WAL and does not prune transaction
-receipts. Compact backups preserve current values and all receipts, but omit
-superseded raw WAL frames. Store and backup files on the same device do not
+The scheduler compacts the active WAL only after verifying a new independent
+backup generation. It does not prune transaction receipts. Compact backups
+preserve current values and all receipts, but omit superseded raw WAL frames.
+Store and backup files on the same device do not
 provide independent hardware-failure protection. Local authentication does not
 prevent an attacker who can replace both store and backup directory from
 rolling both back. Filesystem sync behavior is not a guarantee against every

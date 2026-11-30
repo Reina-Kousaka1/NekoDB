@@ -240,6 +240,7 @@ func TestLoadBackupScheduleIsOptInAndBounded(t *testing.T) {
 	t.Setenv("NEKODB_BACKUP_DIRECTORY", "")
 	t.Setenv("NEKODB_BACKUP_INTERVAL", "")
 	t.Setenv("NEKODB_BACKUP_RETAIN", "")
+	t.Setenv("NEKODB_WAL_COMPACT_THRESHOLD_BYTES", "")
 	if cfg, err := loadBackupSchedule(dataPath, keyPath); err != nil || cfg.directory != "" {
 		t.Fatalf("disabled schedule=%+v err=%v", cfg, err)
 	}
@@ -256,9 +257,16 @@ func TestLoadBackupScheduleIsOptInAndBounded(t *testing.T) {
 	}
 	t.Setenv("NEKODB_BACKUP_INTERVAL", "2h")
 	t.Setenv("NEKODB_BACKUP_RETAIN", "4")
+	t.Setenv("NEKODB_WAL_COMPACT_THRESHOLD_BYTES", "8388608")
 	cfg, err = loadBackupSchedule(dataPath, keyPath)
-	if err != nil || cfg.interval != 2*time.Hour || cfg.retain != 4 {
+	if err != nil || cfg.interval != 2*time.Hour || cfg.retain != 4 || cfg.compactThreshold != 8<<20 {
 		t.Fatalf("configured schedule=%+v err=%v", cfg, err)
+	}
+	if err := validateCompactThreshold(cfg.compactThreshold, storage.Stats{MaxWALBytes: 16 << 20}); err != nil {
+		t.Fatalf("valid store-relative compaction threshold rejected: %v", err)
+	}
+	if err := validateCompactThreshold(16<<20, storage.Stats{MaxWALBytes: 16 << 20}); err == nil {
+		t.Fatal("threshold equal to the WAL capacity was accepted")
 	}
 	t.Setenv("NEKODB_BACKUP_INTERVAL", "30m")
 	if _, err := loadBackupSchedule(dataPath, keyPath); err == nil {
@@ -268,6 +276,11 @@ func TestLoadBackupScheduleIsOptInAndBounded(t *testing.T) {
 	t.Setenv("NEKODB_BACKUP_RETAIN", "1")
 	if _, err := loadBackupSchedule(dataPath, keyPath); err == nil {
 		t.Fatal("retention below the two-generation minimum was accepted")
+	}
+	t.Setenv("NEKODB_BACKUP_RETAIN", "2")
+	t.Setenv("NEKODB_WAL_COMPACT_THRESHOLD_BYTES", "1")
+	if _, err := loadBackupSchedule(dataPath, keyPath); err == nil {
+		t.Fatal("WAL compaction threshold below 1 MiB was accepted")
 	}
 }
 
@@ -292,7 +305,8 @@ func TestScheduledBackupCreatesIndependentRestorableCompactGeneration(t *testing
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	create := createScheduledBackup(store, backupScheduleConfig{directory: backupDirectory, keyFile: keyPath, retain: 2}, logger)
+	create := createScheduledBackup(store, backupScheduleConfig{directory: backupDirectory, keyFile: keyPath, retain: 2,
+		compactThreshold: 1}, logger)
 	if err := create(); err != nil {
 		t.Fatalf("scheduled backup creation: %v", err)
 	}
@@ -322,6 +336,14 @@ func TestScheduledBackupCreatesIndependentRestorableCompactGeneration(t *testing
 	}
 	if err := restored.Close(); err != nil {
 		t.Fatal(err)
+	}
+	stats, err := store.Stats()
+	if err != nil || stats.WALBytes != 0 || stats.Sequence != info.Sequence {
+		t.Fatalf("active store was not compacted after backup: stats=%+v err=%v", stats, err)
+	}
+	replayed, err := store.Commit("scheduled-backup-claim", []storage.Mutation{{Key: "guild/1/user/1/wallet", Value: []byte("125")}})
+	if err != nil || !replayed.Duplicate {
+		t.Fatalf("active compaction lost the idempotency receipt: replay=%+v err=%v", replayed, err)
 	}
 }
 

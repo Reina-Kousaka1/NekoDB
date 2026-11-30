@@ -54,6 +54,13 @@ func runContext(logger *slog.Logger, ctx context.Context) error {
 	if err != nil {
 		return errors.New("unable to open NekoDB storage")
 	}
+	if backupConfig.compactThreshold > 0 {
+		stats, statsErr := store.Stats()
+		if statsErr != nil || validateCompactThreshold(backupConfig.compactThreshold, stats) != nil {
+			_ = store.Close()
+			return errors.New("configured WAL compaction threshold is invalid for the active store")
+		}
+	}
 	defer store.Close()
 	backupContext, stopBackups := context.WithCancel(ctx)
 	backupDone := make(chan struct{})

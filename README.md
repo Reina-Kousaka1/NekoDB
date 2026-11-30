@@ -95,7 +95,11 @@ create compact backup generations periodically when an existing
 creates the first generation after the configured interval. See
 [`docs/scheduled-backups.md`](docs/scheduled-backups.md) and
 [`docs/backup-generations.md`](docs/backup-generations.md). Backups do not
-protect against loss of their own device.
+protect against loss of their own device. After a verified scheduled backup,
+the daemon can compact the active WAL when it reaches the configured
+`NEKODB_WAL_COMPACT_THRESHOLD_BYTES` (default: half the active WAL capacity).
+The compaction preserves current values and idempotency receipts; it does not
+prune receipts or retain superseded raw WAL frames.
 
 `nekodb-admin reconcile` checks one guild wallet's stored balances against its
 complete durable ledger without modifying data. It fails closed if the ledger

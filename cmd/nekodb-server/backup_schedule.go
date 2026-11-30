@@ -20,13 +20,16 @@ const (
 	defaultBackupRetain   = 2
 	minBackupInterval     = time.Hour
 	maxBackupInterval     = 365 * 24 * time.Hour
+	minCompactThreshold   = 1 << 20
+	maxCompactThreshold   = 256 << 20
 )
 
 type backupScheduleConfig struct {
-	directory string
-	keyFile   string
-	interval  time.Duration
-	retain    int
+	directory        string
+	keyFile          string
+	interval         time.Duration
+	retain           int
+	compactThreshold int64
 }
 
 func loadBackupSchedule(dataPath, keyFile string) (backupScheduleConfig, error) {
@@ -34,9 +37,10 @@ func loadBackupSchedule(dataPath, keyFile string) (backupScheduleConfig, error) 
 	directory := strings.TrimSpace(os.Getenv("NEKODB_BACKUP_DIRECTORY"))
 	intervalText := strings.TrimSpace(os.Getenv("NEKODB_BACKUP_INTERVAL"))
 	retainText := strings.TrimSpace(os.Getenv("NEKODB_BACKUP_RETAIN"))
+	compactText := strings.TrimSpace(os.Getenv("NEKODB_WAL_COMPACT_THRESHOLD_BYTES"))
 	if directory == "" {
-		if intervalText != "" || retainText != "" {
-			return cfg, errors.New("backup interval and retention require a configured backup directory")
+		if intervalText != "" || retainText != "" || compactText != "" {
+			return cfg, errors.New("backup interval, retention, and WAL compaction require a configured backup directory")
 		}
 		return cfg, nil
 	}
@@ -61,7 +65,15 @@ func loadBackupSchedule(dataPath, keyFile string) (backupScheduleConfig, error) 
 			return cfg, errors.New("scheduled backup retention must be between 2 and 32 generations")
 		}
 	}
-	return backupScheduleConfig{directory: directory, keyFile: keyFile, interval: interval, retain: retain}, nil
+	var compactThreshold int64
+	if compactText != "" {
+		compactThreshold, err = strconv.ParseInt(compactText, 10, 64)
+		if err != nil || compactThreshold < minCompactThreshold || compactThreshold > maxCompactThreshold {
+			return cfg, errors.New("WAL compaction threshold must be between 1 MiB and 256 MiB")
+		}
+	}
+	return backupScheduleConfig{directory: directory, keyFile: keyFile, interval: interval, retain: retain,
+		compactThreshold: compactThreshold}, nil
 }
 
 func runBackupSchedule(ctx context.Context, interval time.Duration, logger *slog.Logger, create func() error) {
@@ -89,6 +101,13 @@ func runBackupSchedule(ctx context.Context, interval time.Duration, logger *slog
 	}
 }
 
+func validateCompactThreshold(threshold int64, stats storage.Stats) error {
+	if threshold > 0 && (stats.MaxWALBytes <= 0 || threshold >= stats.MaxWALBytes) {
+		return errors.New("WAL compaction threshold must be below the active store's WAL capacity")
+	}
+	return nil
+}
+
 func createScheduledBackup(store *storage.Store, cfg backupScheduleConfig, logger *slog.Logger) func() error {
 	return func() error {
 		masterKey, err := securefile.ReadBounded(cfg.keyFile, 32)
@@ -105,6 +124,39 @@ func createScheduledBackup(store *storage.Store, cfg backupScheduleConfig, logge
 			logger.Info("scheduled compact backup published", "backup_id", result.Created.BackupID,
 				"sequence", result.Created.Sequence, "generations", result.GenerationCount,
 				"removed_generations", result.Removed, "retained_bytes", result.TotalBytes)
+		}
+		stats, err := store.Stats()
+		if err != nil {
+			if logger != nil {
+				logger.Error("backup published but active WAL statistics are unavailable", "backup_id", result.Created.BackupID,
+					"error_type", fmt.Sprintf("%T", err))
+			}
+			return nil
+		}
+		threshold := cfg.compactThreshold
+		if threshold == 0 {
+			threshold = stats.MaxWALBytes / 2
+		}
+		if threshold > 0 && stats.WALBytes >= threshold {
+			checkpoint, compactErr := store.Compact(masterKey)
+			if compactErr != nil {
+				if logger != nil {
+					logger.Error("scheduled active WAL compaction failed", "error_type", fmt.Sprintf("%T", compactErr),
+						"backup_id", result.Created.BackupID)
+				}
+				return nil
+			}
+			compactedStats, statsErr := store.Stats()
+			if statsErr != nil || compactedStats.Sequence != checkpoint.Sequence || compactedStats.WALBytes != 0 {
+				if logger != nil {
+					logger.Error("scheduled active WAL compaction verification failed", "backup_id", result.Created.BackupID)
+				}
+				return nil
+			}
+			if logger != nil {
+				logger.Info("active WAL compacted after verified backup", "sequence", checkpoint.Sequence,
+					"wal_bytes_before", stats.WALBytes, "wal_bytes_after", compactedStats.WALBytes)
+			}
 		}
 		return nil
 	}
