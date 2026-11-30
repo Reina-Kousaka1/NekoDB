@@ -63,6 +63,7 @@ type Request struct {
 	ModmailContent       string         `json:"modmail_content,omitempty"`
 	ModmailGeneration    uint64         `json:"modmail_generation,omitempty"`
 	ModmailCursor        string         `json:"modmail_cursor,omitempty"`
+	SocialAction         string         `json:"social_action,omitempty"`
 	TargetID             string         `json:"target_id,omitempty"`
 	Reason               string         `json:"reason,omitempty"`
 	DurationMS           int64          `json:"duration_ms,omitempty"`
@@ -158,6 +159,7 @@ type CommandDefinition struct {
 	Calendar              *FashionCalendar        `json:"calendar,omitempty"`
 	Transformations       []TransformationVariant `json:"transformations,omitempty"`
 	TranscriptRetentionMS int64                   `json:"transcript_retention_ms,omitempty"`
+	SocialCooldownMS      int64                   `json:"social_cooldown_ms,omitempty"`
 }
 
 type TransformationVariant struct {
@@ -292,6 +294,24 @@ type CommandResult struct {
 	ModmailSession       *ModmailSession        `json:"modmail_session,omitempty"`
 	ModmailTranscript    *ModmailTranscriptPage `json:"modmail_transcript,omitempty"`
 	TranscriptPruned     int                    `json:"transcript_pruned,omitempty"`
+	SocialConsent        *SocialConsentResult   `json:"social_consent,omitempty"`
+	SocialAction         *SocialActionResult    `json:"social_action,omitempty"`
+}
+
+type SocialConsentResult struct {
+	GuildID   string    `json:"guild_id"`
+	UserID    string    `json:"user_id"`
+	Enabled   bool      `json:"enabled"`
+	Changed   bool      `json:"changed"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type SocialActionResult struct {
+	GuildID     string    `json:"guild_id"`
+	ActorID     string    `json:"actor_id"`
+	RecipientID string    `json:"recipient_id"`
+	Action      string    `json:"action"`
+	OccurredAt  time.Time `json:"occurred_at"`
 }
 
 // ModmailTranscriptPage is bounded private transcript data for an authorized caller.
@@ -591,6 +611,7 @@ func ValidateRequest(req Request) error {
 		req.Limit < 0 || req.Limit > maxLimit ||
 		len(req.ModerationAction) > 32 || len(req.ModerationPhase) > 16 || len(req.ModerationOutcome) > 16 || len(req.AutoModAction) > 24 || len(req.ModmailAction) > 24 ||
 		len(req.ModmailMessageID) > maxIDBytes || len(req.ModmailDirection) > 16 || len(req.ModmailContent) > 12<<10 || len(req.ModmailCursor) > maxKeyBytes ||
+		len(req.SocialAction) > 16 ||
 		len(req.TargetID) > maxNameBytes || len(req.Reason) > 512 || req.DurationMS < 0 ||
 		req.PurgeLimit < 0 || req.PurgeLimit > 100 ||
 		len(req.Value) > maxValueBytes || len(req.IdempotencyKey) > maxIDBytes {

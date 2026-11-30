@@ -106,6 +106,12 @@ and compatibility references only.
   selection and restore are idempotent WAL transactions. Looks expire after
   one hour and reads report an expired look as inactive. This data does not
   modify Discord profiles, roles, or nicknames.
+- The `social.interaction.v1` command stores per-member opt-in state and
+  applies a small allowlist of harmless social actions only when both guild
+  members have opted in. Consent, per-actor cooldown, and action idempotency
+  are checked transactionally. It stores no message content or relationship
+  timeline; records remain bounded by the Store's existing limits. It is not a
+  marriage or relationship system.
 - Purchase catalog definitions may carry validated, versioned nail design
   metadata (colors, shape, length, design, finish, rarity, and optional season).
   Catalog reads expose this data to clients; inventory ownership, purchase

@@ -11,6 +11,7 @@ import (
 	"github.com/Reina-Kousaka1/NekoDB/moderation"
 	"github.com/Reina-Kousaka1/NekoDB/modmail"
 	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
+	"github.com/Reina-Kousaka1/NekoDB/social"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
 
@@ -45,6 +46,7 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "bank", Version: 1, Kind: KindBank, Enabled: true},
 		{Name: "moderation-case", Version: 1, Kind: KindModerationCase, Enabled: true},
 		{Name: "modmail", Version: 1, Kind: KindModmailSession, Enabled: true},
+		{Name: "social", Version: 1, Kind: KindSocial, Enabled: true, SocialCooldownMS: 10000},
 	}
 	for _, definition := range valid {
 		if err := ValidateDefinition(definition); err != nil {
@@ -66,6 +68,8 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "weekly", Version: 1, Kind: KindWeekly, Enabled: true, RewardAmount: 0, CooldownMS: 1000},
 		{Name: "experience", Version: 1, Kind: KindExperience, Enabled: true, RewardAmount: 0, CooldownMS: 60000},
 		{Name: "experience", Version: 1, Kind: KindExperience, Enabled: true, RewardAmount: 10, CooldownMS: 59999},
+		{Name: "social", Version: 1, Kind: KindSocial, Enabled: true},
+		{Name: "social", Version: 1, Kind: KindSocial, Enabled: true, SocialCooldownMS: int64(25 * time.Hour / time.Millisecond)},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "limited", Name: "Limited Item", Price: 1, StockLimit: -1}}},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true,
 			Products: []Product{{ID: "limited", Name: "Limited Item", Price: 1, StockLimit: economy.MaxCatalogStockLimit + 1}}},
@@ -90,6 +94,69 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		if err := ValidateDefinition(definition); !errors.Is(err, ErrInvalid) {
 			t.Errorf("invalid definition %+v error=%v", definition, err)
 		}
+	}
+}
+
+func TestSocialCommandRequiresBothOptInsAndPersistsIdempotentActions(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "social-command.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine.now = func() time.Time { return now }
+	if _, err := engine.PutDefinition("nekotori", "social", Definition{Name: "social", Version: 1, Kind: KindSocial,
+		Enabled: true, SocialCooldownMS: int64(10 * time.Second / time.Millisecond)}); err != nil {
+		t.Fatal(err)
+	}
+	consent := func(user, action, key string) Result {
+		result, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "social", Name: "social",
+			GuildID: "guild-a", UserID: user, SocialAction: action, IdempotencyKey: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "social", Name: "social",
+		GuildID: "guild-a", UserID: "actor", RecipientID: "recipient", SocialAction: "hug", IdempotencyKey: "action-1"}); !errors.Is(err, social.ErrConsentRequired) {
+		t.Fatalf("action before consent error=%v", err)
+	}
+	if result := consent("actor", "opt-in", "consent-actor"); result.SocialConsent == nil || !result.SocialConsent.Enabled {
+		t.Fatalf("actor consent result=%+v", result)
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "social", Name: "social",
+		GuildID: "guild-a", UserID: "actor", RecipientID: "recipient", SocialAction: "hug", IdempotencyKey: "action-1"}); !errors.Is(err, social.ErrConsentRequired) {
+		t.Fatalf("action without recipient consent error=%v", err)
+	}
+	consent("recipient", "opt-in", "consent-recipient")
+	invocation := Invocation{ApplicationID: "nekotori", Namespace: "social", Name: "social", GuildID: "guild-a",
+		UserID: "actor", RecipientID: "recipient", SocialAction: "hug", IdempotencyKey: "action-1"}
+	first, err := engine.Execute(invocation)
+	if err != nil || first.SocialAction == nil || first.Duplicate || first.SocialAction.RecipientID != "recipient" {
+		t.Fatalf("first social action=%+v err=%v", first, err)
+	}
+	replay, err := engine.Execute(invocation)
+	if err != nil || replay.SocialAction == nil || !replay.Duplicate || replay.SocialAction.OccurredAt != first.SocialAction.OccurredAt {
+		t.Fatalf("social replay=%+v err=%v", replay, err)
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "social", Name: "social", GuildID: "guild-a",
+		UserID: "actor", RecipientID: "recipient", SocialAction: "boop", IdempotencyKey: "action-2"}); !errors.Is(err, social.ErrCooldown) {
+		t.Fatalf("social action cooldown error=%v", err)
+	}
+	consent("recipient", "opt-out", "consent-recipient-off")
+	now = now.Add(10 * time.Second)
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "social", Name: "social", GuildID: "guild-a",
+		UserID: "actor", RecipientID: "recipient", SocialAction: "boop", IdempotencyKey: "action-3"}); !errors.Is(err, social.ErrConsentRequired) {
+		t.Fatalf("recipient opt-out was ignored: %v", err)
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "social", Name: "social", GuildID: "guild-b",
+		UserID: "actor", SocialAction: "opt-in", IdempotencyKey: "other-guild-consent"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "social", Name: "social", GuildID: "guild-b",
+		UserID: "actor", RecipientID: "recipient", SocialAction: "hug", IdempotencyKey: "other-guild-action"}); !errors.Is(err, social.ErrConsentRequired) {
+		t.Fatalf("consent leaked between guilds: %v", err)
 	}
 }
 

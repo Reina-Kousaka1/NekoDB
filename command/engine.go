@@ -18,6 +18,7 @@ import (
 	"github.com/Reina-Kousaka1/NekoDB/moderation"
 	"github.com/Reina-Kousaka1/NekoDB/modmail"
 	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
+	"github.com/Reina-Kousaka1/NekoDB/social"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
 
@@ -56,7 +57,9 @@ const (
 	KindModmailSession = "modmail.session.v1"
 	// KindModmailTranscript stores explicitly retained, encrypted Modmail content.
 	KindModmailTranscript = "modmail.transcript.v1"
-	maxDefinitionBytes    = 8 << 10
+	// KindSocial provides consent-gated, guild-scoped social interactions.
+	KindSocial         = "social.interaction.v1"
+	maxDefinitionBytes = 8 << 10
 )
 
 var (
@@ -92,6 +95,7 @@ type Definition struct {
 	Calendar              *FashionCalendar        `json:"calendar,omitempty"`
 	Transformations       []TransformationVariant `json:"transformations,omitempty"`
 	TranscriptRetentionMS int64                   `json:"transcript_retention_ms,omitempty"`
+	SocialCooldownMS      int64                   `json:"social_cooldown_ms,omitempty"`
 }
 
 // Product defines a fixed or stock-dependent catalog entry for a purchase command.
@@ -161,6 +165,7 @@ type Invocation struct {
 	ModmailGeneration    uint64
 	ModmailCursor        string
 	TranscriptLimit      int
+	SocialAction         string
 	IdempotencyKey       string
 }
 
@@ -192,6 +197,8 @@ type Result struct {
 	ModmailSession       *modmail.Session              `json:"modmail_session,omitempty"`
 	ModmailTranscript    *modmail.TranscriptPage       `json:"modmail_transcript,omitempty"`
 	TranscriptPruned     int                           `json:"transcript_pruned,omitempty"`
+	SocialConsent        *social.ConsentResult         `json:"social_consent,omitempty"`
+	SocialAction         *social.ActionResult          `json:"social_action,omitempty"`
 }
 
 // Engine stores command definitions and delegates execution only to its
@@ -215,6 +222,9 @@ func ValidateDefinition(definition Definition) error {
 		return ErrInvalid
 	}
 	if definition.Kind != KindModmailTranscript && definition.TranscriptRetentionMS != 0 {
+		return ErrInvalid
+	}
+	if definition.Kind != KindSocial && definition.SocialCooldownMS != 0 {
 		return ErrInvalid
 	}
 	if definition.CalendarCommand != "" && (definition.Kind != KindPurchase || !commandName.MatchString(definition.CalendarCommand) ||
@@ -315,6 +325,12 @@ func ValidateDefinition(definition Definition) error {
 				return ErrInvalid
 			}
 			seen[variant.ID] = struct{}{}
+		}
+	case KindSocial:
+		if definition.CalendarCommand != "" || definition.Calendar != nil || definition.DailyReward != 0 || definition.RewardAmount != 0 ||
+			len(definition.Products) != 0 || len(definition.Transformations) != 0 || definition.SocialCooldownMS < int64(time.Second/time.Millisecond) ||
+			definition.SocialCooldownMS > int64((24*time.Hour)/time.Millisecond) {
+			return ErrInvalid
 		}
 	case KindModmailSession:
 		if definition.CalendarCommand != "" || definition.Calendar != nil || definition.DailyReward != 0 || definition.RewardAmount != 0 ||
@@ -455,6 +471,9 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindTransformation && invocation.TransformationAction != "" {
+		return Result{}, ErrInvalid
+	}
+	if definition.Kind != KindSocial && invocation.SocialAction != "" {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindModerationCase && (invocation.ModerationAction != "" || invocation.ModerationPhase != "" ||
@@ -922,6 +941,38 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		result.DefinitionVersion = reward.DefinitionVersion
 		result.Duplicate, result.Reward = reward.Duplicate, &reward
+	case KindSocial:
+		if invocation.ItemID != "" || invocation.Amount != 0 || invocation.BankAction != "" || invocation.PurchaseReference != "" ||
+			invocation.TransformationAction != "" || invocation.ModerationAction != "" || invocation.ModmailAction != "" ||
+			invocation.IdempotencyKey == "" || invocation.SocialAction == "" {
+			return Result{}, ErrInvalid
+		}
+		engine, err := social.New(e.store, invocation.ApplicationID, invocation.Namespace,
+			time.Duration(definition.SocialCooldownMS)*time.Millisecond)
+		if err != nil {
+			return Result{}, ErrInvalid
+		}
+		switch invocation.SocialAction {
+		case "opt-in", "opt-out":
+			if invocation.RecipientID != "" {
+				return Result{}, ErrInvalid
+			}
+			consent, err := engine.SetConsent(invocation.GuildID, invocation.UserID, invocation.SocialAction == "opt-in", invocation.IdempotencyKey)
+			if err != nil {
+				return Result{}, err
+			}
+			result.Duplicate, result.SocialConsent = consent.Duplicate, &consent
+		default:
+			if !social.SupportedAction(invocation.SocialAction) || !entityID.MatchString(invocation.RecipientID) {
+				return Result{}, ErrInvalid
+			}
+			action, err := engine.Apply(invocation.GuildID, invocation.UserID, invocation.RecipientID,
+				invocation.SocialAction, invocation.IdempotencyKey)
+			if err != nil {
+				return Result{}, err
+			}
+			result.Duplicate, result.SocialAction = action.Duplicate, &action
+		}
 	default:
 		return Result{}, storage.ErrCorrupt
 	}

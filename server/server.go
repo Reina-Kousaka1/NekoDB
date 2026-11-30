@@ -30,6 +30,7 @@ import (
 	"github.com/Reina-Kousaka1/NekoDB/moderation"
 	"github.com/Reina-Kousaka1/NekoDB/modmail"
 	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
+	"github.com/Reina-Kousaka1/NekoDB/social"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
 
@@ -472,7 +473,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		response.Code, response.Message = "FORBIDDEN", "operation is not authorized"
 		return response
 	}
-	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.BankAction != "" || req.TransformationAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
+	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.BankAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
 		req.ModmailMessageID != "" || req.ModmailDirection != "" || req.ModmailContent != "" || req.ModmailGeneration != 0 || req.ModmailCursor != "" || req.ModerationPhase != "" ||
 		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0) {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
@@ -669,6 +670,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			DailyReward: definition.DailyReward, RewardAmount: definition.RewardAmount, CooldownMS: definition.CooldownMS,
 			Products: commandProducts(definition.Products), CalendarCommand: definition.CalendarCommand, Calendar: commandCalendar(definition.Calendar),
 			Transformations: commandTransformations(definition.Transformations), TranscriptRetentionMS: definition.TranscriptRetentionMS,
+			SocialCooldownMS: definition.SocialCooldownMS,
 		})
 		if err != nil {
 			switch {
@@ -691,6 +693,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		result, err := s.commands.Execute(command.Invocation{ApplicationID: appID, Namespace: req.Namespace,
 			Name: req.Command, GuildID: req.GuildID, UserID: req.UserID, RecipientID: req.RecipientID, ItemID: req.ItemID,
 			Slot: req.Slot, PresetAction: req.PresetAction, PresetName: req.PresetName, TransformationAction: req.TransformationAction,
+			SocialAction:      req.SocialAction,
 			PurchaseReference: req.PurchaseReference,
 			BankAction:        req.BankAction, Amount: req.Amount, ModerationAction: req.ModerationAction, ModerationPhase: req.ModerationPhase,
 			ModerationOutcome: req.ModerationOutcome, TargetID: req.TargetID,
@@ -740,11 +743,17 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 				response.Code, response.Message = "NOT_FOUND", "Modmail session does not exist"
 			case errors.Is(err, modmail.ErrTranscriptUnavailable):
 				response.Code, response.Message = "SESSION_UNAVAILABLE", "Modmail transcript is unavailable for this session"
+			case errors.Is(err, social.ErrConsentRequired):
+				response.Code, response.Message = "CONSENT_REQUIRED", "both members must opt in to social interactions"
+			case errors.Is(err, social.ErrCooldown):
+				response.Code, response.Message = "COOLDOWN", "social interaction is on cooldown"
+			case errors.Is(err, social.ErrIdempotency):
+				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
 			case errors.Is(err, modmail.ErrIdempotency):
 				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
 			case errors.Is(err, storage.ErrOutcomeUnknown):
 				response.Code, response.Message = "COMMIT_UNKNOWN", "commit outcome is unknown; retry only with the same idempotency key"
-			case errors.Is(err, command.ErrInvalid), errors.Is(err, economy.ErrInvalidRequest), errors.Is(err, moderation.ErrInvalidRequest), errors.Is(err, modmail.ErrInvalidRequest):
+			case errors.Is(err, command.ErrInvalid), errors.Is(err, economy.ErrInvalidRequest), errors.Is(err, moderation.ErrInvalidRequest), errors.Is(err, modmail.ErrInvalidRequest), errors.Is(err, social.ErrInvalid):
 				response.Code, response.Message = "INVALID_REQUEST", "command invocation is invalid"
 			default:
 				response.Code, response.Message = "UNAVAILABLE", "command execution is unavailable"
@@ -754,6 +763,16 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		response.OK = true
 		response.CommandResult = &v1.CommandResult{Name: result.Name, DefinitionVersion: result.DefinitionVersion,
 			Kind: result.Kind, Duplicate: result.Duplicate, Balance: result.Balance}
+		if result.SocialConsent != nil {
+			response.CommandResult.SocialConsent = &v1.SocialConsentResult{GuildID: result.SocialConsent.GuildID,
+				UserID: result.SocialConsent.UserID, Enabled: result.SocialConsent.Enabled, Changed: result.SocialConsent.Changed,
+				UpdatedAt: result.SocialConsent.UpdatedAt}
+		}
+		if result.SocialAction != nil {
+			response.CommandResult.SocialAction = &v1.SocialActionResult{GuildID: result.SocialAction.GuildID,
+				ActorID: result.SocialAction.ActorID, RecipientID: result.SocialAction.RecipientID,
+				Action: result.SocialAction.Action, OccurredAt: result.SocialAction.OccurredAt}
+		}
 		if result.ActiveCollection != nil {
 			active := result.ActiveCollection
 			response.CommandResult.ActiveCollection = &v1.ActiveCollection{GuildID: active.GuildID, CollectionID: active.CollectionID, Name: active.Name,
@@ -1701,7 +1720,7 @@ func validEconomyTransferRequest(req v1.Request) bool {
 
 func validCommandRegistration(req v1.Request) bool {
 	return appIDPattern.MatchString(req.TargetApplicationID) && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) &&
-		req.TransformationAction == "" &&
+		req.TransformationAction == "" && req.SocialAction == "" &&
 		req.ItemID == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && req.Key == "" && req.GuildID == "" && req.UserID == "" && req.RecipientID == "" && req.Amount == 0 &&
 		req.ModerationAction == "" && req.TargetID == "" && req.Reason == "" && req.DurationMS == 0 && req.PurgeLimit == 0 &&
 		req.ModerationPhase == "" && req.ModerationOutcome == "" &&
@@ -1712,11 +1731,14 @@ func validCommandExecution(req v1.Request) bool {
 	validModerationPhase := req.ModerationPhase == "" || req.ModerationPhase == "begin" || req.ModerationPhase == "complete"
 	validModerationOutcome := req.ModerationOutcome == "" || req.ModerationOutcome == "succeeded" ||
 		req.ModerationOutcome == "failed" || req.ModerationOutcome == "unknown"
+	validSocialAction := req.SocialAction == "" || req.SocialAction == "opt-in" || req.SocialAction == "opt-out" ||
+		social.SupportedAction(req.SocialAction)
 	return req.TargetApplicationID == "" && (req.ItemID == "" || productIDPattern.MatchString(req.ItemID)) && len(req.Slot) <= 16 && len(req.PresetAction) <= 8 && len(req.PresetName) <= 24 && len(req.TransformationAction) <= 8 && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) && req.Key == "" && len(req.Value) == 0 &&
 		len(req.PurchaseReference) <= 64 &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
 		validModerationPhase && validModerationOutcome && len(req.BankAction) <= 8 && len(req.ModerationAction) <= 32 && len(req.TargetID) <= 64 &&
 		len(req.Reason) <= 512 && req.DurationMS >= 0 && req.DurationMS <= int64((28*24*time.Hour)/time.Millisecond) && req.PurgeLimit >= 0 && req.PurgeLimit <= 100 &&
+		validSocialAction &&
 		(req.ModmailAction == "" || req.ModmailAction == "get" || req.ModmailAction == "receive" || req.ModmailAction == "assign" ||
 			req.ModmailAction == "release" || req.ModmailAction == "close" || req.ModmailAction == "reopen" || req.ModmailAction == "append" ||
 			req.ModmailAction == "read" || req.ModmailAction == "prune") &&

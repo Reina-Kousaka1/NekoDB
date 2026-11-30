@@ -482,6 +482,15 @@ func validEconomyLedgerKind(kind string) bool {
 	}
 }
 
+func validSocialAction(action string) bool {
+	switch action {
+	case "hug", "boop", "compliment", "highfive":
+		return true
+	default:
+		return false
+	}
+}
+
 func validEconomyReason(reason string) bool {
 	return reason != "" && len(reason) <= 256 && strings.TrimSpace(reason) == reason &&
 		utf8.ValidString(reason) && strings.IndexFunc(reason, unicode.IsControl) < 0
@@ -878,6 +887,54 @@ func (c *Client) RegisterCommand(ctx context.Context, targetApplicationID, names
 func (c *Client) ExecuteCommand(ctx context.Context, namespace, name, guildID, userID, recipientID string,
 	amount int64, requestID, idempotencyKey string) (v1.CommandResult, error) {
 	return c.executeCommand(ctx, namespace, name, guildID, userID, recipientID, "", amount, requestID, idempotencyKey)
+}
+
+// SetSocialConsent updates the caller's own guild-scoped social preference.
+func (c *Client) SetSocialConsent(ctx context.Context, namespace, guildID, userID string, enabled bool,
+	requestID, idempotencyKey string) (v1.SocialConsentResult, bool, error) {
+	action := "opt-out"
+	if enabled {
+		action = "opt-in"
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "command-execute",
+		Command: "social", Namespace: namespace, GuildID: guildID, UserID: userID, SocialAction: action,
+		IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.SocialConsentResult{}, false, err
+	}
+	if !response.OK || response.CommandResult == nil || response.CommandResult.Name != "social" ||
+		response.CommandResult.Kind != "social.interaction.v1" || response.CommandResult.SocialConsent == nil || response.CommandResult.SocialAction != nil {
+		return v1.SocialConsentResult{}, false, fmt.Errorf("NekoDB social consent was rejected: %s", response.Code)
+	}
+	result := *response.CommandResult.SocialConsent
+	if result.GuildID != guildID || result.UserID != userID || result.Enabled != enabled || result.UpdatedAt.IsZero() {
+		return v1.SocialConsentResult{}, false, v1.ErrInvalidFrame
+	}
+	return result, response.CommandResult.Duplicate, nil
+}
+
+// ApplySocialAction submits one consent-gated interaction to the atomic NekoDB policy.
+func (c *Client) ApplySocialAction(ctx context.Context, namespace, guildID, actorID, recipientID, action,
+	requestID, idempotencyKey string) (v1.SocialActionResult, bool, error) {
+	if !validEconomyID(recipientID) || actorID == recipientID || !validSocialAction(action) {
+		return v1.SocialActionResult{}, false, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "command-execute",
+		Command: "social", Namespace: namespace, GuildID: guildID, UserID: actorID, RecipientID: recipientID,
+		SocialAction: action, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.SocialActionResult{}, false, err
+	}
+	if !response.OK || response.CommandResult == nil || response.CommandResult.Name != "social" ||
+		response.CommandResult.Kind != "social.interaction.v1" || response.CommandResult.SocialAction == nil || response.CommandResult.SocialConsent != nil {
+		return v1.SocialActionResult{}, false, fmt.Errorf("NekoDB social action was rejected: %s", response.Code)
+	}
+	result := *response.CommandResult.SocialAction
+	if result.GuildID != guildID || result.ActorID != actorID || result.RecipientID != recipientID ||
+		result.Action != action || result.OccurredAt.IsZero() {
+		return v1.SocialActionResult{}, false, v1.ErrInvalidFrame
+	}
+	return result, response.CommandResult.Duplicate, nil
 }
 
 // ExecuteCommandWithItem invokes a typed command with one catalog item ID.

@@ -122,6 +122,12 @@ looks. Configured variants are allowlisted, stored with idempotent receipts,
 expire after one hour, and can be restored early. This is cosmetic database
 state only; it never edits Discord profiles, roles, or nicknames.
 
+It also supports a small consent-gated social action set. Both members must
+opt in independently per guild before an interaction is accepted; preferences,
+cooldowns, and request idempotency are stored in the encrypted database. It
+does not keep a readable action timeline or create relationships. See
+[`docs/social-interactions.md`](docs/social-interactions.md).
+
 The document layer also offers optional ordered range indexes and bounded,
 consistent range queries for booleans, signed 64-bit integers, and UTF-8 strings.
 `document.ApplyAcrossCollections` commits document, index, version, and TTL

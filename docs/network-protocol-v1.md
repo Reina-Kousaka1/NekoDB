@@ -60,7 +60,7 @@ corpus through `go test` and does not run a sustained fuzz campaign.
 | `moderation-history` | explicitly granted application namespace, `guild_id`, `limit` from 1 to 20 | Returns the newest confirmed/pending moderation cases for that guild, newest first; this operation is not granted to read-only or controller roles. |
 | `moderation-automod` | explicitly granted application namespace, `guild_id`, action-specific fields | Reads or version-updates one guild's detection-only policy, records one content-free detection, or reads up to 20 recent events. It is not granted to read-only or controller roles. |
 | `command-register` | admin-granted namespace, target application ID, command name, versioned definition JSON | Atomically installs or updates one allowlisted data-only command definition. Definition version and content form its idempotency identity. |
-| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases require `item_id`; wardrobe changes use `slot` and optional `item_id`; refunds require `purchase_reference`; mutations require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog reads and purchases, inventory and wardrobe reads, wardrobe changes, one-time purchase refunds, moderation-case recording, bounded Modmail lifecycle actions, and separately provisioned encrypted Modmail transcript operations. |
+| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases require `item_id`; wardrobe changes use `slot` and optional `item_id`; refunds require `purchase_reference`; social commands use `social_action` and, for an interaction, `recipient_id`; mutations require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog reads and purchases, inventory and wardrobe reads, wardrobe changes, one-time purchase refunds, moderation-case recording, bounded Modmail lifecycle actions, encrypted Modmail transcript operations, and consent-gated social actions. |
 
 `economy.bank.v1` definitions implement `deposit` and `withdraw` through
 `command-execute` using the bounded `bank_action` field and positive integer
@@ -423,6 +423,20 @@ expires after one hour. Reads report expired looks as inactive without a
 background write. Restore deletes the active state and stores its receipt in a
 single transaction. The database does not modify Discord roles, nicknames, or
 account profile fields, and this command contains no target-member field.
+
+## Consent-gated social interactions
+
+The `social.interaction.v1` definition is named `social` and configures a
+guild-scoped actor cooldown from one second to 24 hours. `social_action` accepts
+`opt-in`, `opt-out`, `hug`, `boop`, `compliment`, or `highfive`. Consent is off
+by default; opt-in/out always changes only the invoking member's own preference
+for that application, namespace, and guild. A social action requires both
+members to have opted in and rejects self-interactions. The actor cooldown,
+idempotency receipt, and result are committed atomically. Reusing an
+idempotency key with changed action data is rejected. The feature stores no
+message text or queryable interaction timeline and does not create relationships.
+See [`social-interactions.md`](social-interactions.md) for capacity and
+Discord-side validation boundaries.
 
 ## Modmail session lifecycle
 

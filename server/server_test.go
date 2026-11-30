@@ -350,8 +350,10 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	modmailDefinition := v1.CommandDefinition{Name: "modmail", Version: 1, Kind: "modmail.session.v1", Enabled: true}
 	transcriptDefinition := v1.CommandDefinition{Name: "modmail-transcript", Version: 1, Kind: "modmail.transcript.v1", Enabled: true,
 		TranscriptRetentionMS: int64(48 * time.Hour / time.Millisecond)}
+	socialDefinition := v1.CommandDefinition{Name: "social", Version: 1, Kind: "social.interaction.v1", Enabled: true,
+		SocialCooldownMS: int64(10 * time.Second / time.Millisecond)}
 	for _, definition := range []v1.CommandDefinition{balanceDefinition, profileDefinition, purchaseDefinition, inventoryDefinition,
-		wardrobeDefinition, transformationDefinition, calendarDefinition, moderationDefinition, modmailDefinition, transcriptDefinition} {
+		wardrobeDefinition, transformationDefinition, calendarDefinition, moderationDefinition, modmailDefinition, transcriptDefinition, socialDefinition} {
 		if _, err := admin.RegisterCommand(ctx, "nekotori", "test", definition); err != nil {
 			t.Fatalf("register %s: %v", definition.Name, err)
 		}
@@ -572,6 +574,31 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		PresetName: "mooncat", IdempotencyKey: "transform-interaction"})
 	if err != nil || !transformReplay.OK || transformReplay.CommandResult == nil || !transformReplay.CommandResult.Duplicate {
 		t.Fatalf("transformation replay=%+v err=%v", transformReplay, err)
+	}
+	for _, user := range []string{"social-actor", "social-recipient"} {
+		consent, duplicate, err := db.SetSocialConsent(ctx, "test", "guild-social", user, true,
+			"social-opt-in-"+user, "social-consent-"+user)
+		if err != nil || duplicate || !consent.Enabled || consent.UserID != user {
+			t.Fatalf("social opt-in user=%s result=%+v duplicate=%v err=%v", user, consent, duplicate, err)
+		}
+	}
+	socialResult, duplicate, err := db.ApplySocialAction(ctx, "test", "guild-social", "social-actor", "social-recipient", "hug",
+		"social-action-request", "social-action-idempotency")
+	if err != nil || duplicate || socialResult.Action != "hug" || socialResult.RecipientID != "social-recipient" {
+		t.Fatalf("social command result=%+v duplicate=%v err=%v", socialResult, duplicate, err)
+	}
+	socialReplay, duplicate, err := db.ApplySocialAction(ctx, "test", "guild-social", "social-actor", "social-recipient", "hug",
+		"social-action-replay", "social-action-idempotency")
+	if err != nil || !duplicate || socialReplay.OccurredAt != socialResult.OccurredAt {
+		t.Fatalf("social replay=%+v duplicate=%v err=%v", socialReplay, duplicate, err)
+	}
+	if _, _, err := db.ApplySocialAction(ctx, "test", "guild-social", "social-actor", "social-recipient", "boop",
+		"social-action-cooldown", "social-action-cooldown"); err == nil || !strings.Contains(err.Error(), "COOLDOWN") {
+		t.Fatalf("social cooldown response error=%v", err)
+	}
+	if _, _, err := db.ApplySocialAction(ctx, "test", "guild-other", "social-actor", "social-recipient", "hug",
+		"social-action-other-guild", "social-action-other-guild"); err == nil || !strings.Contains(err.Error(), "CONSENT_REQUIRED") {
+		t.Fatalf("social guild isolation error=%v", err)
 	}
 	openedModmail, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "modmail-open-1", Operation: "command-execute",
 		Command: "modmail", Namespace: "test", GuildID: "9001", UserID: "9002", RecipientID: "9002",
