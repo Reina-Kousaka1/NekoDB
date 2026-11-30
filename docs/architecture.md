@@ -23,21 +23,27 @@ and compatibility references only.
 - `Commit` appends one encrypted frame, calls `File.Sync`, and only then applies
   it to the in-memory index and returns a receipt.
 - `Transact` evaluates bounded read/modify/write callbacks without holding the
-  store lock. This is optimistic validation, not MVCC: a callback reads current
-  values, and each attempt records its starting sequence and per-key versions.
-  A value changed after that point conflicts even if later writes restore the
-  original bytes. Transactions using scans also conflict on any commit during
-  the attempt. Conflicts retry internally up to a fixed bound of 64 attempts;
-  exhausted conflicts return a distinct error without a commit. Active
-  transactions (64 per Store), per-attempt read sets, and retained delete
-  tombstones (250,000) are bounded; reaching a bound fails closed. Callbacks
-  must be deterministic and free of external side effects because they may run
-  repeatedly. Read sets are validated before returning callback errors as well
-  as before committing, and a concurrent matching receipt takes precedence
-  over a stale callback error. Durable receipts are checked before running a
-  callback for an already committed request.
+  store lock. Each attempt reads one MVCC snapshot at its starting sequence.
+  Prior values needed by active transactions are retained in memory, bounded to
+  65,536 versions and 16 MiB. If retaining another version would exceed either
+  bound, active transactions are invalidated and retry from a fresh sequence;
+  no transaction can commit using an incomplete snapshot. This history is
+  transient and is not part of the durable format. Reads are still optimistic:
+  a changed observed key conflicts at commit, even if later writes restore its
+  original bytes. A transaction that scans conflicts with any store commit
+  during that attempt. Conflicts and invalidated snapshots retry internally up
+  to a fixed bound of 64 attempts; exhausted conflicts return an error without
+  a commit. Active transactions (64 per Store), per-attempt read sets, and
+  retained delete tombstones (250,000) are bounded; reaching a bound fails
+  closed. Callbacks must be deterministic and free of external side effects
+  because they may run repeatedly. Read sets are validated before returning
+  callback errors as well as before committing, and a concurrent matching
+  receipt takes precedence over a stale callback error. Durable receipts are
+  checked before running a callback for an already committed request.
 - Bounded lexical prefix scans return copied values. Paging is not a stable
-  snapshot across concurrent writes.
+  snapshot across concurrent writes. `ReadTx.Scan` inside `Transact` is
+  consistent with that attempt's MVCC snapshot; direct `Store.Scan` remains a
+  page from the current state.
 - `document` implements versioned JSON collections with durable schema
   metadata, scalar top-level secondary indexes, atomic unique-index enforcement,
   consistent bounded equality and ordered range-index reads, and per-collection
@@ -286,7 +292,7 @@ fuzzing or recovery qualification under hardware failures.
 
 There is a multi-architecture Dockerfile, local Neko-Tori Compose stack, and
 CI image build, but no published package or local Docker runtime verification.
-There is no certificate provisioning, automated key rotation, MVCC, physical
+There is no certificate provisioning, automated key rotation, physical
 active-WAL pruning, or external rollback trust anchor. The server library
 and official Go client expose validated in-process TLS identity reloads. On
 non-Windows systems, the standalone daemon also handles `SIGHUP` by reloading

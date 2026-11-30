@@ -491,6 +491,125 @@ func TestTransactDetectsReadWriteAndScanPhantomConflicts(t *testing.T) {
 	})
 }
 
+func TestTransactReadsOneMVCCSnapshotAcrossGetAndScan(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "store.wal"), testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.Commit("seed-mvcc", []Mutation{
+		{Key: "counter", Value: []byte("old")},
+		{Key: "members/a", Value: []byte("old")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	firstObservation := make(chan string, 1)
+	var attempts atomic.Int32
+	result := make(chan error, 1)
+	go func() {
+		_, err := s.Transact("mvcc-observer", fmt.Sprintf("%064x", 47), func(tx ReadTx) ([]Mutation, error) {
+			attempt := attempts.Add(1)
+			counter, exists := tx.Get("counter")
+			if !exists {
+				return nil, ErrCorrupt
+			}
+			if attempt == 1 {
+				close(started)
+				<-release
+			}
+			members, _, _, err := tx.Scan("members/", "", 10)
+			if err != nil {
+				return nil, err
+			}
+			member := "none"
+			if len(members) != 0 {
+				member = string(members[0].Value)
+			}
+			observation := fmt.Sprintf("%s:%d:%s", counter, len(members), member)
+			if attempt == 1 {
+				firstObservation <- observation
+			}
+			return []Mutation{{Key: "observed-snapshot", Value: []byte(observation)}}, nil
+		})
+		result <- err
+	}()
+	<-started
+	if _, err := s.Commit("advance-mvcc", []Mutation{
+		{Key: "counter", Value: []byte("new")},
+		{Key: "members/a", Value: []byte("new")},
+		{Key: "members/b", Value: []byte("added")},
+	}); err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	close(release)
+	if got := <-firstObservation; got != "old:1:old" {
+		t.Fatalf("first attempt mixed transaction snapshot: got %q, want old:1:old", got)
+	}
+	if err := <-result; err != nil {
+		t.Fatalf("MVCC transaction: %v", err)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("attempts=%d, want first stable snapshot rejected at commit and retried", got)
+	}
+	observed, exists, err := s.Get("observed-snapshot")
+	if err != nil || !exists || string(observed) != "new:2:new" {
+		t.Fatalf("committed observation=%q exists=%v err=%v", observed, exists, err)
+	}
+}
+
+func TestTransactAbortsOverlongSnapshotAndRetriesSafely(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "store.wal"), testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.Commit("seed-history-limit", []Mutation{{Key: "source", Value: []byte("old")}}); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var attempts atomic.Int32
+	result := make(chan error, 1)
+	go func() {
+		_, err := s.Transact("history-limit-observer", fmt.Sprintf("%064x", 48), func(tx ReadTx) ([]Mutation, error) {
+			attempt := attempts.Add(1)
+			value, exists := tx.Get("source")
+			if !exists {
+				return nil, ErrCorrupt
+			}
+			if attempt == 1 {
+				close(started)
+				<-release
+			}
+			return []Mutation{{Key: "history-limit-result", Value: value}}, nil
+		})
+		result <- err
+	}()
+	<-started
+	s.mu.Lock()
+	s.historyBytes = maxMVCCHistoryBytes - 1
+	s.mu.Unlock()
+	if _, err := s.Commit("cross-history-limit", []Mutation{{Key: "source", Value: []byte("new")}}); err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-result; err != nil {
+		t.Fatalf("transaction did not retry after retained-history limit: %v", err)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("attempts=%d, want one safely aborted attempt plus retry", got)
+	}
+	value, exists, err := s.Get("history-limit-result")
+	if err != nil || !exists || string(value) != "new" {
+		t.Fatalf("committed value=%q exists=%v err=%v", value, exists, err)
+	}
+}
+
 func TestTransactRetriesOnABAChangeEvenWhenValueIsRestored(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "store.wal"), testKey())
 	if err != nil {

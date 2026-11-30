@@ -167,9 +167,7 @@ separately granted authenticated protocol-v1 operations. Collection writes
 require explicit per-operation grants and durable idempotency keys; protocol
 reads remain bounded and scoped by application identity, namespace, and guild.
 
-Not implemented yet: MVCC,
-active-WAL pruning,
-automated key rotation,
+Not implemented yet: automated key rotation,
 Discord moderation actions, Discord-side moderation permission checks,
 automated case reconciliation, business command kinds beyond the current
 economy and case-recording allowlist, and production deployment. NekoDB records

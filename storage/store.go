@@ -51,6 +51,8 @@ const (
 	maxStoreCreateRaces     = 32
 	maxActiveTransactions   = 64
 	maxActiveTombstones     = maxLiveKeys
+	maxMVCCHistoryEntries   = 65_536
+	maxMVCCHistoryBytes     = 16 << 20
 )
 
 var (
@@ -60,6 +62,7 @@ var (
 	ErrOutcomeUnknown                     = errors.New("NekoDB commit outcome is unknown; reopen before retrying")
 	ErrIdempotencyConflict                = errors.New("idempotency key was already used with different operations")
 	ErrTransactionConflict                = errors.New("transaction read set changed before commit")
+	ErrSnapshotTooOld                     = errors.New("NekoDB transaction snapshot exceeded the retained history bound")
 	ErrLimit                              = errors.New("NekoDB storage limit exceeded")
 	ErrInvalidMutation                    = errors.New("invalid NekoDB mutation")
 	ErrStoreLocked                        = errors.New("NekoDB storage path is already open by another process")
@@ -142,6 +145,12 @@ type scanObservation struct {
 	more   bool
 }
 
+type historicalValue struct {
+	sequence uint64
+	value    []byte
+	exists   bool
+}
+
 type readTracker struct {
 	mu            sync.Mutex
 	startSequence uint64
@@ -157,23 +166,35 @@ type ReadTx struct {
 	tracker *readTracker
 }
 
-// Get returns a copy of the current value observed by the callback. Transact
-// rejects and retries the attempt if this key changed after its start sequence,
-// including when the value bytes later return to an earlier value. ReadTx is
-// optimistic validation, not an MVCC snapshot.
+// Get returns a copy of the value visible at the transaction's start sequence.
+// Transact rejects and retries the attempt if this key changed after that
+// sequence, including when the value bytes later return to an earlier value.
 func (tx ReadTx) Get(key string) ([]byte, bool) {
 	var value []byte
 	var ok bool
 	if tx.store != nil {
 		tx.store.mu.RLock()
-		value, ok = tx.store.values[key]
-		value = append([]byte(nil), value...)
+		if tx.tracker != nil && tx.tracker.failure() != nil {
+			tx.store.mu.RUnlock()
+			return nil, false
+		}
+		version := uint64(0)
+		var err error
 		if tx.tracker != nil {
-			version := tx.store.observationVersion(key, ok, tx.tracker.startSequence)
-			if version > tx.tracker.startSequence {
-				tx.tracker.fail(ErrTransactionConflict)
-			}
+			value, ok, version, err = tx.store.readAtLocked(key, tx.tracker)
+		} else {
+			value, ok = tx.store.values[key]
+			version = tx.store.keyVersions[key]
+		}
+		if err != nil && tx.tracker != nil {
+			tx.tracker.fail(err)
+			value, ok = nil, false
+		}
+		if tx.tracker != nil {
+			value = append([]byte(nil), value...)
 			tx.tracker.observe(key, value, ok, version)
+		} else {
+			value = append([]byte(nil), value...)
 		}
 		tx.store.mu.RUnlock()
 	} else {
@@ -200,11 +221,21 @@ func (tx ReadTx) Scan(prefix, after string, limit int) ([]Entry, string, bool, e
 	if tx.store != nil {
 		tx.store.mu.RLock()
 		defer tx.store.mu.RUnlock()
-		if tx.tracker != nil && tx.store.sequence != tx.tracker.startSequence {
-			tx.tracker.fail(ErrTransactionConflict)
-			return nil, "", false, ErrTransactionConflict
+		if tx.tracker != nil && tx.tracker.failure() != nil {
+			return nil, "", false, tx.tracker.failure()
 		}
-		values = tx.store.values
+		if tx.tracker != nil {
+			var err error
+			entries, next, more, err := tx.store.scanAtLocked(tx.tracker.startSequence, prefix, after, limit)
+			if err != nil {
+				tx.tracker.fail(err)
+				return nil, "", false, err
+			}
+			tx.tracker.observeScan(prefix, after, limit, entries, next, more)
+			return entries, next, more, nil
+		} else {
+			values = tx.store.values
+		}
 	}
 	entries, next, more := scanValues(values, prefix, after, limit)
 	if tx.tracker != nil {
@@ -343,6 +374,9 @@ type Store struct {
 	keyVersions    map[string]uint64
 	tombstones     map[string]uint64
 	activeTrackers map[*readTracker]struct{}
+	history        map[string][]historicalValue
+	historyEntries int
+	historyBytes   int
 	receipts       map[string]priorReceipt
 	sequence       uint64
 	baseBytes      int64
@@ -368,10 +402,13 @@ func observedKeyVersion(key string, exists bool, startSequence uint64, versions,
 func (s *Store) unregisterTracker(tracker *readTracker) {
 	s.mu.Lock()
 	delete(s.activeTrackers, tracker)
+	if len(s.activeTrackers) == 0 {
+		s.clearHistoryLocked()
+	}
 	for key, version := range s.tombstones {
 		needed := false
 		for active := range s.activeTrackers {
-			if active.startSequence < version {
+			if active.failure() == nil && active.startSequence < version {
 				needed = true
 				break
 			}
@@ -381,6 +418,119 @@ func (s *Store) unregisterTracker(tracker *readTracker) {
 		}
 	}
 	s.mu.Unlock()
+}
+
+func (s *Store) readAtLocked(key string, tracker *readTracker) ([]byte, bool, uint64, error) {
+	value, exists, version := s.valueAtSequenceLocked(key, tracker.startSequence)
+	return value, exists, version, nil
+}
+
+func (s *Store) valueAtSequenceLocked(key string, sequence uint64) ([]byte, bool, uint64) {
+	currentVersion, exists := s.keyVersions[key]
+	if !exists {
+		currentVersion = s.tombstones[key]
+	}
+	if currentVersion <= sequence {
+		value, found := s.values[key]
+		version := uint64(0)
+		if found {
+			version = s.keyVersions[key]
+		}
+		return value, found, version
+	}
+	versions := s.history[key]
+	index := sort.Search(len(versions), func(i int) bool { return versions[i].sequence > sequence }) - 1
+	if index < 0 {
+		// Before a key's first write, its value is implicitly absent.
+		return nil, false, 0
+	}
+	previous := versions[index]
+	if !previous.exists {
+		return nil, false, previous.sequence
+	}
+	return previous.value, true, previous.sequence
+}
+
+func (s *Store) scanAtLocked(sequence uint64, prefix, after string, limit int) ([]Entry, string, bool, error) {
+	keys := make(map[string]struct{}, len(s.values)+len(s.history))
+	for key := range s.values {
+		if strings.HasPrefix(key, prefix) && key > after {
+			keys[key] = struct{}{}
+		}
+	}
+	for key := range s.history {
+		if strings.HasPrefix(key, prefix) && key > after {
+			keys[key] = struct{}{}
+		}
+	}
+	visible := make([]string, 0, len(keys))
+	for key := range keys {
+		_, exists, _ := s.valueAtSequenceLocked(key, sequence)
+		if exists {
+			visible = append(visible, key)
+		}
+	}
+	sort.Strings(visible)
+	more := len(visible) > limit
+	if more {
+		visible = visible[:limit]
+	}
+	entries := make([]Entry, len(visible))
+	for index, key := range visible {
+		value, _, _ := s.valueAtSequenceLocked(key, sequence)
+		entries[index] = Entry{Key: key, Value: append([]byte(nil), value...)}
+	}
+	next := ""
+	if len(entries) != 0 {
+		next = entries[len(entries)-1].Key
+	}
+	return entries, next, more, nil
+}
+
+func (s *Store) prepareHistoryLocked(mutations []Mutation, sequence uint64) map[string]historicalValue {
+	if !s.hasOlderActiveTracker(sequence) {
+		return nil
+	}
+	pending := make(map[string]historicalValue, len(mutations))
+	addedBytes := 0
+	for _, mutation := range mutations {
+		if _, seen := pending[mutation.Key]; seen {
+			continue
+		}
+		value, exists := s.values[mutation.Key]
+		version := s.keyVersions[mutation.Key]
+		if !exists {
+			version = s.tombstones[mutation.Key]
+		}
+		if !exists && version == 0 {
+			continue
+		}
+		copyValue := append([]byte(nil), value...)
+		pending[mutation.Key] = historicalValue{sequence: version, value: copyValue, exists: exists}
+		addedBytes += len(mutation.Key) + len(copyValue) + 24
+	}
+	if s.historyEntries+len(pending) > maxMVCCHistoryEntries || s.historyBytes+addedBytes > maxMVCCHistoryBytes {
+		for tracker := range s.activeTrackers {
+			tracker.fail(ErrSnapshotTooOld)
+		}
+		s.clearHistoryLocked()
+		return nil
+	}
+	return pending
+}
+
+func (s *Store) appendHistoryLocked(pending map[string]historicalValue) {
+	for key, value := range pending {
+		s.history[key] = append(s.history[key], value)
+		s.historyEntries++
+		s.historyBytes += len(key) + len(value.value) + 24
+	}
+}
+
+func (s *Store) clearHistoryLocked() {
+	s.history = make(map[string][]historicalValue)
+	s.historyEntries = 0
+	s.historyBytes = 0
 }
 
 // Open creates or opens path and replays its encrypted WAL. The master key is
@@ -480,6 +630,7 @@ func newStore(file *os.File, path string) *Store {
 	return &Store{
 		file: file, path: path, values: make(map[string][]byte), keyVersions: make(map[string]uint64),
 		tombstones: make(map[string]uint64), activeTrackers: make(map[*readTracker]struct{}),
+		history:  make(map[string][]historicalValue),
 		receipts: make(map[string]priorReceipt),
 	}
 }
@@ -709,12 +860,17 @@ func (s *Store) TransactWithReceiptTTL(id, requestDigest string, ttl time.Durati
 
 func (s *Store) transact(id, requestDigest string, receiptTTL time.Duration,
 	build func(ReadTx) ([]Mutation, error)) (Receipt, error) {
+	var lastConflict error
 	for attempt := 0; attempt < maxTransactionRetries; attempt++ {
 		receipt, err := s.transactAttempt(id, requestDigest, receiptTTL, build)
-		if !errors.Is(err, ErrTransactionConflict) {
+		if !errors.Is(err, ErrTransactionConflict) && !errors.Is(err, ErrSnapshotTooOld) {
 			return receipt, err
 		}
+		lastConflict = err
 		runtime.Gosched()
+	}
+	if lastConflict != nil {
+		return Receipt{}, lastConflict
 	}
 	return Receipt{}, ErrTransactionConflict
 }
@@ -803,6 +959,9 @@ func (s *Store) transactAttempt(id, requestDigest string, receiptTTL time.Durati
 	if s.poisoned {
 		return Receipt{}, ErrOutcomeUnknown
 	}
+	if err := tracker.failure(); err != nil {
+		return Receipt{}, err
+	}
 	if prior, ok := s.receipts[id]; ok && !receiptExpired(prior, time.Now().UTC()) {
 		if prior.requestDigest != requestDigest {
 			return Receipt{}, ErrIdempotencyConflict
@@ -861,6 +1020,7 @@ func (s *Store) commitLocked(id string, owned []Mutation, digest, requestDigest 
 	if s.additionalTombstones(owned, seq) > maxActiveTombstones-len(s.tombstones) {
 		return Receipt{}, ErrLimit
 	}
+	pendingHistory := s.prepareHistoryLocked(owned, seq)
 	var expiresAt time.Time
 	if receiptTTL > 0 {
 		if s.format != checkpointVersion {
@@ -904,6 +1064,7 @@ func (s *Store) commitLocked(id string, owned []Mutation, digest, requestDigest 
 		s.poisoned = true
 		return Receipt{}, ErrOutcomeUnknown
 	}
+	s.appendHistoryLocked(pendingHistory)
 	s.apply(owned, seq)
 	receipt := Receipt{ID: id, Sequence: seq, Digest: digest}
 	s.receipts[id] = priorReceipt{requestDigest: requestDigest, receipt: receipt, expiresAt: expiresAt}
@@ -1087,7 +1248,7 @@ func (s *Store) apply(mutations []Mutation, sequence uint64) {
 
 func (s *Store) hasOlderActiveTracker(sequence uint64) bool {
 	for tracker := range s.activeTrackers {
-		if tracker.startSequence < sequence {
+		if tracker.failure() == nil && tracker.startSequence < sequence {
 			return true
 		}
 	}
