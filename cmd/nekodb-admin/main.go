@@ -30,7 +30,7 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if out == nil || len(args) == 0 {
-		return errors.New("usage: nekodb-admin <keygen|stats|reconcile|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|command> [options]")
+		return errors.New("usage: nekodb-admin <keygen|stats|reconcile|economy-export|economy-import|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|command> [options]")
 	}
 	if args[0] == "keygen" {
 		return runKeygen(args[1:], out)
@@ -104,6 +104,52 @@ func run(args []string, out io.Writer) error {
 			return errors.New("economy reconciliation succeeded but the stopped store did not close cleanly")
 		}
 		_, err = fmt.Fprintf(out, "Economy wallet reconciled: entries=%d consistent=%t\n", report.LedgerEntries, report.Consistent)
+		return err
+	case "economy-export":
+		flags := flag.NewFlagSet("economy-export", flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
+		source := flags.String("source", "", "closed NekoDB store containing the economy")
+		destination := flags.String("output", "", "new encrypted full-store export artifact")
+		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *source == "" || *destination == "" {
+			return errors.New("usage: nekodb-admin economy-export --source <stopped-store> --output <new-artifact>")
+		}
+		info, err := os.Lstat(*source)
+		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("economy export source must be an existing regular store file")
+		}
+		store, err := storage.Open(*source, key)
+		if err != nil {
+			return errors.New("unable to open stopped store for economy export")
+		}
+		exported, exportErr := store.CreateCompactBackup(*destination, key)
+		closeErr := store.Close()
+		if exportErr != nil {
+			return errors.New("economy export failed; the source store was retained")
+		}
+		if closeErr != nil {
+			return errors.New("economy export was published but the source store did not close cleanly")
+		}
+		verified, err := verifyStandalone(*destination, key)
+		if err != nil || verified.BackupID != exported.BackupID || verified.Sequence != exported.Sequence {
+			return errors.New("published economy export did not verify")
+		}
+		_, err = fmt.Fprintf(out, "Encrypted full-store economy export verified: id=%s sequence=%d bytes=%d\n",
+			exported.BackupID, exported.Sequence, exported.PayloadBytes)
+		return err
+	case "economy-import":
+		flags := flag.NewFlagSet("economy-import", flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
+		backupPath := flags.String("backup", "", "standalone encrypted full-store economy export")
+		destination := flags.String("target", "", "new restore store path")
+		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *backupPath == "" || *destination == "" {
+			return errors.New("usage: nekodb-admin economy-import --backup <artifact> --target <new-store>")
+		}
+		info, err := storage.RestoreBackup(*backupPath, *destination, key)
+		if err != nil {
+			return errors.New("economy import did not report success; inspect the new target before retrying")
+		}
+		_, err = fmt.Fprintf(out, "Encrypted full-store economy import verified: id=%s sequence=%d bytes=%d\n",
+			info.BackupID, info.Sequence, info.PayloadBytes)
 		return err
 	case "backup":
 		flags := flag.NewFlagSet("backup", flag.ContinueOnError)

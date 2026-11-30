@@ -78,6 +78,102 @@ func TestOfflineEconomyReconciliationCommand(t *testing.T) {
 	}
 }
 
+func TestOfflineEconomyExportImportPreservesLedgerAndIdempotencyWithoutSource(t *testing.T) {
+	root := t.TempDir()
+	key := []byte("0123456789abcdef0123456789abcdef")
+	keyPath := filepath.Join(root, "test.key")
+	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
+	sourcePath := filepath.Join(root, "source.wal")
+	store, err := storage.Open(sourcePath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := economy.NewScopedWithClock(store,
+		economy.DailyConfig{Reward: 100, Cooldown: 24 * time.Hour}, "nekotori\x00primary",
+		func() time.Time { return time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC) })
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	daily, err := engine.ClaimDaily("guild-1", "user-1", "daily-source-request")
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	transfer, err := engine.Transfer("guild-1", "user-1", "user-2", 25, "transfer-source-request")
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	artifact := filepath.Join(root, "exports", "economy.nekobak")
+	if err := os.Mkdir(filepath.Dir(artifact), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := run([]string{"economy-export", "--source", sourcePath, "--output", artifact}, &output); err != nil {
+		t.Fatalf("economy export output=%q err=%v", output.String(), err)
+	}
+	if !strings.Contains(output.String(), "Encrypted full-store economy export verified:") {
+		t.Fatalf("economy export output=%q", output.String())
+	}
+	if err := os.Rename(sourcePath, filepath.Join(root, "source-unavailable.wal")); err != nil {
+		t.Fatal(err)
+	}
+	restoredPath := filepath.Join(root, "restored", "nekodb.wal")
+	if err := os.Mkdir(filepath.Dir(restoredPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	output.Reset()
+	if err := run([]string{"economy-import", "--backup", artifact, "--target", restoredPath}, &output); err != nil {
+		t.Fatalf("economy import output=%q err=%v", output.String(), err)
+	}
+	if !strings.Contains(output.String(), "Encrypted full-store economy import verified:") {
+		t.Fatalf("economy import output=%q", output.String())
+	}
+	restored, err := storage.Open(restoredPath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	restoredEngine, err := economy.NewScoped(restored, economy.DailyConfig{Reward: 100, Cooldown: 24 * time.Hour}, "nekotori\x00primary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if balance, err := restoredEngine.Balance("guild-1", "user-1"); err != nil || balance != 75 {
+		t.Fatalf("restored sender balance=%d err=%v", balance, err)
+	}
+	if balance, err := restoredEngine.Balance("guild-1", "user-2"); err != nil || balance != 25 {
+		t.Fatalf("restored recipient balance=%d err=%v", balance, err)
+	}
+	duplicateDaily, err := restoredEngine.ClaimDaily("guild-1", "user-1", "daily-source-request")
+	if err != nil || !duplicateDaily.Duplicate || duplicateDaily.Balance != daily.Balance {
+		t.Fatalf("restored daily replay=%+v err=%v", duplicateDaily, err)
+	}
+	duplicateTransfer, err := restoredEngine.Transfer("guild-1", "user-1", "user-2", 25, "transfer-source-request")
+	if err != nil || !duplicateTransfer.Duplicate || duplicateTransfer.SenderBalance != transfer.SenderBalance ||
+		duplicateTransfer.RecipientBalance != transfer.RecipientBalance {
+		t.Fatalf("restored transfer replay=%+v err=%v", duplicateTransfer, err)
+	}
+	occupied := filepath.Join(root, "occupied.wal")
+	if err := os.WriteFile(occupied, []byte("keep this file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	output.Reset()
+	if err := run([]string{"economy-import", "--backup", artifact, "--target", occupied}, &output); err == nil {
+		t.Fatal("economy import replaced an occupied target")
+	}
+	contents, err := os.ReadFile(occupied)
+	if err != nil || string(contents) != "keep this file" {
+		t.Fatalf("occupied target changed: contents=%q err=%v", contents, err)
+	}
+}
+
 func TestActiveCompactCommand(t *testing.T) {
 	root := t.TempDir()
 	key := []byte("0123456789abcdef0123456789abcdef")

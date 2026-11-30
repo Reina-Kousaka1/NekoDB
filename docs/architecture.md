@@ -60,8 +60,10 @@ and compatibility references only.
   `docs/checkpoint-format.md`.
 - `cmd/nekodb-admin` exposes offline bounded store statistics, backup,
   full restore-based verification, restore to a new path, retained backup
-  generations, checkpoints, and compact rekey copies; it reads the 32-byte key
-  only from a file and does not print stored keys or values.
+  generations, checkpoints, compact rekey copies, and full-store economy
+  export/import aliases that preserve the shared economy and idempotency state;
+  it reads the 32-byte key only from a file and does not print stored keys or
+  values.
 - The initial economy slice provides guild/user-scoped daily rewards,
   fixed-amount rolling-cooldown rewards, transaction history, and idempotency
   results in one storage transaction. Daily streaks reset after more than two

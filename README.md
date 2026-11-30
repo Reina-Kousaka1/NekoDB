@@ -73,8 +73,9 @@ require a verified checkpoint-v3 store.
 
 The offline `nekodb-admin` utility provides bounded store statistics,
 authenticated backup creation, artifact verification, restore to a new store
-path, per-wallet economy reconciliation, and versioned built-in
-command-definition registration while the database is stopped.
+path, full-store economy export/import, per-wallet economy reconciliation, and
+versioned built-in command-definition registration while the database is
+stopped.
 `nekodb-admin stats --store <wal>` reports sequence, live keys,
 receipts, WAL bytes, their fixed storage limits, and readiness without printing
 keys, values, or filesystem paths. The command requires the store to be stopped.
@@ -126,6 +127,13 @@ prune receipts or retain superseded raw WAL frames.
 complete durable ledger without modifying data. It fails closed if the ledger
 is incomplete, inconsistent, or exceeds the bounded audit size. See
 [`docs/economy-reconciliation.md`](docs/economy-reconciliation.md).
+
+`nekodb-admin economy-export` and `economy-import` provide offline, encrypted
+economy portability through a compact full-store artifact. They preserve
+transaction receipts by exporting and restoring the complete store; they do
+not create selective guild exports or merge data. The source service must be
+stopped, and import requires a new target path. See
+[`docs/economy-portability.md`](docs/economy-portability.md).
 
 The typed command engine also supports voluntary, guild-scoped temporary Neko
 looks. Configured variants are allowlisted, stored with idempotent receipts,
