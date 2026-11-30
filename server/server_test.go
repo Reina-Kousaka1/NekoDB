@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/Reina-Kousaka1/NekoDB/client"
+	"github.com/Reina-Kousaka1/NekoDB/command"
 	v1 "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
@@ -678,6 +679,34 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		ModmailAction: "read", ModmailGeneration: 1, Limit: 8})
 	if err != nil || memberTranscriptRead.OK || memberTranscriptRead.Code != "INVALID_REQUEST" {
 		t.Fatalf("member transcript read=%+v err=%v", memberTranscriptRead, err)
+	}
+	if _, err := store.Compact(make([]byte, 32)); err != nil {
+		t.Fatalf("upgrade synthetic store for bounded Modmail outbox receipts: %v", err)
+	}
+	if _, err := adminDB.RegisterCommand(ctx, "nekotori", "test", v1.CommandDefinition{
+		Name: "modmail-outbox", Version: 1, Kind: command.KindModmailOutbox, Enabled: true,
+	}); err != nil {
+		t.Fatalf("register Modmail delivery outbox command: %v", err)
+	}
+	queuedMessage := v1.ModmailDeliveryMessage{GuildID: "9001", MessageID: "1003", MemberID: "9002", Username: "Synthetic Neko",
+		Content: "synthetic private delivery", Timestamp: time.Now().UTC()}
+	enqueued, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "modmail-outbox-enqueue", Operation: "command-execute",
+		Command: "modmail-outbox", Namespace: "test", GuildID: "9001", UserID: "9002", ModmailAction: "enqueue",
+		ModmailDelivery: &queuedMessage})
+	if err != nil || !enqueued.OK || enqueued.CommandResult == nil || enqueued.CommandResult.Kind != command.KindModmailOutbox {
+		t.Fatalf("enqueue Modmail outbox response=%+v err=%v", enqueued, err)
+	}
+	claimed, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "modmail-outbox-claim", Operation: "command-execute",
+		Command: "modmail-outbox", Namespace: "test", GuildID: "9001", UserID: "9003", ModmailAction: "claim", ModmailClaimID: "claim-integration-1"})
+	if err != nil || !claimed.OK || claimed.CommandResult == nil || claimed.CommandResult.ModmailDelivery == nil ||
+		claimed.CommandResult.ModmailDelivery.Message.Content != queuedMessage.Content {
+		t.Fatalf("claim Modmail outbox response=%+v err=%v", claimed, err)
+	}
+	outboxCompleted, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "modmail-outbox-complete", Operation: "command-execute",
+		Command: "modmail-outbox", Namespace: "test", GuildID: "9001", UserID: "9003", ModmailAction: "delivered",
+		ModmailMessageID: "1003", ModmailClaimID: "claim-integration-1", ModmailChannelID: "9004", ModmailChannelMessageID: "1004"})
+	if err != nil || !outboxCompleted.OK || outboxCompleted.CommandResult == nil || outboxCompleted.CommandResult.ModmailDelivery != nil {
+		t.Fatalf("complete Modmail outbox response=%+v err=%v", outboxCompleted, err)
 	}
 	if _, err := db.ExecuteCommand(ctx, "test", "weekly", "guild-command", "weekly-user", "", 0,
 		"weekly-command-2", "weekly-command-2"); err == nil || !strings.Contains(err.Error(), "COOLDOWN") {

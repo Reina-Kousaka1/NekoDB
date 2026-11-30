@@ -25,53 +25,57 @@ const (
 var ErrInvalidFrame = errors.New("invalid NekoDB protocol frame")
 
 type Request struct {
-	Version              int            `json:"version"`
-	RequestID            string         `json:"request_id"`
-	Operation            string         `json:"operation"`
-	Command              string         `json:"command,omitempty"`
-	ResponseContext      string         `json:"response_context,omitempty"`
-	TargetApplicationID  string         `json:"target_application_id,omitempty"`
-	Namespace            string         `json:"namespace,omitempty"`
-	Key                  string         `json:"key,omitempty"`
-	GuildID              string         `json:"guild_id,omitempty"`
-	UserID               string         `json:"user_id,omitempty"`
-	ActorID              string         `json:"actor_id,omitempty"`
-	RecipientID          string         `json:"recipient_id,omitempty"`
-	ItemID               string         `json:"item_id,omitempty"`
-	Slot                 string         `json:"slot,omitempty"`
-	PresetAction         string         `json:"preset_action,omitempty"`
-	PresetName           string         `json:"preset_name,omitempty"`
-	TransformationAction string         `json:"transformation_action,omitempty"`
-	DataTypeAction       string         `json:"data_type_action,omitempty"`
-	Member               string         `json:"member,omitempty"`
-	PurchaseReference    string         `json:"purchase_reference,omitempty"`
-	BankAction           string         `json:"bank_action,omitempty"`
-	Amount               int64          `json:"amount,omitempty"`
-	Limit                int            `json:"limit,omitempty"`
-	Score                *int64         `json:"score,omitempty"`
-	MinScore             *int64         `json:"min_score,omitempty"`
-	MaxScore             *int64         `json:"max_score,omitempty"`
-	ModerationAction     string         `json:"moderation_action,omitempty"`
-	ModerationPhase      string         `json:"moderation_phase,omitempty"`
-	ModerationOutcome    string         `json:"moderation_outcome,omitempty"`
-	ModerationCaseNumber uint64         `json:"moderation_case_number,omitempty"`
-	AutoModAction        string         `json:"automod_action,omitempty"`
-	ExpectedVersion      uint64         `json:"expected_version,omitempty"`
-	AutoModConfig        *AutoModConfig `json:"automod_config,omitempty"`
-	AutoModEvent         *AutoModEvent  `json:"automod_event,omitempty"`
-	ModmailAction        string         `json:"modmail_action,omitempty"`
-	ModmailMessageID     string         `json:"modmail_message_id,omitempty"`
-	ModmailDirection     string         `json:"modmail_direction,omitempty"`
-	ModmailContent       string         `json:"modmail_content,omitempty"`
-	ModmailGeneration    uint64         `json:"modmail_generation,omitempty"`
-	ModmailCursor        string         `json:"modmail_cursor,omitempty"`
-	SocialAction         string         `json:"social_action,omitempty"`
-	TargetID             string         `json:"target_id,omitempty"`
-	Reason               string         `json:"reason,omitempty"`
-	DurationMS           int64          `json:"duration_ms,omitempty"`
-	PurgeLimit           int            `json:"purge_limit,omitempty"`
-	Value                []byte         `json:"value,omitempty"`
-	IdempotencyKey       string         `json:"idempotency_key,omitempty"`
+	Version                 int                     `json:"version"`
+	RequestID               string                  `json:"request_id"`
+	Operation               string                  `json:"operation"`
+	Command                 string                  `json:"command,omitempty"`
+	ResponseContext         string                  `json:"response_context,omitempty"`
+	TargetApplicationID     string                  `json:"target_application_id,omitempty"`
+	Namespace               string                  `json:"namespace,omitempty"`
+	Key                     string                  `json:"key,omitempty"`
+	GuildID                 string                  `json:"guild_id,omitempty"`
+	UserID                  string                  `json:"user_id,omitempty"`
+	ActorID                 string                  `json:"actor_id,omitempty"`
+	RecipientID             string                  `json:"recipient_id,omitempty"`
+	ItemID                  string                  `json:"item_id,omitempty"`
+	Slot                    string                  `json:"slot,omitempty"`
+	PresetAction            string                  `json:"preset_action,omitempty"`
+	PresetName              string                  `json:"preset_name,omitempty"`
+	TransformationAction    string                  `json:"transformation_action,omitempty"`
+	DataTypeAction          string                  `json:"data_type_action,omitempty"`
+	Member                  string                  `json:"member,omitempty"`
+	PurchaseReference       string                  `json:"purchase_reference,omitempty"`
+	BankAction              string                  `json:"bank_action,omitempty"`
+	Amount                  int64                   `json:"amount,omitempty"`
+	Limit                   int                     `json:"limit,omitempty"`
+	Score                   *int64                  `json:"score,omitempty"`
+	MinScore                *int64                  `json:"min_score,omitempty"`
+	MaxScore                *int64                  `json:"max_score,omitempty"`
+	ModerationAction        string                  `json:"moderation_action,omitempty"`
+	ModerationPhase         string                  `json:"moderation_phase,omitempty"`
+	ModerationOutcome       string                  `json:"moderation_outcome,omitempty"`
+	ModerationCaseNumber    uint64                  `json:"moderation_case_number,omitempty"`
+	AutoModAction           string                  `json:"automod_action,omitempty"`
+	ExpectedVersion         uint64                  `json:"expected_version,omitempty"`
+	AutoModConfig           *AutoModConfig          `json:"automod_config,omitempty"`
+	AutoModEvent            *AutoModEvent           `json:"automod_event,omitempty"`
+	ModmailAction           string                  `json:"modmail_action,omitempty"`
+	ModmailMessageID        string                  `json:"modmail_message_id,omitempty"`
+	ModmailDirection        string                  `json:"modmail_direction,omitempty"`
+	ModmailContent          string                  `json:"modmail_content,omitempty"`
+	ModmailGeneration       uint64                  `json:"modmail_generation,omitempty"`
+	ModmailCursor           string                  `json:"modmail_cursor,omitempty"`
+	ModmailDelivery         *ModmailDeliveryMessage `json:"modmail_delivery,omitempty"`
+	ModmailClaimID          string                  `json:"modmail_claim_id,omitempty"`
+	ModmailChannelID        string                  `json:"modmail_channel_id,omitempty"`
+	ModmailChannelMessageID string                  `json:"modmail_channel_message_id,omitempty"`
+	SocialAction            string                  `json:"social_action,omitempty"`
+	TargetID                string                  `json:"target_id,omitempty"`
+	Reason                  string                  `json:"reason,omitempty"`
+	DurationMS              int64                   `json:"duration_ms,omitempty"`
+	PurgeLimit              int                     `json:"purge_limit,omitempty"`
+	Value                   []byte                  `json:"value,omitempty"`
+	IdempotencyKey          string                  `json:"idempotency_key,omitempty"`
 }
 
 type Response struct {
@@ -304,6 +308,8 @@ type CommandResult struct {
 	ModmailSession       *ModmailSession        `json:"modmail_session,omitempty"`
 	ModmailTranscript    *ModmailTranscriptPage `json:"modmail_transcript,omitempty"`
 	TranscriptPruned     int                    `json:"transcript_pruned,omitempty"`
+	ModmailDelivery      *ModmailDeliveryItem   `json:"modmail_delivery,omitempty"`
+	ModmailAffected      int                    `json:"modmail_affected,omitempty"`
 	SocialConsent        *SocialConsentResult   `json:"social_consent,omitempty"`
 	SocialAction         *SocialActionResult    `json:"social_action,omitempty"`
 	PersonaResponse      string                 `json:"persona_response,omitempty"`
@@ -343,6 +349,38 @@ type ModmailTranscriptEntry struct {
 	Content    string    `json:"content"`
 	CreatedAt  time.Time `json:"created_at"`
 	ExpiresAt  time.Time `json:"expires_at"`
+}
+
+// ModmailDeliveryMessage is a bounded private message payload accepted by the
+// encrypted delivery outbox.
+type ModmailDeliveryMessage struct {
+	GuildID     string                      `json:"guild_id"`
+	MessageID   string                      `json:"message_id"`
+	MemberID    string                      `json:"member_id"`
+	Username    string                      `json:"username"`
+	Content     string                      `json:"content,omitempty"`
+	Timestamp   time.Time                   `json:"timestamp"`
+	Attachments []ModmailDeliveryAttachment `json:"attachments,omitempty"`
+}
+
+type ModmailDeliveryAttachment struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+// ModmailDeliveryItem is one queued or resolved delivery record. Its payload
+// is only returned to the authenticated application that owns the command.
+type ModmailDeliveryItem struct {
+	Message          ModmailDeliveryMessage `json:"message"`
+	State            string                 `json:"state"`
+	ContentDigest    string                 `json:"content_digest"`
+	EnqueuedAt       time.Time              `json:"enqueued_at"`
+	ExpiresAt        time.Time              `json:"expires_at"`
+	ClaimID          string                 `json:"claim_id,omitempty"`
+	ClaimUntil       time.Time              `json:"claim_until,omitempty"`
+	ChannelID        string                 `json:"channel_id,omitempty"`
+	ChannelMessageID string                 `json:"channel_message_id,omitempty"`
+	DeliveredAt      time.Time              `json:"delivered_at,omitempty"`
 }
 
 // ModmailSession is the protocol representation of privacy-minimal lifecycle state.
@@ -608,8 +646,11 @@ type Receipt struct {
 
 func ValidateRequest(req Request) error {
 	maxLimit := 20
-	if req.Operation == "command-execute" && req.Command == "modmail-transcript" {
+	if req.Operation == "command-execute" && (req.Command == "modmail-transcript" || req.Command == "modmail-outbox") {
 		maxLimit = 32
+		if req.Command == "modmail-outbox" {
+			maxLimit = 64
+		}
 	}
 	if req.Operation == "sorted-set-read" && req.DataTypeAction == "range" {
 		maxLimit = 256
@@ -626,11 +667,24 @@ func ValidateRequest(req Request) error {
 		req.Limit < 0 || req.Limit > maxLimit ||
 		len(req.ModerationAction) > 32 || len(req.ModerationPhase) > 16 || len(req.ModerationOutcome) > 16 || len(req.AutoModAction) > 24 || len(req.ModmailAction) > 24 ||
 		len(req.ModmailMessageID) > maxIDBytes || len(req.ModmailDirection) > 16 || len(req.ModmailContent) > 12<<10 || len(req.ModmailCursor) > maxKeyBytes ||
+		len(req.ModmailClaimID) > 64 || len(req.ModmailChannelID) > maxIDBytes || len(req.ModmailChannelMessageID) > maxIDBytes ||
 		len(req.SocialAction) > 16 ||
 		len(req.TargetID) > maxNameBytes || len(req.Reason) > 512 || req.DurationMS < 0 ||
 		req.PurgeLimit < 0 || req.PurgeLimit > 100 ||
 		len(req.Value) > maxValueBytes || len(req.IdempotencyKey) > maxIDBytes {
 		return ErrInvalidFrame
+	}
+	if req.ModmailDelivery != nil {
+		message := req.ModmailDelivery
+		if len(message.GuildID) > maxNameBytes || len(message.MessageID) > maxIDBytes || len(message.MemberID) > maxNameBytes ||
+			len(message.Username) > 128 || len(message.Content) > 8<<10 || len(message.Attachments) > 10 || message.Timestamp.IsZero() {
+			return ErrInvalidFrame
+		}
+		for _, attachment := range message.Attachments {
+			if len(attachment.Name) > 256 || len(attachment.URL) > 2048 {
+				return ErrInvalidFrame
+			}
+		}
 	}
 	if req.AutoModConfig != nil {
 		if len(req.AutoModConfig.GuildID) > maxNameBytes || len(req.AutoModConfig.Rules) > 3 {

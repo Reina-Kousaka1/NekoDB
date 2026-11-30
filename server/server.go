@@ -475,6 +475,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 	}
 	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.BankAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
 		req.ModmailMessageID != "" || req.ModmailDirection != "" || req.ModmailContent != "" || req.ModmailGeneration != 0 || req.ModmailCursor != "" || req.ModerationPhase != "" ||
+		req.ModmailDelivery != nil || req.ModmailClaimID != "" || req.ModmailChannelID != "" || req.ModmailChannelMessageID != "" ||
 		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0) {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
@@ -499,7 +500,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 	}
 	if req.Operation != "moderation-history" && req.Operation != "moderation-automod" && req.Operation != "economy-history" &&
 		!(req.Operation == "sorted-set-read" && req.DataTypeAction == "range") &&
-		!(req.Operation == "command-execute" && req.Command == "modmail-transcript") && req.Limit != 0 {
+		!(req.Operation == "command-execute" && (req.Command == "modmail-transcript" || req.Command == "modmail-outbox")) && req.Limit != 0 {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
 	}
@@ -706,6 +707,8 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			Reason: req.Reason, DurationMS: req.DurationMS, PurgeLimit: req.PurgeLimit,
 			ModmailAction: req.ModmailAction, ModmailMessageID: req.ModmailMessageID, ModmailDirection: req.ModmailDirection,
 			ModmailContent: req.ModmailContent, ModmailGeneration: req.ModmailGeneration, ModmailCursor: req.ModmailCursor,
+			ModmailDelivery: modmailDeliveryFromProtocol(req.ModmailDelivery), ModmailClaimID: req.ModmailClaimID,
+			ModmailChannelID: req.ModmailChannelID, ModmailChannelMessageID: req.ModmailChannelMessageID,
 			TranscriptLimit: req.Limit, ResponseContext: req.ResponseContext,
 			SelectionKey:   responseSelectionKey(req),
 			IdempotencyKey: req.IdempotencyKey})
@@ -759,6 +762,10 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
 			case errors.Is(err, modmail.ErrIdempotency):
 				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
+			case errors.Is(err, modmail.ErrOutboxConflict):
+				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "Modmail source message conflicts with a recorded delivery"
+			case errors.Is(err, modmail.ErrOutboxFull):
+				response.Code, response.Message = "QUEUE_FULL", "Modmail delivery queue is full"
 			case errors.Is(err, storage.ErrOutcomeUnknown):
 				response.Code, response.Message = "COMMIT_UNKNOWN", "commit outcome is unknown; retry only with the same idempotency key"
 			case errors.Is(err, command.ErrInvalid), errors.Is(err, economy.ErrInvalidRequest), errors.Is(err, moderation.ErrInvalidRequest), errors.Is(err, modmail.ErrInvalidRequest), errors.Is(err, social.ErrInvalid):
@@ -770,7 +777,11 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		}
 		response.OK = true
 		response.CommandResult = &v1.CommandResult{Name: result.Name, DefinitionVersion: result.DefinitionVersion,
-			Kind: result.Kind, Duplicate: result.Duplicate, Balance: result.Balance, PersonaResponse: result.PersonaResponse}
+			Kind: result.Kind, Duplicate: result.Duplicate, Balance: result.Balance, PersonaResponse: result.PersonaResponse,
+			ModmailAffected: result.ModmailAffected}
+		if item := result.ModmailDelivery; item != nil {
+			response.CommandResult.ModmailDelivery = modmailDeliveryItemToProtocol(*item)
+		}
 		if result.SocialConsent != nil {
 			response.CommandResult.SocialConsent = &v1.SocialConsentResult{GuildID: result.SocialConsent.GuildID,
 				UserID: result.SocialConsent.UserID, Enabled: result.SocialConsent.Enabled, Changed: result.SocialConsent.Changed,
@@ -1712,6 +1723,7 @@ func validEconomyAdjustmentRequest(req v1.Request) bool {
 		req.MinScore == nil && req.MaxScore == nil && req.ModerationAction == "" && req.ModerationPhase == "" && req.ModerationOutcome == "" &&
 		req.AutoModAction == "" && req.AutoModConfig == nil && req.AutoModEvent == nil && req.ModmailAction == "" && req.ModmailMessageID == "" &&
 		req.ModmailDirection == "" && req.ModmailContent == "" && req.ModmailGeneration == 0 && req.ModmailCursor == "" &&
+		req.ModmailDelivery == nil && req.ModmailClaimID == "" && req.ModmailChannelID == "" && req.ModmailChannelMessageID == "" &&
 		req.TargetID == "" && req.DurationMS == 0 && req.PurgeLimit == 0 && len(req.Value) == 0 &&
 		namespacePattern.MatchString(req.Namespace) && economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
 		economyIDPattern.MatchString(req.ActorID) && req.Amount != 0 && len(req.Reason) <= 256 && strings.TrimSpace(req.Reason) == req.Reason &&
@@ -1740,7 +1752,9 @@ func validCommandRegistration(req v1.Request) bool {
 		req.TransformationAction == "" && req.SocialAction == "" &&
 		req.ItemID == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && req.Key == "" && req.GuildID == "" && req.UserID == "" && req.RecipientID == "" && req.Amount == 0 &&
 		req.ModerationAction == "" && req.TargetID == "" && req.Reason == "" && req.DurationMS == 0 && req.PurgeLimit == 0 &&
-		req.ModerationPhase == "" && req.ModerationOutcome == "" &&
+		req.ModerationPhase == "" && req.ModerationOutcome == "" && req.ModmailDelivery == nil && req.ModmailClaimID == "" &&
+		req.ModmailChannelID == "" && req.ModmailChannelMessageID == "" && req.ModmailMessageID == "" && req.ModmailDirection == "" &&
+		req.ModmailContent == "" && req.ModmailGeneration == 0 && req.ModmailCursor == "" &&
 		req.BankAction == "" && req.IdempotencyKey == "" && len(req.Value) > 0 && len(req.Value) <= 8<<10
 }
 
@@ -1760,7 +1774,8 @@ func validCommandExecution(req v1.Request) bool {
 		validSocialAction &&
 		(req.ModmailAction == "" || req.ModmailAction == "get" || req.ModmailAction == "receive" || req.ModmailAction == "assign" ||
 			req.ModmailAction == "release" || req.ModmailAction == "close" || req.ModmailAction == "reopen" || req.ModmailAction == "append" ||
-			req.ModmailAction == "read" || req.ModmailAction == "prune") &&
+			req.ModmailAction == "read" || req.ModmailAction == "prune" || req.ModmailAction == "enqueue" || req.ModmailAction == "claim" ||
+			req.ModmailAction == "delivered" || req.ModmailAction == "unknown" || req.ModmailAction == "recover") &&
 		((req.ModerationPhase != "complete" && req.ModerationPhase != "reconcile") || req.ModerationOutcome != "") &&
 		((req.ModerationPhase == "complete" || req.ModerationPhase == "reconcile") || req.ModerationOutcome == "") &&
 		(req.ModerationPhase != "reconcile" || ((req.ModerationOutcome == "succeeded" || req.ModerationOutcome == "failed") &&
@@ -1776,6 +1791,31 @@ func commandTransformations(values []v1.TransformationVariant) []command.Transfo
 		result[i] = command.TransformationVariant{ID: value.ID, Name: value.Name, Ears: value.Ears, Tail: value.Tail, Outfit: value.Outfit}
 	}
 	return result
+}
+
+func modmailDeliveryFromProtocol(value *v1.ModmailDeliveryMessage) *modmail.DeliveryMessage {
+	if value == nil {
+		return nil
+	}
+	attachments := make([]modmail.DeliveryAttachment, len(value.Attachments))
+	for i, attachment := range value.Attachments {
+		attachments[i] = modmail.DeliveryAttachment{Name: attachment.Name, URL: attachment.URL}
+	}
+	return &modmail.DeliveryMessage{GuildID: value.GuildID, MessageID: value.MessageID, MemberID: value.MemberID,
+		Username: value.Username, Content: value.Content, Timestamp: value.Timestamp, Attachments: attachments}
+}
+
+func modmailDeliveryItemToProtocol(value modmail.DeliveryItem) *v1.ModmailDeliveryItem {
+	attachments := make([]v1.ModmailDeliveryAttachment, len(value.Message.Attachments))
+	for i, attachment := range value.Message.Attachments {
+		attachments[i] = v1.ModmailDeliveryAttachment{Name: attachment.Name, URL: attachment.URL}
+	}
+	return &v1.ModmailDeliveryItem{Message: v1.ModmailDeliveryMessage{GuildID: value.Message.GuildID,
+		MessageID: value.Message.MessageID, MemberID: value.Message.MemberID, Username: value.Message.Username,
+		Content: value.Message.Content, Timestamp: value.Message.Timestamp, Attachments: attachments},
+		State: value.State, ContentDigest: value.ContentDigest, EnqueuedAt: value.EnqueuedAt, ExpiresAt: value.ExpiresAt,
+		ClaimID: value.ClaimID, ClaimUntil: value.ClaimUntil, ChannelID: value.ChannelID,
+		ChannelMessageID: value.ChannelMessageID, DeliveredAt: value.DeliveredAt}
 }
 
 func commandPersonaResponseVariants(values []v1.PersonaResponseVariant) []command.PersonaResponseVariant {

@@ -182,6 +182,12 @@ and compatibility references only.
   store; bounded history is capped at 1,000 entries per guild. Detection event
   receipts use a 30-day TTL and therefore require checkpoint-v3. NekoDB does
   not receive message content, run detectors, or perform moderation actions.
+- The `modmail.delivery.v1` command is a separately provisioned encrypted
+  delivery outbox for applications that explicitly opt in to retaining
+  undelivered Modmail content. It requires checkpoint-v3 bounded receipts,
+  limits each guild to 256 pending and 512 retained delivery records, expires payloads after 30 days,
+  and moves expired claims to an ambiguous state rather than automatically
+  retrying them. It does not make Discord delivery exactly once.
 - `economy.Engine.ReconcileWallet` performs a bounded, consistent read of one
   guild wallet, validates every ledger sequence and the chained wallet/bank
   balances, and compares the final ledger values with the stored account. It

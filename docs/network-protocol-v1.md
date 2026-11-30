@@ -501,3 +501,39 @@ transcript storage cannot be committed atomically, so callers must handle
 uncertain outcomes without resending delivered messages. See
 [`modmail-sessions.md`](modmail-sessions.md) for the retention and recovery
 limits.
+
+## Modmail delivery outbox
+
+The separately registered `modmail-outbox` command uses kind
+`modmail.delivery.v1`. It is available only to the authenticated application
+with `command-execute` access and an explicit definition in that application's
+namespace. The bot must opt in before sending private message bodies to this
+operation: the encrypted store retains pending content for up to 30 days.
+
+`enqueue` accepts `modmail_delivery` containing the guild, Discord source
+message, member, username, timestamp, bounded text, and up to ten HTTPS
+attachment links. The top-level guild and user must match the payload's guild
+and member. Reusing a source message ID with changed content is rejected.
+Pending messages are bounded to 256 per guild and all retained delivery records
+to 512 per guild; text is limited to 8 KiB and
+attachment links are metadata only (NekoDB never fetches them). Outbox writes
+use bounded 30-day idempotency receipts and therefore require checkpoint-v3.
+Legacy stores fail closed until upgraded offline.
+
+`claim` uses a fresh opaque `modmail_claim_id` and returns the oldest pending
+message with a two-minute lease. Reusing the same claim ID recovers the same
+claim; callers must generate unique claim IDs and must not run simultaneous
+Discord sends for one claim. `delivered` records the destination and Discord
+message IDs atomically and erases text and attachment links. `unknown` records
+an ambiguous send and prevents automatic redelivery. `release` is allowed only
+when the caller knows no Discord post occurred. `recover` converts expired
+leases to `unknown`; it never requeues an outcome that could already have been
+posted. `prune` removes expired records in bounded pages. These actions do not
+provide exactly-once delivery: the Discord API and NekoDB cannot participate in
+one atomic transaction.
+
+Responses use `command_result.modmail_delivery` for a claimed item and
+`command_result.modmail_affected` for bounded recovery/pruning counts. Do not
+expose claimed payloads through public commands or logs. See
+[`modmail-delivery-outbox.md`](modmail-delivery-outbox.md) for the operational
+contract.

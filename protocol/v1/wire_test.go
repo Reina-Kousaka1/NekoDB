@@ -90,6 +90,47 @@ func TestBankCommandFieldsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestModmailOutboxFieldsRoundTripAndAreBounded(t *testing.T) {
+	request := Request{Version: Version, RequestID: "outbox-1", Operation: "command-execute", Command: "modmail-outbox",
+		Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678", ModmailAction: "enqueue",
+		ModmailDelivery: &ModmailDeliveryMessage{GuildID: "123456789012345678", MessageID: "323456789012345678",
+			MemberID: "223456789012345678", Username: "Neko", Content: "A synthetic private request",
+			Timestamp:   time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC),
+			Attachments: []ModmailDeliveryAttachment{{Name: "note.txt", URL: "https://cdn.discordapp.com/attachments/1/2/note.txt"}}}}
+	var frame bytes.Buffer
+	if err := WriteRequest(&frame, request); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadRequest(&frame)
+	if err != nil || decoded.ModmailDelivery == nil || decoded.ModmailDelivery.Content != request.ModmailDelivery.Content ||
+		len(decoded.ModmailDelivery.Attachments) != 1 || decoded.ModmailDelivery.Attachments[0] != request.ModmailDelivery.Attachments[0] {
+		t.Fatalf("decoded Modmail outbox request=%+v err=%v", decoded.ModmailDelivery, err)
+	}
+	request.ModmailDelivery.Content = string(bytes.Repeat([]byte("x"), 8<<10+1))
+	if err := ValidateRequest(request); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("oversized Modmail outbox content error=%v", err)
+	}
+	request.ModmailDelivery.Content = "small"
+	request.Limit = 65
+	if err := ValidateRequest(request); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("oversized Modmail outbox maintenance limit error=%v", err)
+	}
+	response := Response{Version: Version, RequestID: "outbox-result", OK: true, CommandResult: &CommandResult{
+		Name: "modmail-outbox", Kind: "modmail.delivery.v1", ModmailDelivery: &ModmailDeliveryItem{
+			Message: *request.ModmailDelivery, State: "claimed", ContentDigest: string(bytes.Repeat([]byte("a"), 64)),
+			EnqueuedAt: time.Now().UTC(), ExpiresAt: time.Now().UTC().Add(24 * time.Hour), ClaimID: "claim-1",
+			ClaimUntil: time.Now().UTC().Add(time.Minute)}}}
+	var responseFrame bytes.Buffer
+	if err := WriteResponse(&responseFrame, response); err != nil {
+		t.Fatal(err)
+	}
+	decodedResponse, err := ReadResponse(&responseFrame)
+	if err != nil || decodedResponse.CommandResult == nil || decodedResponse.CommandResult.ModmailDelivery == nil ||
+		decodedResponse.CommandResult.ModmailDelivery.Message.Content != "small" {
+		t.Fatalf("decoded Modmail outbox response=%+v err=%v", decodedResponse.CommandResult, err)
+	}
+}
+
 func TestModerationHistoryRequestAndResponseRoundTripAndBounds(t *testing.T) {
 	request := Request{Version: Version, RequestID: "history-1", Operation: "moderation-history",
 		Namespace: "nekotori", GuildID: "guild-123", Limit: 20}

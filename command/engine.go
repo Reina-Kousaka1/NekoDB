@@ -63,6 +63,9 @@ const (
 	KindModmailSession = "modmail.session.v1"
 	// KindModmailTranscript stores explicitly retained, encrypted Modmail content.
 	KindModmailTranscript = "modmail.transcript.v1"
+	// KindModmailOutbox stores private Modmail delivery payloads in the encrypted
+	// store until delivery is resolved or the bounded retention period expires.
+	KindModmailOutbox = "modmail.delivery.v1"
 	// KindSocial provides consent-gated, guild-scoped social interactions.
 	KindSocial         = "social.interaction.v1"
 	maxDefinitionBytes = 8 << 10
@@ -153,39 +156,43 @@ type CatalogEntry struct {
 // Invocation contains identifiers already authenticated and authorized by the
 // protocol server. Mutation idempotency uses IdempotencyKey, not RequestID.
 type Invocation struct {
-	ApplicationID        string
-	Namespace            string
-	Name                 string
-	GuildID              string
-	UserID               string
-	RecipientID          string
-	ItemID               string
-	Slot                 string
-	PresetAction         string
-	PresetName           string
-	TransformationAction string
-	PurchaseReference    string
-	BankAction           string
-	Amount               int64
-	ModerationAction     string
-	ModerationPhase      string
-	ModerationOutcome    string
-	ModerationCaseNumber uint64
-	TargetID             string
-	Reason               string
-	DurationMS           int64
-	PurgeLimit           int
-	ModmailAction        string
-	ModmailMessageID     string
-	ModmailDirection     string
-	ModmailContent       string
-	ModmailGeneration    uint64
-	ModmailCursor        string
-	TranscriptLimit      int
-	ResponseContext      string
-	SelectionKey         string
-	SocialAction         string
-	IdempotencyKey       string
+	ApplicationID           string
+	Namespace               string
+	Name                    string
+	GuildID                 string
+	UserID                  string
+	RecipientID             string
+	ItemID                  string
+	Slot                    string
+	PresetAction            string
+	PresetName              string
+	TransformationAction    string
+	PurchaseReference       string
+	BankAction              string
+	Amount                  int64
+	ModerationAction        string
+	ModerationPhase         string
+	ModerationOutcome       string
+	ModerationCaseNumber    uint64
+	TargetID                string
+	Reason                  string
+	DurationMS              int64
+	PurgeLimit              int
+	ModmailAction           string
+	ModmailMessageID        string
+	ModmailDirection        string
+	ModmailContent          string
+	ModmailGeneration       uint64
+	ModmailCursor           string
+	ModmailDelivery         *modmail.DeliveryMessage
+	ModmailClaimID          string
+	ModmailChannelID        string
+	ModmailChannelMessageID string
+	TranscriptLimit         int
+	ResponseContext         string
+	SelectionKey            string
+	SocialAction            string
+	IdempotencyKey          string
 }
 
 // Result is a typed result for one executed command definition.
@@ -215,7 +222,9 @@ type Result struct {
 	TransformationActive bool                          `json:"transformation_active,omitempty"`
 	ModmailSession       *modmail.Session              `json:"modmail_session,omitempty"`
 	ModmailTranscript    *modmail.TranscriptPage       `json:"modmail_transcript,omitempty"`
+	ModmailDelivery      *modmail.DeliveryItem         `json:"modmail_delivery,omitempty"`
 	TranscriptPruned     int                           `json:"transcript_pruned,omitempty"`
+	ModmailAffected      int                           `json:"modmail_affected,omitempty"`
 	SocialConsent        *social.ConsentResult         `json:"social_consent,omitempty"`
 	SocialAction         *social.ActionResult          `json:"social_action,omitempty"`
 	PersonaResponse      string                        `json:"persona_response,omitempty"`
@@ -392,6 +401,11 @@ func ValidateDefinition(definition Definition) error {
 			definition.TranscriptRetentionMS > int64(modmail.MaxTranscriptRetention/time.Millisecond) {
 			return ErrInvalid
 		}
+	case KindModmailOutbox:
+		if definition.CalendarCommand != "" || definition.Calendar != nil || definition.DailyReward != 0 || definition.RewardAmount != 0 ||
+			definition.CooldownMS != 0 || len(definition.Products) != 0 || len(definition.Transformations) != 0 || definition.TranscriptRetentionMS != 0 {
+			return ErrInvalid
+		}
 	default:
 		return ErrInvalid
 	}
@@ -557,9 +571,13 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		invocation.ModerationOutcome != "" || invocation.ModerationCaseNumber != 0 || invocation.TargetID != "" || invocation.Reason != "" || invocation.DurationMS != 0 || invocation.PurgeLimit != 0) {
 		return Result{}, ErrInvalid
 	}
-	if definition.Kind != KindModmailSession && definition.Kind != KindModmailTranscript && (invocation.ModmailAction != "" ||
+	if definition.Kind != KindModmailSession && definition.Kind != KindModmailTranscript && definition.Kind != KindModmailOutbox && (invocation.ModmailAction != "" ||
 		invocation.ModmailMessageID != "" || invocation.ModmailDirection != "" || invocation.ModmailContent != "" ||
 		invocation.ModmailGeneration != 0 || invocation.ModmailCursor != "" || invocation.TranscriptLimit != 0) {
+		return Result{}, ErrInvalid
+	}
+	if definition.Kind != KindModmailOutbox && (invocation.ModmailDelivery != nil || invocation.ModmailClaimID != "" ||
+		invocation.ModmailChannelID != "" || invocation.ModmailChannelMessageID != "") {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindRefund && invocation.PurchaseReference != "" {
@@ -1020,6 +1038,84 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 				return Result{}, pruneErr
 			}
 			result.ModmailTranscript, result.TranscriptPruned = &page, pruned
+		default:
+			return Result{}, ErrInvalid
+		}
+	case KindModmailOutbox:
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.ModerationAction != "" ||
+			invocation.ModmailDirection != "" || invocation.ModmailContent != "" || invocation.ModmailGeneration != 0 || invocation.ModmailCursor != "" ||
+			invocation.ResponseContext != "" || invocation.SelectionKey != "" || invocation.SocialAction != "" {
+			return Result{}, ErrInvalid
+		}
+		outbox, err := modmail.NewOutbox(e.store, invocation.ApplicationID+"\x00"+invocation.Namespace, e.now)
+		if err != nil {
+			return Result{}, err
+		}
+		switch invocation.ModmailAction {
+		case "enqueue":
+			if invocation.ModmailDelivery == nil || invocation.ModmailDelivery.GuildID != invocation.GuildID ||
+				invocation.ModmailDelivery.MemberID != invocation.UserID || invocation.ModmailMessageID != "" || invocation.ModmailClaimID != "" ||
+				invocation.ModmailChannelID != "" || invocation.ModmailChannelMessageID != "" || invocation.TranscriptLimit != 0 || invocation.IdempotencyKey != "" {
+				return Result{}, ErrInvalid
+			}
+			duplicate, enqueueErr := outbox.Enqueue(*invocation.ModmailDelivery)
+			if enqueueErr != nil {
+				return Result{}, enqueueErr
+			}
+			result.Duplicate = duplicate
+		case "claim":
+			if invocation.ModmailDelivery != nil || invocation.ModmailMessageID != "" || invocation.ModmailClaimID == "" ||
+				invocation.ModmailChannelID != "" || invocation.ModmailChannelMessageID != "" || invocation.TranscriptLimit != 0 || invocation.IdempotencyKey != "" {
+				return Result{}, ErrInvalid
+			}
+			item, found, claimErr := outbox.ClaimNext(invocation.GuildID, invocation.ModmailClaimID)
+			if claimErr != nil {
+				return Result{}, claimErr
+			}
+			if found {
+				result.ModmailDelivery = &item
+			}
+		case "delivered", "unknown", "release":
+			if invocation.ModmailDelivery != nil || invocation.ModmailMessageID == "" || invocation.ModmailClaimID == "" || invocation.TranscriptLimit != 0 || invocation.IdempotencyKey != "" {
+				return Result{}, ErrInvalid
+			}
+			switch invocation.ModmailAction {
+			case "delivered":
+				if err := outbox.Complete(invocation.GuildID, invocation.ModmailMessageID, invocation.ModmailClaimID,
+					invocation.ModmailChannelID, invocation.ModmailChannelMessageID); err != nil {
+					return Result{}, err
+				}
+			case "unknown":
+				if invocation.ModmailChannelID != "" || invocation.ModmailChannelMessageID != "" {
+					return Result{}, ErrInvalid
+				}
+				if err := outbox.MarkUnknown(invocation.GuildID, invocation.ModmailMessageID, invocation.ModmailClaimID); err != nil {
+					return Result{}, err
+				}
+			case "release":
+				if invocation.ModmailChannelID != "" || invocation.ModmailChannelMessageID != "" {
+					return Result{}, ErrInvalid
+				}
+				if err := outbox.Release(invocation.GuildID, invocation.ModmailMessageID, invocation.ModmailClaimID); err != nil {
+					return Result{}, err
+				}
+			}
+		case "recover", "prune":
+			if invocation.ModmailDelivery != nil || invocation.ModmailMessageID != "" || invocation.ModmailClaimID != "" ||
+				invocation.ModmailChannelID != "" || invocation.ModmailChannelMessageID != "" || !identifier.MatchString(invocation.IdempotencyKey) ||
+				invocation.TranscriptLimit < 1 || invocation.TranscriptLimit > 64 {
+				return Result{}, ErrInvalid
+			}
+			var affected int
+			if invocation.ModmailAction == "recover" {
+				affected, err = outbox.RecoverExpiredClaims(invocation.GuildID, invocation.IdempotencyKey, invocation.TranscriptLimit)
+			} else {
+				affected, err = outbox.PruneExpired(invocation.GuildID, invocation.IdempotencyKey, invocation.TranscriptLimit)
+			}
+			if err != nil {
+				return Result{}, err
+			}
+			result.ModmailAffected = affected
 		default:
 			return Result{}, ErrInvalid
 		}
