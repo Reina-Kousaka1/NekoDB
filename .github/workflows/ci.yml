@@ -43,7 +43,16 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+      - name: Run govulncheck with Go 1.27-compatible analysis tools
+        run: |
+          cp go.mod "$RUNNER_TEMP/govulncheck.mod"
+          cp go.sum "$RUNNER_TEMP/govulncheck.sum"
+          go mod edit -modfile="$RUNNER_TEMP/govulncheck.mod" \
+            -require=golang.org/x/vuln@v1.1.4 \
+            -require=golang.org/x/tools@v0.53.0
+          go mod download -modfile="$RUNNER_TEMP/govulncheck.mod" golang.org/x/vuln golang.org/x/tools
+          go run -mod=mod -modfile="$RUNNER_TEMP/govulncheck.mod" \
+            golang.org/x/vuln/cmd/govulncheck ./...
 
   fuzz-storage-formats:
     runs-on: ubuntu-latest
@@ -52,6 +61,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: true
       - name: Fuzz backup verification
         run: go test ./storage -run=^$ -fuzz=FuzzVerifyBackup -fuzztime=10s -parallel=2
       - name: Fuzz standalone restore
