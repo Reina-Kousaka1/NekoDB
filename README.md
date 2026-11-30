@@ -71,7 +71,12 @@ encrypted store generation at a new path while preserving committed state and
 idempotency receipts. It verifies the source and new generation before
 publishing; the active store is never replaced. Use the new path only after
 stopping the service and following an operator-reviewed activation procedure.
-This does not prune old files or compact an active WAL in place. See
+`nekodb-admin compact-active --store <path>` also compacts the active file
+under an exclusive store lock. It verifies a temporary checkpoint, atomically
+replaces the active path, and reopens it before reporting success. Stop all
+older NekoDB binaries before upgrading; older versions do not coordinate using
+the stable sidecar lock. Active compaction preserves idempotency receipts but
+does not prune them or archive the superseded raw WAL. See
 [`docs/checkpoint-format.md`](docs/checkpoint-format.md).
 
 The offline `rekey` command can create a verified compact generation under a
@@ -115,7 +120,7 @@ require explicit per-operation grants and durable idempotency keys; protocol
 reads remain bounded and scoped by application identity, namespace, and guild.
 
 Not implemented yet: MVCC,
-automatic active-WAL compaction, in-place generation activation, WAL pruning,
+WAL and receipt pruning,
 live certificate/key rotation,
 Discord moderation actions, Discord-side moderation permission checks,
 automated case reconciliation, business command kinds beyond the current

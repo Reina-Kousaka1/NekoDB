@@ -3,10 +3,120 @@ package storage
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
+
+func TestActiveCompactPreservesValuesAndReceiptsAcrossReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "active.wal")
+	key := testKey()
+	store, err := Open(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := store.Commit("compact-first", []Mutation{{Key: "account/1", Value: []byte("100")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Commit("compact-second", []Mutation{{Key: "account/2", Value: []byte("250")}}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := store.Compact(key)
+	if err != nil {
+		t.Fatalf("compact active WAL: %v", err)
+	}
+	if info.Sequence != 2 || info.Receipts != 2 {
+		t.Fatalf("checkpoint info=%+v", info)
+	}
+	if got, ok, err := store.Get("account/1"); err != nil || !ok || string(got) != "100" {
+		t.Fatalf("account/1=%q exists=%v err=%v", got, ok, err)
+	}
+	duplicate, err := store.Commit("compact-first", []Mutation{{Key: "account/1", Value: []byte("100")}})
+	if err != nil || !duplicate.Duplicate || duplicate.Sequence != first.Sequence {
+		t.Fatalf("idempotent replay=%+v err=%v", duplicate, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = Open(path, key)
+	if err != nil {
+		t.Fatalf("reopen compacted WAL: %v", err)
+	}
+	defer store.Close()
+	duplicate, err = store.Commit("compact-second", []Mutation{{Key: "account/2", Value: []byte("250")}})
+	if err != nil || !duplicate.Duplicate || duplicate.Sequence != 2 {
+		t.Fatalf("replayed receipt after reopen=%+v err=%v", duplicate, err)
+	}
+	stats, err := store.Stats()
+	if err != nil || stats.Sequence != 2 || stats.Receipts != 2 || stats.WALBytes != 0 {
+		t.Fatalf("post-compaction stats=%+v err=%v", stats, err)
+	}
+}
+
+func TestConcurrentCommitsAndActiveCompactRemainConsistent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "concurrent-active.wal")
+	key := testKey()
+	store, err := Open(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const workers, perWorker = 4, 12
+	start := make(chan struct{})
+	errCh := make(chan error, workers*perWorker)
+	var wg sync.WaitGroup
+	for worker := 0; worker < workers; worker++ {
+		worker := worker
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			for item := 0; item < perWorker; item++ {
+				keyName := fmt.Sprintf("worker/%d/%d", worker, item)
+				id := "commit-" + keyName
+				if _, err := store.Commit(id, []Mutation{{Key: keyName, Value: []byte("durable")}}); err != nil {
+					errCh <- err
+				}
+			}
+		}()
+	}
+	close(start)
+	_, compactErr := store.Compact(key)
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent commit failed: %v", err)
+	}
+	if compactErr != nil && !errors.Is(compactErr, ErrCompactConflict) {
+		t.Fatalf("concurrent compaction error=%v", compactErr)
+	}
+	if _, err := store.Compact(key); err != nil {
+		t.Fatalf("compact quiescent store: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = Open(path, key)
+	if err != nil {
+		t.Fatalf("reopen concurrently compacted store: %v", err)
+	}
+	defer store.Close()
+	stats, err := store.Stats()
+	if err != nil || stats.Sequence != workers*perWorker || stats.Receipts != workers*perWorker {
+		t.Fatalf("stats=%+v err=%v", stats, err)
+	}
+	for worker := 0; worker < workers; worker++ {
+		for item := 0; item < perWorker; item++ {
+			keyName := fmt.Sprintf("worker/%d/%d", worker, item)
+			value, ok, err := store.Get(keyName)
+			if err != nil || !ok || string(value) != "durable" {
+				t.Fatalf("%s=%q exists=%v err=%v", keyName, value, ok, err)
+			}
+		}
+	}
+}
 
 func TestCheckpointIsCompactReopenableAndPreservesIdempotency(t *testing.T) {
 	dir := t.TempDir()

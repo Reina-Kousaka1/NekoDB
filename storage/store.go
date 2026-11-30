@@ -57,6 +57,7 @@ var (
 	ErrLimit               = errors.New("NekoDB storage limit exceeded")
 	ErrInvalidMutation     = errors.New("invalid NekoDB mutation")
 	ErrStoreLocked         = errors.New("NekoDB storage path is already open by another process")
+	ErrCompactConflict     = errors.New("NekoDB changed while active compaction was being prepared")
 )
 
 var fileMagic = [8]byte{'N', 'E', 'K', 'O', 'W', 'A', 'L', '1'}
@@ -299,11 +300,12 @@ func digestEntries(entries []Entry) [sha256.Size]byte {
 	return digest
 }
 
-// Store serializes durable in-process WAL appends and holds an exclusive OS-level
-// file lock for its lifetime so a second process cannot open the same store path.
+// Store serializes durable in-process WAL appends and holds exclusive OS-level
+// locks on both the WAL and its stable sidecar for its lifetime.
 type Store struct {
 	mu        sync.RWMutex
 	file      *os.File
+	lockFile  *os.File
 	path      string
 	dbID      [16]byte
 	aead      cipher.AEAD
@@ -333,6 +335,22 @@ func Open(path string, masterKey []byte) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
 		return nil, fmt.Errorf("create store directory: %w", err)
 	}
+	// Lock a stable sidecar for the Store lifetime. A lock on the WAL inode
+	// alone is insufficient when maintenance atomically replaces that inode.
+	lockFile, err := openBackupSetLock(abs + ".lock")
+	if err != nil {
+		return nil, fmt.Errorf("open store lock: %w", err)
+	}
+	if err := lockBackupSetFile(lockFile); err != nil {
+		_ = lockFile.Close()
+		return nil, err
+	}
+	keepLock := false
+	defer func() {
+		if !keepLock {
+			_ = lockFile.Close()
+		}
+	}()
 	for attempt := 0; attempt < maxStoreCreateRaces; attempt++ {
 		file, err := openExistingStoreFile(abs)
 		if err == nil {
@@ -345,10 +363,12 @@ func Open(path string, masterKey []byte) (*Store, error) {
 				return nil, fmt.Errorf("secure existing store: %w", err)
 			}
 			s := newStore(file, abs)
+			s.lockFile = lockFile
 			if err := s.recover(masterKey); err != nil {
 				_ = file.Close()
 				return nil, err
 			}
+			keepLock = true
 			return s, nil
 		}
 		if !errors.Is(err, os.ErrNotExist) {
@@ -854,14 +874,34 @@ func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
+		if s.file != nil {
+			_ = s.file.Close()
+			s.file = nil
+		}
+		if s.lockFile != nil {
+			_ = s.lockFile.Close()
+			s.lockFile = nil
+		}
 		return nil
 	}
 	s.closed = true
-	if err := s.file.Sync(); err != nil {
-		_ = s.file.Close()
-		return fmt.Errorf("sync NekoDB store on close: %w", err)
+	var closeErr error
+	if s.file != nil {
+		if err := s.file.Sync(); err != nil {
+			closeErr = fmt.Errorf("sync NekoDB store on close: %w", err)
+		}
+		if err := s.file.Close(); err != nil && closeErr == nil {
+			closeErr = err
+		}
+		s.file = nil
 	}
-	return s.file.Close()
+	if s.lockFile != nil {
+		if err := s.lockFile.Close(); err != nil && closeErr == nil {
+			closeErr = err
+		}
+		s.lockFile = nil
+	}
+	return closeErr
 }
 
 func (s *Store) apply(mutations []Mutation) {

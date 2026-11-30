@@ -189,9 +189,13 @@ unauthenticated, or malformed records rather than silently truncating data.
 The initial store is capped at 256 MiB, individual transaction frames at 8
 MiB, live keys at 250,000, and retained idempotency receipts at 100,000. When a
 limit is reached, new writes fail closed. Offline compaction can publish a
-verified compact generation to a new path, and compact backups are supported.
-Active-WAL replacement and receipt pruning are not implemented; operators must
-plan maintenance before any of these bounds are reached.
+verified compact generation to a new path, and `Store.Compact` can replace the
+active WAL with a verified checkpoint while preserving every receipt. Store
+opens hold both the WAL lock and a stable sidecar lock for their lifetime so
+new-version processes coordinate across atomic file replacement. Stop older
+NekoDB binaries before using active compaction; they do not acquire the
+sidecar lock. WAL and receipt pruning are not implemented, so operators must
+plan maintenance before those fixed bounds are reached.
 
 The local `Store.Stats` API and offline `nekodb-admin stats` report the
 authenticated header/checkpoint base separately from appended WAL frames and
@@ -245,9 +249,8 @@ fuzzing or recovery qualification under hardware failures.
 
 There is a multi-architecture Dockerfile, local Neko-Tori Compose stack, and
 CI image build, but no published package or local Docker runtime verification.
-There is no certificate provisioning or live rotation, MVCC,
-automatic active-WAL compaction or in-place generation activation, WAL or
-receipt pruning, external rollback trust anchor, or scheduled backup service.
+There is no certificate provisioning or live rotation, MVCC, WAL or receipt
+pruning, external rollback trust anchor, or scheduled backup service.
 Backup generation retention is available only as an
 explicit operator action. The implemented economy is a bounded set of documented, compiled
 operations; arbitrary user-defined rules and additional economy features are

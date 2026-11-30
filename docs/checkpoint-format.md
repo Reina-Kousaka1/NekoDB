@@ -8,6 +8,19 @@ checkpoint, the engine synchronizes and replays a private copy of the source,
 then compares its database ID, sequence, current values, and every receipt
 against the opened in-memory state. Divergence or corruption stops creation.
 
+`(*Store).Compact` and `nekodb-admin compact-active --store <path>` activate a
+verified checkpoint at the existing path. The implementation holds a stable
+sidecar OS lock and the Store mutex, checks that the source sequence still
+matches the checkpoint, verifies both source and candidate, closes the active
+WAL handle, and atomically replaces the path. It then reopens and verifies the
+new generation before returning success. Unix publication syncs the parent
+directory; Windows uses `MoveFileEx` with replace and write-through flags.
+These guarantees depend on the filesystem honoring those operations and do
+not establish survival of arbitrary power loss or media failure. Operators
+must stop older NekoDB binaries before compacting: older versions use only the
+WAL-file lock and do not honor the sidecar lock. The previous raw WAL is not
+retained by this operation, so make and verify an independent backup first.
+
 The v2 store consists of the normal authenticated NekoDB header followed by a
 single checkpoint frame:
 

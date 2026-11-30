@@ -29,7 +29,7 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if out == nil || len(args) == 0 {
-		return errors.New("usage: nekodb-admin <stats|reconcile|backup|backup-set|verify|restore|checkpoint|compact|rekey|command> [options]")
+		return errors.New("usage: nekodb-admin <stats|reconcile|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|command> [options]")
 	}
 	key, err := readMasterKey(os.Getenv("NEKODB_MASTER_KEY_FILE"))
 	if err != nil {
@@ -239,6 +239,42 @@ func run(args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "%s: id=%s sequence=%d keys=%d receipts=%d bytes=%d source_unchanged=true\n",
 			label, checkpoint.CheckpointID, checkpoint.Sequence, checkpoint.LiveKeys, checkpoint.Receipts, checkpoint.PayloadBytes)
 		return err
+	case "compact-active":
+		flags := flag.NewFlagSet("compact-active", flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
+		storePath := flags.String("store", "", "active NekoDB store to compact under its exclusive store lock")
+		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *storePath == "" {
+			return errors.New("usage: nekodb-admin compact-active --store <store>")
+		}
+		info, err := os.Lstat(*storePath)
+		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("store is missing or not a regular file")
+		}
+		store, err := storage.Open(*storePath, key)
+		if err != nil {
+			return errors.New("unable to open store for compaction; ensure no older NekoDB process is running")
+		}
+		checkpoint, compactErr := store.Compact(key)
+		closeErr := store.Close()
+		if compactErr != nil {
+			return fmt.Errorf("active compaction failed: %w", compactErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("compacted store close failed: %w", closeErr)
+		}
+		verified, err := storage.Open(*storePath, key)
+		if err != nil {
+			return errors.New("compacted active store did not reopen")
+		}
+		stats, statsErr := verified.Stats()
+		closeVerifiedErr := verified.Close()
+		if statsErr != nil || closeVerifiedErr != nil || stats.Sequence != checkpoint.Sequence ||
+			stats.LiveKeys != checkpoint.LiveKeys || stats.Receipts != checkpoint.Receipts || stats.WALBytes != 0 {
+			return errors.New("compacted active store did not verify")
+		}
+		_, err = fmt.Fprintf(out, "Active store compacted and verified: id=%s sequence=%d keys=%d receipts=%d bytes=%d\n",
+			checkpoint.CheckpointID, checkpoint.Sequence, checkpoint.LiveKeys, checkpoint.Receipts, checkpoint.PayloadBytes)
+		return err
 	case "rekey":
 		flags := flag.NewFlagSet("rekey", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
@@ -342,7 +378,7 @@ func run(args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "Command definition stored: name=%s version=%s duplicate=%t\n", definition.Name, strconv.FormatUint(definition.Version, 10), duplicate)
 		return err
 	default:
-		return errors.New("usage: nekodb-admin <stats|reconcile|backup|backup-set|verify|restore|checkpoint|compact|rekey|command> [options]")
+		return errors.New("usage: nekodb-admin <stats|reconcile|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|command> [options]")
 	}
 }
 

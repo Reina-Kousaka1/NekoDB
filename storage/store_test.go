@@ -718,8 +718,8 @@ func TestConcurrentFirstOpenPublishesOneCompleteStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Name() != filepath.Base(path) {
-		t.Fatalf("temporary initialization files remain after successful open: %v", entries)
+	if len(entries) != 2 || entries[0].Name() != filepath.Base(path) || entries[1].Name() != filepath.Base(path)+".lock" {
+		t.Fatalf("unexpected files remain after successful open: %v", entries)
 	}
 }
 

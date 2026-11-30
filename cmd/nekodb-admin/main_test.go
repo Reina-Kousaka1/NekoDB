@@ -47,6 +47,60 @@ func TestOfflineEconomyReconciliationCommand(t *testing.T) {
 	}
 }
 
+func TestActiveCompactCommand(t *testing.T) {
+	root := t.TempDir()
+	key := []byte("0123456789abcdef0123456789abcdef")
+	keyPath := filepath.Join(root, "test.key")
+	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
+	storePath := filepath.Join(root, "active.wal")
+	store, err := storage.Open(storePath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Commit("active-compact-claim", []storage.Mutation{{Key: "account", Value: []byte("100")}}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := run([]string{"compact-active", "--store", storePath}, &output); err != nil {
+		t.Fatalf("compact-active output=%q err=%v", output.String(), err)
+	}
+	if !strings.Contains(output.String(), "Active store compacted and verified:") {
+		t.Fatalf("compact-active output=%q", output.String())
+	}
+	reopened, err := storage.Open(storePath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	duplicate, err := reopened.Commit("active-compact-claim", []storage.Mutation{{Key: "account", Value: []byte("100")}})
+	if err != nil || !duplicate.Duplicate {
+		t.Fatalf("compacted receipt=%+v err=%v", duplicate, err)
+	}
+}
+
+func TestActiveCompactRejectsMissingStoreWithoutCreatingIt(t *testing.T) {
+	root := t.TempDir()
+	keyPath := filepath.Join(root, "test.key")
+	if err := os.WriteFile(keyPath, []byte("0123456789abcdef0123456789abcdef"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
+	storePath := filepath.Join(root, "missing.wal")
+	if err := run([]string{"compact-active", "--store", storePath}, &bytes.Buffer{}); err == nil {
+		t.Fatal("missing store was unexpectedly compacted")
+	}
+	if _, err := os.Lstat(storePath); !os.IsNotExist(err) {
+		t.Fatalf("missing store path was created: err=%v", err)
+	}
+}
+
 func TestOfflineBackupVerifyAndRestoreCommands(t *testing.T) {
 	root := t.TempDir()
 	key := []byte("0123456789abcdef0123456789abcdef")
