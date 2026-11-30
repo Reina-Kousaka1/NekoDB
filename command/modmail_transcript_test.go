@@ -31,6 +31,21 @@ func TestModmailTranscriptCommandPersistsScopesAndPrunes(t *testing.T) {
 		DailyReward: 1, CooldownMS: 1, TranscriptRetentionMS: 24 * 60 * 60 * 1000}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("non-transcript definition accepted transcript retention: %v", err)
 	}
+	for _, retention := range []int64{0, int64(modmail.MinOutboxRetention / time.Millisecond), int64(modmail.MaxOutboxRetention / time.Millisecond)} {
+		definition := Definition{Name: "modmail-outbox", Version: 1, Kind: KindModmailOutbox, Enabled: true,
+			DeliveryRetentionMS: retention}
+		if err := ValidateDefinition(definition); err != nil {
+			t.Fatalf("valid outbox retention %d rejected: %v", retention, err)
+		}
+	}
+	for _, retention := range []int64{1, int64(modmail.MinOutboxRetention/time.Millisecond) - 1,
+		int64(modmail.MaxOutboxRetention/time.Millisecond) + 1} {
+		definition := Definition{Name: "modmail-outbox", Version: 1, Kind: KindModmailOutbox, Enabled: true,
+			DeliveryRetentionMS: retention}
+		if err := ValidateDefinition(definition); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("invalid outbox retention %d accepted: %v", retention, err)
+		}
+	}
 	sessionEngine, err := modmail.NewScopedWithClock(store, "nekotori\x00nekotori", func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)

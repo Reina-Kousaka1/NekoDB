@@ -28,7 +28,8 @@ func TestModmailOutboxCommandIsTypedGuildScopedAndIdempotent(t *testing.T) {
 	}
 	now := time.Date(2026, 11, 30, 14, 0, 0, 0, time.UTC)
 	engine.now = func() time.Time { return now }
-	definition := Definition{Name: "modmail-outbox", Version: 1, Kind: KindModmailOutbox, Enabled: true}
+	definition := Definition{Name: "modmail-outbox", Version: 1, Kind: KindModmailOutbox, Enabled: true,
+		DeliveryRetentionMS: int64(48 * time.Hour / time.Millisecond)}
 	if _, err := engine.PutDefinition("nekotori", "dm", definition); err != nil {
 		t.Fatal(err)
 	}
@@ -48,6 +49,9 @@ func TestModmailOutboxCommandIsTypedGuildScopedAndIdempotent(t *testing.T) {
 		GuildID: "100", UserID: "300", ModmailAction: "get", ModmailMessageID: "200"})
 	if err != nil || read.ModmailDelivery == nil || read.ModmailDelivery.State != "pending" || read.ModmailDelivery.Message.Content != message.Content {
 		t.Fatalf("read pending delivery=%+v err=%v", read.ModmailDelivery, err)
+	}
+	if got := read.ModmailDelivery.ExpiresAt.Sub(read.ModmailDelivery.EnqueuedAt); got != 48*time.Hour {
+		t.Fatalf("delivery retention=%s, want 48h", got)
 	}
 	claim, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "dm", Name: definition.Name,
 		GuildID: "100", UserID: "900", ModmailAction: "claim", ModmailClaimID: "claim-1"})

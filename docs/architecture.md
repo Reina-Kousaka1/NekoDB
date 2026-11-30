@@ -204,7 +204,9 @@ and compatibility references only.
 - The `modmail.delivery.v1` command is a separately provisioned encrypted
   delivery outbox for applications that explicitly opt in to retaining
   undelivered Modmail content. It requires checkpoint-v3 bounded receipts,
-  limits each guild to 256 pending and 512 retained delivery records, expires payloads after 30 days,
+  limits each guild to 256 pending and 512 retained delivery records, and
+  expires payloads using the command definition's bounded 24-hour to 365-day
+  retention (30 days by default),
   and moves expired claims to an ambiguous state rather than automatically
   retrying them. It does not make Discord delivery exactly once.
 - `economy.Engine.ReconcileWallet` performs a bounded, consistent read of one

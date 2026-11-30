@@ -120,6 +120,7 @@ type Definition struct {
 	CareerSwitchCooldownMS int64                    `json:"career_switch_cooldown_ms,omitempty"`
 	Careers                []CareerTrack            `json:"careers,omitempty"`
 	TranscriptRetentionMS  int64                    `json:"transcript_retention_ms,omitempty"`
+	DeliveryRetentionMS    int64                    `json:"delivery_retention_ms,omitempty"`
 	SocialCooldownMS       int64                    `json:"social_cooldown_ms,omitempty"`
 }
 
@@ -310,6 +311,9 @@ func ValidateDefinition(definition Definition) error {
 		return ErrInvalid
 	}
 	if definition.Kind != KindModmailTranscript && definition.TranscriptRetentionMS != 0 {
+		return ErrInvalid
+	}
+	if definition.Kind != KindModmailOutbox && definition.DeliveryRetentionMS != 0 {
 		return ErrInvalid
 	}
 	if definition.Kind != KindSocial && definition.SocialCooldownMS != 0 {
@@ -529,7 +533,9 @@ func ValidateDefinition(definition Definition) error {
 		}
 	case KindModmailOutbox:
 		if definition.CalendarCommand != "" || definition.Calendar != nil || definition.DailyReward != 0 || definition.RewardAmount != 0 ||
-			definition.CooldownMS != 0 || len(definition.Products) != 0 || len(definition.Transformations) != 0 || definition.TranscriptRetentionMS != 0 {
+			definition.CooldownMS != 0 || len(definition.Products) != 0 || len(definition.Transformations) != 0 || definition.TranscriptRetentionMS != 0 ||
+			(definition.DeliveryRetentionMS != 0 && (definition.DeliveryRetentionMS < int64(modmail.MinOutboxRetention/time.Millisecond) ||
+				definition.DeliveryRetentionMS > int64(modmail.MaxOutboxRetention/time.Millisecond))) {
 			return ErrInvalid
 		}
 	default:
@@ -1325,7 +1331,11 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 			invocation.ResponseContext != "" || invocation.SelectionKey != "" || invocation.SocialAction != "" {
 			return Result{}, ErrInvalid
 		}
-		outbox, err := modmail.NewOutbox(e.store, invocation.ApplicationID+"\x00"+invocation.Namespace, e.now)
+		retention := modmail.DefaultOutboxRetention
+		if definition.DeliveryRetentionMS != 0 {
+			retention = time.Duration(definition.DeliveryRetentionMS) * time.Millisecond
+		}
+		outbox, err := modmail.NewOutboxWithRetention(e.store, invocation.ApplicationID+"\x00"+invocation.Namespace, e.now, retention)
 		if err != nil {
 			return Result{}, err
 		}

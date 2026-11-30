@@ -194,7 +194,11 @@ func TestOutboxConcurrentSingleMessageClaimHasOneWinner(t *testing.T) {
 func TestOutboxExpiredClaimsBecomeUnknownAndExpiredPayloadsArePruned(t *testing.T) {
 	store, _, _ := openOutboxTestStore(t)
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
-	outbox, _ := NewOutbox(store, "nekotori", func() time.Time { return now })
+	retention := 48 * time.Hour
+	outbox, err := NewOutboxWithRetention(store, "nekotori", func() time.Time { return now }, retention)
+	if err != nil {
+		t.Fatal("custom retention was rejected:", err)
+	}
 	message := DeliveryMessage{GuildID: "100", MessageID: "200", MemberID: "300", Username: "Neko", Content: "Private", Timestamp: now}
 	if _, err := outbox.Enqueue(message); err != nil {
 		t.Fatal(err)
@@ -209,7 +213,7 @@ func TestOutboxExpiredClaimsBecomeUnknownAndExpiredPayloadsArePruned(t *testing.
 	if _, found, err := outbox.ClaimNext("100", "claim-2"); err != nil || found {
 		t.Fatalf("unknown message was automatically retried found=%t err=%v", found, err)
 	}
-	now = now.Add(OutboxRetention)
+	now = now.Add(retention)
 	if count, err := outbox.PruneExpired("100", "prune-1", 8); err != nil || count != 1 {
 		t.Fatalf("prune expired payload count=%d err=%v", count, err)
 	}
@@ -228,5 +232,19 @@ func TestOutboxRequiresCheckpointV3ForBoundedIdempotency(t *testing.T) {
 	message := DeliveryMessage{GuildID: "100", MessageID: "200", MemberID: "300", Username: "Neko", Content: "Private", Timestamp: time.Now().UTC()}
 	if _, err := outbox.Enqueue(message); !errors.Is(err, storage.ErrReceiptRetentionRequiresCheckpoint) {
 		t.Fatalf("legacy store enqueue error=%v", err)
+	}
+}
+
+func TestOutboxRetentionMustStayWithinDocumentedBounds(t *testing.T) {
+	store, _, _ := openOutboxTestStore(t)
+	for _, retention := range []time.Duration{MinOutboxRetention, DefaultOutboxRetention, MaxOutboxRetention} {
+		if _, err := NewOutboxWithRetention(store, "nekotori", time.Now, retention); err != nil {
+			t.Fatalf("valid retention %s rejected: %v", retention, err)
+		}
+	}
+	for _, retention := range []time.Duration{MinOutboxRetention - time.Millisecond, MaxOutboxRetention + time.Millisecond} {
+		if _, err := NewOutboxWithRetention(store, "nekotori", time.Now, retention); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("out-of-range retention %s error=%v", retention, err)
+		}
 	}
 }

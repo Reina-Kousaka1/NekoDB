@@ -529,7 +529,10 @@ The separately registered `modmail-outbox` command uses kind
 `modmail.delivery.v1`. It is available only to the authenticated application
 with `command-execute` access and an explicit definition in that application's
 namespace. The bot must opt in before sending private message bodies to this
-operation: the encrypted store retains pending content for up to 30 days.
+operation: the encrypted store retains pending content for the definition's
+`delivery_retention_ms` period, bounded to 24 hours through 365 days. Omitting
+the field preserves the 30-day default. Changing the policy requires a higher
+definition version.
 
 `enqueue` accepts `modmail_delivery` containing the guild, Discord source
 message, member, username, timestamp, bounded text, and up to ten HTTPS
@@ -538,7 +541,8 @@ and member. Reusing a source message ID with changed content is rejected.
 Pending messages are bounded to 256 per guild and all retained delivery records
 to 512 per guild; text is limited to 8 KiB and
 attachment links are metadata only (NekoDB never fetches them). Outbox writes
-use bounded 30-day idempotency receipts and therefore require checkpoint-v3.
+use bounded idempotency receipts with the same configured retention and
+therefore require checkpoint-v3.
 Legacy stores fail closed until upgraded offline.
 
 `get` reads one exact guild/message ID for the owning authenticated application;

@@ -21,16 +21,20 @@ var (
 )
 
 const (
-	MaxPendingDeliveries  = 256
-	MaxRetainedDeliveries = 512
-	MaxDeliveryContent    = 8 << 10
-	MaxDeliveryUsername   = 128
-	MaxDeliveryAttach     = 10
-	MaxDeliveryName       = 256
-	MaxDeliveryURL        = 2048
-	OutboxRetention       = 30 * 24 * time.Hour
-	DeliveryClaimLease    = 2 * time.Minute
-	maxOutboxPrune        = 64
+	MaxPendingDeliveries   = 256
+	MaxRetainedDeliveries  = 512
+	MaxDeliveryContent     = 8 << 10
+	MaxDeliveryUsername    = 128
+	MaxDeliveryAttach      = 10
+	MaxDeliveryName        = 256
+	MaxDeliveryURL         = 2048
+	MinOutboxRetention     = 24 * time.Hour
+	DefaultOutboxRetention = 30 * 24 * time.Hour
+	MaxOutboxRetention     = 365 * 24 * time.Hour
+	// OutboxRetention keeps the historical default for source compatibility.
+	OutboxRetention    = DefaultOutboxRetention
+	DeliveryClaimLease = 2 * time.Minute
+	maxOutboxPrune     = 64
 )
 
 type DeliveryAttachment struct {
@@ -64,20 +68,28 @@ type DeliveryItem struct {
 }
 
 type Outbox struct {
-	store *storage.Store
-	scope string
-	now   func() time.Time
+	store     *storage.Store
+	scope     string
+	now       func() time.Time
+	retention time.Duration
 }
 
 func NewOutbox(store *storage.Store, scope string, now func() time.Time) (*Outbox, error) {
-	if store == nil || strings.TrimSpace(scope) == "" || len(scope) > 256 || now == nil {
+	return NewOutboxWithRetention(store, scope, now, DefaultOutboxRetention)
+}
+
+// NewOutboxWithRetention creates an encrypted Modmail delivery queue with a
+// bounded retention period. Its receipts use the same period.
+func NewOutboxWithRetention(store *storage.Store, scope string, now func() time.Time, retention time.Duration) (*Outbox, error) {
+	if store == nil || strings.TrimSpace(scope) == "" || len(scope) > 256 || now == nil ||
+		retention < MinOutboxRetention || retention > MaxOutboxRetention {
 		return nil, ErrInvalidRequest
 	}
-	return &Outbox{store: store, scope: hash(scope), now: now}, nil
+	return &Outbox{store: store, scope: hash(scope), now: now, retention: retention}, nil
 }
 
 // Enqueue durably records a member message before any Discord delivery attempt.
-// Its receipt and payload expire after OutboxRetention; this API therefore
+// Its receipt and payload expire after the configured retention; this API therefore
 // requires a checkpoint-v3 store with bounded receipt retention enabled.
 func (o *Outbox) Enqueue(message DeliveryMessage) (bool, error) {
 	if o == nil || o.store == nil || !validDeliveryMessage(message) {
@@ -95,7 +107,7 @@ func (o *Outbox) Enqueue(message DeliveryMessage) (bool, error) {
 	digestHex := hex.EncodeToString(digest[:])
 	txID := "modmail-outbox-enqueue:" + hash(o.scope+"\x00"+message.GuildID+"\x00"+message.MessageID)
 	var duplicate bool
-	receipt, err := o.store.TransactWithReceiptTTL(txID, digestHex, OutboxRetention, func(tx storage.ReadTx) ([]storage.Mutation, error) {
+	receipt, err := o.store.TransactWithReceiptTTL(txID, digestHex, o.retention, func(tx storage.ReadTx) ([]storage.Mutation, error) {
 		duplicate = false
 		itemKey := o.itemKey(message.GuildID, message.MessageID)
 		if priorBytes, found := tx.Get(itemKey); found {
@@ -107,7 +119,7 @@ func (o *Outbox) Enqueue(message DeliveryMessage) (bool, error) {
 				return nil, ErrOutboxConflict
 			}
 			duplicate = true
-			// Receipts expire after OutboxRetention while delivered records may
+			// Receipts expire after the configured retention while delivered records may
 			// remain until pruning. Re-commit the same value so a replay after
 			// receipt expiry remains an idempotent operation instead of an empty
 			// transaction (which storage correctly rejects).
@@ -128,7 +140,7 @@ func (o *Outbox) Enqueue(message DeliveryMessage) (bool, error) {
 			return nil, ErrOutboxFull
 		}
 		item := DeliveryItem{Message: message, State: "pending", ContentDigest: digestHex,
-			EnqueuedAt: now, ExpiresAt: now.Add(OutboxRetention)}
+			EnqueuedAt: now, ExpiresAt: now.Add(o.retention)}
 		itemBytes, marshalErr := json.Marshal(item)
 		if marshalErr != nil {
 			return nil, storage.ErrCorrupt
@@ -203,7 +215,7 @@ func (o *Outbox) ClaimNext(guildID, claimID string) (DeliveryItem, bool, error) 
 	txID := "modmail-outbox-claim:" + hash(o.scope+"\x00"+guildID+"\x00"+claimID)
 	digest := digest(guildID + "\x00" + claimID)
 	var selected DeliveryItem
-	_, err := o.store.TransactWithReceiptTTL(txID, digest, OutboxRetention, func(tx storage.ReadTx) ([]storage.Mutation, error) {
+	_, err := o.store.TransactWithReceiptTTL(txID, digest, o.retention, func(tx storage.ReadTx) ([]storage.Mutation, error) {
 		selected = DeliveryItem{}
 		claimKey := o.claimKey(guildID, claimID)
 		if messageIDBytes, found := tx.Get(claimKey); found {
@@ -296,7 +308,7 @@ func (o *Outbox) Release(guildID, messageID, claimID string) error {
 	}
 	txID := "modmail-outbox-release:" + hash(o.scope+"\x00"+guildID+"\x00"+messageID+"\x00"+claimID)
 	digest := digest(txID)
-	_, err := o.store.TransactWithReceiptTTL(txID, digest, OutboxRetention, func(tx storage.ReadTx) ([]storage.Mutation, error) {
+	_, err := o.store.TransactWithReceiptTTL(txID, digest, o.retention, func(tx storage.ReadTx) ([]storage.Mutation, error) {
 		itemKey := o.itemKey(guildID, messageID)
 		data, found := tx.Get(itemKey)
 		var item DeliveryItem
@@ -324,7 +336,7 @@ func (o *Outbox) finishClaim(guildID, messageID, claimID, state, channelID, chan
 	now := o.now().UTC().Truncate(time.Millisecond)
 	txID := "modmail-outbox-" + state + ":" + hash(o.scope+"\x00"+guildID+"\x00"+messageID+"\x00"+claimID)
 	requestDigest := digest(txID + "\x00" + channelID + "\x00" + channelMessageID)
-	_, err := o.store.TransactWithReceiptTTL(txID, requestDigest, OutboxRetention, func(tx storage.ReadTx) ([]storage.Mutation, error) {
+	_, err := o.store.TransactWithReceiptTTL(txID, requestDigest, o.retention, func(tx storage.ReadTx) ([]storage.Mutation, error) {
 		itemKey := o.itemKey(guildID, messageID)
 		data, found := tx.Get(itemKey)
 		var item DeliveryItem
@@ -370,7 +382,7 @@ func (o *Outbox) RecoverExpiredClaims(guildID, requestID string, limit int) (int
 	}
 	txID := "modmail-outbox-recover:" + hash(o.scope+"\x00"+guildID+"\x00"+requestID)
 	var recovered int
-	_, err := o.store.TransactWithReceiptTTL(txID, digest(txID+fmt.Sprint(now.UnixMilli())), OutboxRetention, func(tx storage.ReadTx) ([]storage.Mutation, error) {
+	_, err := o.store.TransactWithReceiptTTL(txID, digest(txID+fmt.Sprint(now.UnixMilli())), o.retention, func(tx storage.ReadTx) ([]storage.Mutation, error) {
 		recovered = 0
 		entries, _, _, scanErr := tx.Scan(o.claimExpiryPrefix(guildID), "", limit)
 		if scanErr != nil {
@@ -436,7 +448,7 @@ func (o *Outbox) PruneExpired(guildID, requestID string, limit int) (int, error)
 	}
 	txID := "modmail-outbox-prune:" + hash(o.scope+"\x00"+guildID+"\x00"+requestID)
 	var pruned int
-	_, err := o.store.TransactWithReceiptTTL(txID, digest(txID+fmt.Sprint(now.UnixMilli())), OutboxRetention, func(tx storage.ReadTx) ([]storage.Mutation, error) {
+	_, err := o.store.TransactWithReceiptTTL(txID, digest(txID+fmt.Sprint(now.UnixMilli())), o.retention, func(tx storage.ReadTx) ([]storage.Mutation, error) {
 		pruned = 0
 		entries, _, _, scanErr := tx.Scan(o.expiryPrefix(guildID), "", limit)
 		if scanErr != nil {
@@ -505,7 +517,8 @@ func validDeliveryItem(item DeliveryItem) bool {
 	if !validID(item.Message.GuildID) || !validID(item.Message.MessageID) || !validID(item.Message.MemberID) ||
 		strings.TrimSpace(item.Message.Username) == "" || len(item.Message.Username) > MaxDeliveryUsername ||
 		!utf8.ValidString(item.Message.Username) || item.Message.Timestamp.IsZero() || digestErr != nil || len(digestBytes) != sha256.Size ||
-		!item.EnqueuedAt.After(time.Time{}) || !item.ExpiresAt.After(item.EnqueuedAt) {
+		!item.EnqueuedAt.After(time.Time{}) || !item.ExpiresAt.After(item.EnqueuedAt) ||
+		item.ExpiresAt.Sub(item.EnqueuedAt) < MinOutboxRetention || item.ExpiresAt.Sub(item.EnqueuedAt) > MaxOutboxRetention {
 		return false
 	}
 	switch item.State {

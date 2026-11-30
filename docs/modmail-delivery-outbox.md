@@ -10,14 +10,18 @@ create an external queue or database.
 Provision a versioned `modmail-outbox` command definition in the owning
 application's namespace with `enabled: true`. The application must explicitly
 opt in before it sends message text or attachment links to this command. Pending
-content is encrypted at rest and retained for at most 30 days. After confirmed
+content is encrypted at rest and retained for the configured period. Set
+`delivery_retention_ms` to a value from 86,400,000 (24 hours) through
+31,536,000,000 (365 days); if omitted, the compatible default is 2,592,000,000
+(30 days). Increase the command definition version when changing this policy.
+After confirmed
 delivery, text and attachment links are cleared in the same commit that records
 the Discord references. `unknown` outcomes retain content only until the same
 expiry so an operator can reconcile them through the bot's private procedures.
 NekoDB does not expose an outbox listing operation or log message bodies.
 
-The outbox uses 30-day bounded idempotency receipts. It therefore rejects writes
-unless the store is already checkpoint-v3. Upgrade a legacy store using the
+The outbox uses bounded idempotency receipts with the configured retention. It
+therefore rejects writes unless the store is already checkpoint-v3. Upgrade a legacy store using the
 documented offline procedure; do not enable the command against a store that
 has not been verified after upgrade. Queue capacity is 256 pending messages and
 512 total retained delivery records per guild. Message text is capped at 8 KiB; there may be at most ten HTTPS
