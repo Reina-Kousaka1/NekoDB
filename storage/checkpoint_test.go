@@ -241,6 +241,208 @@ func TestActiveCompactPublicationOutcomeUnknownReopensReadOnly(t *testing.T) {
 	}
 }
 
+func TestRotateKeyPublishesVerifiedGenerationAndExactRollbackBackup(t *testing.T) {
+	root := t.TempDir()
+	activePath := filepath.Join(root, "active", "store.wal")
+	backupPath := filepath.Join(root, "recovery", "before-rotation.nekobak")
+	if err := os.MkdirAll(filepath.Dir(activePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(backupPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldKey := bytes.Repeat([]byte{0x31}, 32)
+	newKey := bytes.Repeat([]byte{0x92}, 32)
+	ring, err := NewKeyring("old-key", map[string][]byte{"old-key": oldKey, "new-key": newKey}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenWithKeyring(activePath, ring)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestDigest := fmt.Sprintf("%064x", 0x991)
+	first, err := store.Transact("daily:guild:user", requestDigest, func(ReadTx) ([]Mutation, error) {
+		return []Mutation{{Key: "wallet/guild/user", Value: []byte("125")},
+			{Key: "history/daily/guild/user", Value: []byte("credited")}}, nil
+	})
+	if err != nil || first.Duplicate || first.Sequence != 1 {
+		t.Fatalf("seed transaction=%+v err=%v", first, err)
+	}
+	if _, err := store.Commit("second", []Mutation{{Key: "wallet/other/user", Value: []byte("500")}}); err != nil {
+		t.Fatal(err)
+	}
+
+	rotation, err := store.RotateKey(oldKey, newKey, "new-key", backupPath)
+	if err != nil {
+		t.Fatalf("rotate active store key: %+v err=%v", rotation, err)
+	}
+	if rotation.Checkpoint.KeyID != "new-key" || rotation.Checkpoint.Sequence != 2 ||
+		rotation.Backup.Sequence != rotation.Checkpoint.Sequence || rotation.Backup.DatabaseID != rotation.Checkpoint.DatabaseID {
+		t.Fatalf("rotation metadata=%+v", rotation)
+	}
+	if store.KeyID() != "new-key" {
+		t.Fatalf("active key ID=%q, want new-key", store.KeyID())
+	}
+	if _, err := Open(activePath, oldKey); err == nil {
+		t.Fatal("rotated store still opened with the old key")
+	}
+	if value, ok, err := store.Get("wallet/guild/user"); err != nil || !ok || string(value) != "125" {
+		t.Fatalf("rotated wallet=%q exists=%v err=%v", value, ok, err)
+	}
+	replay, err := store.Transact("daily:guild:user", requestDigest, func(ReadTx) ([]Mutation, error) {
+		t.Fatal("rotation lost the committed idempotency receipt")
+		return nil, nil
+	})
+	if err != nil || !replay.Duplicate || replay.Sequence != first.Sequence {
+		t.Fatalf("rotated receipt=%+v err=%v", replay, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenWithKeyring(activePath, ring)
+	if err != nil {
+		t.Fatalf("reopen rotated store: %v", err)
+	}
+	if reopened.KeyID() != "new-key" {
+		t.Fatalf("reopened key ID=%q", reopened.KeyID())
+	}
+	_ = reopened.Close()
+
+	restoredPath := filepath.Join(root, "restored", "store.wal")
+	if err := os.MkdirAll(filepath.Dir(restoredPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	backupInfo, err := RestoreBackup(backupPath, restoredPath, oldKey)
+	if err != nil || backupInfo.Sequence != rotation.Checkpoint.Sequence {
+		t.Fatalf("restore rollback backup=%+v err=%v", backupInfo, err)
+	}
+	restored, err := Open(restoredPath, oldKey)
+	if err != nil {
+		t.Fatalf("open rollback restore with old key: %v", err)
+	}
+	defer restored.Close()
+	for key, want := range map[string]string{"wallet/guild/user": "125", "history/daily/guild/user": "credited", "wallet/other/user": "500"} {
+		if value, ok, err := restored.Get(key); err != nil || !ok || string(value) != want {
+			t.Fatalf("rollback %s=%q exists=%v err=%v, want %q", key, value, ok, err, want)
+		}
+	}
+	replay, err = restored.Transact("daily:guild:user", requestDigest, func(ReadTx) ([]Mutation, error) {
+		t.Fatal("rollback backup lost the committed idempotency receipt")
+		return nil, nil
+	})
+	if err != nil || !replay.Duplicate || replay.Sequence != first.Sequence {
+		t.Fatalf("rollback receipt=%+v err=%v", replay, err)
+	}
+}
+
+func TestRotateKeyRejectsInvalidInputsBeforeChangingStore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rotate-invalid.wal")
+	oldKey, newKey := testKey(), bytes.Repeat([]byte{0x65}, 32)
+	store, err := Open(path, oldKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.Commit("seed", []Mutation{{Key: "wallet", Value: []byte("10")}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, id  string
+		old, next []byte
+		backup    string
+	}{
+		{name: "same-key", id: "next", old: oldKey, next: oldKey, backup: filepath.Join(t.TempDir(), "same.nekobak")},
+		{name: "invalid-id", id: "bad/id", old: oldKey, next: newKey, backup: filepath.Join(t.TempDir(), "bad-id.nekobak")},
+		{name: "wrong-source-key", id: "next", old: newKey, next: bytes.Repeat([]byte{0x18}, 32), backup: filepath.Join(t.TempDir(), "wrong-key.nekobak")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := store.RotateKey(test.old, test.next, test.id, test.backup); err == nil {
+				t.Fatal("invalid rotation request succeeded")
+			}
+			if value, ok, err := store.Get("wallet"); err != nil || !ok || string(value) != "10" {
+				t.Fatalf("failed rotation changed active state: value=%q exists=%v err=%v", value, ok, err)
+			}
+		})
+	}
+	if _, err := store.RotateKey(oldKey, newKey, "next", path); err == nil {
+		t.Fatal("rotation accepted the active store path as the rollback backup")
+	}
+}
+
+func TestRotateKeyKnownPublicationFailureRetainsOldStoreAndRollbackBackup(t *testing.T) {
+	root := t.TempDir()
+	active := filepath.Join(root, "active.wal")
+	backup := filepath.Join(root, "rollback.nekobak")
+	oldKey, newKey := testKey(), bytes.Repeat([]byte{0x44}, 32)
+	store, err := Open(active, oldKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.Commit("seed", []Mutation{{Key: "wallet", Value: []byte("77")}}); err != nil {
+		t.Fatal(err)
+	}
+	_, rollback, err := store.compactWithKeysAndPublisher(oldKey, newKey, "next", backup,
+		func(string, string) error { return os.ErrPermission })
+	if err == nil || errors.Is(err, ErrOutcomeUnknown) || rollback.BackupID == "" {
+		t.Fatalf("known publication failure backup=%+v err=%v", rollback, err)
+	}
+	if store.KeyID() != "" {
+		t.Fatalf("source store key ID changed after failed publication: %q", store.KeyID())
+	}
+	if value, ok, err := store.Get("wallet"); err != nil || !ok || string(value) != "77" {
+		t.Fatalf("old store after failed publication=%q exists=%v err=%v", value, ok, err)
+	}
+	if _, err := VerifyBackup(backup, oldKey); err != nil {
+		t.Fatalf("verified rollback backup was not retained: %v", err)
+	}
+}
+
+func TestRotateKeyUnknownPublicationReopensNewGenerationReadOnly(t *testing.T) {
+	root := t.TempDir()
+	active := filepath.Join(root, "active.wal")
+	backup := filepath.Join(root, "rollback.nekobak")
+	oldKey, newKey := testKey(), bytes.Repeat([]byte{0x57}, 32)
+	store, err := Open(active, oldKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Commit("seed", []Mutation{{Key: "wallet", Value: []byte("88")}}); err != nil {
+		t.Fatal(err)
+	}
+	_, rollback, err := store.compactWithKeysAndPublisher(oldKey, newKey, "next", backup,
+		func(tempPath, destination string) error {
+			if err := publishReplace(tempPath, destination); err != nil {
+				return err
+			}
+			return ErrOutcomeUnknown
+		})
+	if !errors.Is(err, ErrOutcomeUnknown) || rollback.BackupID == "" {
+		t.Fatalf("unknown publication backup=%+v err=%v", rollback, err)
+	}
+	if store.KeyID() != "next" {
+		t.Fatalf("uncertain store key ID=%q, want new generation", store.KeyID())
+	}
+	if _, err := store.Commit("must-not-write", []Mutation{{Key: "wallet", Value: []byte("999")}}); !errors.Is(err, ErrOutcomeUnknown) {
+		t.Fatalf("write after unknown key publication=%v", err)
+	}
+	if value, ok, err := store.Get("wallet"); err != nil || !ok || string(value) != "88" {
+		t.Fatalf("read after uncertain key publication=%q exists=%v err=%v", value, ok, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(active, newKey)
+	if err != nil {
+		t.Fatalf("published new generation did not reopen: %v", err)
+	}
+	defer reopened.Close()
+	if value, ok, err := reopened.Get("wallet"); err != nil || !ok || string(value) != "88" {
+		t.Fatalf("reopened rotated state=%q exists=%v err=%v", value, ok, err)
+	}
+}
+
 func TestCheckpointIsCompactReopenableAndPreservesIdempotency(t *testing.T) {
 	dir := t.TempDir()
 	key := bytes.Repeat([]byte{0x73}, 32)

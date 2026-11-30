@@ -129,8 +129,11 @@ its declared indexes against the configured keyring without modifying data;
 store's authenticated key ID, `keyring-restore` selects a key from the
 embedded store header before authenticating and restoring a standalone
 artifact into a new path, and `keyring-rekey` verifies an offline compact
-generation under a separately provisioned replacement key.
-Service-managed key activation and automated rotation remain unimplemented.
+generation under a separately provisioned replacement key. `keyring-rotate`
+performs an operator-invoked offline in-place rotation only after publishing a
+verified rollback backup under the old key, then reopens and verifies the new
+generation. It does not update service configuration, retire old keys, or
+provide zero-downtime rotation. Automated rotation remains unimplemented.
 See [`docs/keyring.md`](docs/keyring.md).
 
 `nekodb-admin backup --compact` creates an independently restorable compact

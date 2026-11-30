@@ -2,10 +2,13 @@ package storage
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 )
 
@@ -20,107 +23,223 @@ func (s *Store) Compact(masterKey []byte) (CheckpointInfo, error) {
 }
 
 func (s *Store) compactWithPublisher(masterKey []byte, publish func(string, string) error) (CheckpointInfo, error) {
-	if s == nil || len(masterKey) != 32 {
-		return CheckpointInfo{}, ErrInvalidKey
+	if s == nil {
+		return CheckpointInfo{}, ErrClosed
 	}
-	if publish == nil {
-		return CheckpointInfo{}, ErrInvalidMutation
+	keyID := s.KeyID()
+	info, _, err := s.compactWithKeysAndPublisher(masterKey, masterKey, keyID, "", publish)
+	return info, err
+}
+
+// KeyRotationInfo identifies the verified replacement generation and the
+// independently restorable rollback backup created before it was published.
+type KeyRotationInfo struct {
+	Checkpoint CheckpointInfo
+	Backup     BackupInfo
+}
+
+// RotateKey replaces the active store with a compact generation encrypted by
+// destinationMasterKey. Before replacement, it creates and verifies a compact
+// rollback backup of that exact generation using sourceMasterKey. The backup
+// destination must be new and must not name the active store. Keep both keys
+// and the rollback backup until the new generation and the service configuration
+// have been independently verified. An uncertain publication leaves this Store
+// poisoned and reports ErrOutcomeUnknown; close it and inspect the active file
+// before any retry. The backup location should be on an independent device for
+// protection against loss of the active device.
+func (s *Store) RotateKey(sourceMasterKey, destinationMasterKey []byte, destinationKeyID, rollbackBackupPath string) (KeyRotationInfo, error) {
+	if s == nil || len(sourceMasterKey) != 32 || len(destinationMasterKey) != 32 ||
+		!validKeyID(destinationKeyID) || rollbackBackupPath == "" ||
+		subtle.ConstantTimeCompare(sourceMasterKey, destinationMasterKey) == 1 {
+		return KeyRotationInfo{}, ErrInvalidKey
 	}
 	s.mu.RLock()
 	if s.closed {
 		s.mu.RUnlock()
-		return CheckpointInfo{}, ErrClosed
+		return KeyRotationInfo{}, ErrClosed
 	}
-	dir, activePath := filepath.Dir(s.path), s.path
+	sourceKeyID := s.keyID
+	activePath := s.path
+	s.mu.RUnlock()
+	if destinationKeyID == sourceKeyID {
+		return KeyRotationInfo{}, ErrInvalidKey
+	}
+	activeAbs, err := filepath.Abs(activePath)
+	if err != nil {
+		return KeyRotationInfo{}, ErrInvalidMutation
+	}
+	backupAbs, err := filepath.Abs(rollbackBackupPath)
+	if err != nil || samePath(activeAbs, backupAbs) {
+		return KeyRotationInfo{}, ErrInvalidMutation
+	}
+	checkpoint, backup, err := s.compactWithKeysAndPublisher(sourceMasterKey, destinationMasterKey,
+		destinationKeyID, backupAbs, publishReplace)
+	return KeyRotationInfo{Checkpoint: checkpoint, Backup: backup}, err
+}
+
+func samePath(left, right string) bool {
+	left, right = filepath.Clean(left), filepath.Clean(right)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(left, right)
+	}
+	return left == right
+}
+
+func (s *Store) compactWithKeysAndPublisher(sourceMasterKey, destinationMasterKey []byte, destinationKeyID, rollbackBackupPath string,
+	publish func(string, string) error) (CheckpointInfo, BackupInfo, error) {
+	if s == nil || len(sourceMasterKey) != 32 || len(destinationMasterKey) != 32 ||
+		(destinationKeyID != "" && !validKeyID(destinationKeyID)) {
+		return CheckpointInfo{}, BackupInfo{}, ErrInvalidKey
+	}
+	if publish == nil {
+		return CheckpointInfo{}, BackupInfo{}, ErrInvalidMutation
+	}
+	s.mu.RLock()
+	if s.closed {
+		s.mu.RUnlock()
+		return CheckpointInfo{}, BackupInfo{}, ErrClosed
+	}
+	dir, activePath, sourceKeyID := filepath.Dir(s.path), s.path, s.keyID
 	s.mu.RUnlock()
 
 	placeholder, err := os.CreateTemp(dir, ".nekodb-active-checkpoint-*")
 	if err != nil {
-		return CheckpointInfo{}, fmt.Errorf("reserve active checkpoint path: %w", err)
+		return CheckpointInfo{}, BackupInfo{}, fmt.Errorf("reserve active checkpoint path: %w", err)
 	}
 	checkpointPath := placeholder.Name()
 	if err := placeholder.Close(); err != nil {
 		_ = os.Remove(checkpointPath)
-		return CheckpointInfo{}, fmt.Errorf("close reserved active checkpoint path: %w", err)
+		return CheckpointInfo{}, BackupInfo{}, fmt.Errorf("close reserved active checkpoint path: %w", err)
 	}
 	if err := os.Remove(checkpointPath); err != nil {
-		return CheckpointInfo{}, fmt.Errorf("prepare active checkpoint path: %w", err)
+		return CheckpointInfo{}, BackupInfo{}, fmt.Errorf("prepare active checkpoint path: %w", err)
 	}
 	defer os.Remove(checkpointPath)
 
-	keyID := s.KeyID()
-	info, err := s.CreateCheckpointWithKeyIDs(checkpointPath, masterKey, masterKey, keyID)
+	info, err := s.CreateCheckpointWithKeyIDs(checkpointPath, sourceMasterKey, destinationMasterKey, destinationKeyID)
 	if err != nil {
-		return CheckpointInfo{}, err
+		return CheckpointInfo{}, BackupInfo{}, err
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.file == nil || s.lockFile == nil {
-		return CheckpointInfo{}, ErrClosed
+		return CheckpointInfo{}, BackupInfo{}, ErrClosed
 	}
 	if s.poisoned {
-		return CheckpointInfo{}, ErrOutcomeUnknown
+		return CheckpointInfo{}, BackupInfo{}, ErrOutcomeUnknown
 	}
 	if s.sequence != info.Sequence || s.dbIDHex() != info.DatabaseID {
-		return CheckpointInfo{}, ErrCompactConflict
+		return CheckpointInfo{}, BackupInfo{}, ErrCompactConflict
 	}
 	if err := s.file.Sync(); err != nil {
 		s.poisoned = true
-		return CheckpointInfo{}, ErrOutcomeUnknown
+		return CheckpointInfo{}, BackupInfo{}, ErrOutcomeUnknown
 	}
-	if err := s.verifyDiskStateLocked(masterKey); err != nil {
-		return CheckpointInfo{}, err
+	if err := s.verifyDiskStateLocked(sourceMasterKey); err != nil {
+		return CheckpointInfo{}, BackupInfo{}, err
 	}
 
 	candidate, err := openExistingStoreFile(checkpointPath)
 	if err != nil {
-		return CheckpointInfo{}, fmt.Errorf("open verified checkpoint candidate: %w", err)
+		return CheckpointInfo{}, BackupInfo{}, fmt.Errorf("open verified checkpoint candidate: %w", err)
 	}
 	candidateStore := newStore(candidate, checkpointPath)
-	if err := candidateStore.recover(masterKey); err != nil {
+	if err := candidateStore.recover(destinationMasterKey); err != nil {
 		_ = candidate.Close()
-		return CheckpointInfo{}, fmt.Errorf("verify checkpoint candidate: %w", err)
+		return CheckpointInfo{}, BackupInfo{}, fmt.Errorf("verify checkpoint candidate: %w", err)
 	}
 	if !sameStoreState(s, candidateStore) {
 		_ = candidate.Close()
-		return CheckpointInfo{}, ErrCorrupt
+		return CheckpointInfo{}, BackupInfo{}, ErrCorrupt
+	}
+	var rollbackBackup BackupInfo
+	if rollbackBackupPath != "" {
+		rollbackBackup, err = createRotationRollbackBackup(checkpointPath, destinationMasterKey,
+			sourceMasterKey, sourceKeyID, rollbackBackupPath, info)
+		if err != nil {
+			_ = candidate.Close()
+			return CheckpointInfo{}, rollbackBackup, fmt.Errorf("create verified key-rotation rollback backup: %w", err)
+		}
 	}
 	if err := candidate.Close(); err != nil {
-		return CheckpointInfo{}, fmt.Errorf("close verified checkpoint candidate: %w", err)
+		return CheckpointInfo{}, rollbackBackup, fmt.Errorf("close verified checkpoint candidate: %w", err)
 	}
 
 	oldFile := s.file
 	if err := oldFile.Sync(); err != nil {
 		s.poisoned = true
-		return CheckpointInfo{}, ErrOutcomeUnknown
+		return CheckpointInfo{}, rollbackBackup, ErrOutcomeUnknown
 	}
 	if err := oldFile.Close(); err != nil {
 		s.file = nil
-		if reopenErr := s.reopenActiveLocked(masterKey, true); reopenErr != nil {
+		if reopenErr := s.reopenActiveWithKeysLocked(destinationMasterKey, sourceMasterKey, true); reopenErr != nil {
 			s.closed = true
 		}
-		return CheckpointInfo{}, fmt.Errorf("close active WAL before compaction: %w", ErrOutcomeUnknown)
+		return CheckpointInfo{}, rollbackBackup, fmt.Errorf("close active WAL before compaction: %w", ErrOutcomeUnknown)
 	}
 	s.file = nil
 	if err := publish(checkpointPath, activePath); err != nil {
 		uncertain := errors.Is(err, ErrOutcomeUnknown)
-		reopenErr := s.reopenActiveLocked(masterKey, uncertain)
+		reopenErr := s.reopenActiveWithKeysLocked(destinationMasterKey, sourceMasterKey, uncertain)
 		if reopenErr != nil {
 			s.closed = true
-			return CheckpointInfo{}, fmt.Errorf("active compaction failed (%v); reopening the store failed: %w", err, ErrOutcomeUnknown)
+			return CheckpointInfo{}, rollbackBackup, fmt.Errorf("active compaction failed (%v); reopening the store failed: %w", err, ErrOutcomeUnknown)
 		}
 		if uncertain {
-			return CheckpointInfo{}, fmt.Errorf("active compaction publication outcome is unknown: %w", ErrOutcomeUnknown)
+			return CheckpointInfo{}, rollbackBackup, fmt.Errorf("active compaction publication outcome is unknown: %w", ErrOutcomeUnknown)
 		}
-		return CheckpointInfo{}, fmt.Errorf("active compaction was not published: %w", err)
+		return CheckpointInfo{}, rollbackBackup, fmt.Errorf("active compaction was not published: %w", err)
 	}
-	if err := s.reopenActiveLocked(masterKey, false); err != nil {
+	if err := s.reopenActiveWithKeysLocked(destinationMasterKey, sourceMasterKey, false); err != nil {
 		s.poisoned = true
 		s.closed = true
-		return CheckpointInfo{}, fmt.Errorf("compacted store was published but could not be reopened: %w", ErrOutcomeUnknown)
+		return CheckpointInfo{}, rollbackBackup, fmt.Errorf("compacted store was published but could not be reopened: %w", ErrOutcomeUnknown)
 	}
-	return info, nil
+	return info, rollbackBackup, nil
+}
+
+func createRotationRollbackBackup(candidatePath string, candidateKey, rollbackKey []byte, rollbackKeyID, backupPath string,
+	rotation CheckpointInfo) (BackupInfo, error) {
+	dir, err := os.MkdirTemp("", "nekodb-key-rotation-backup-")
+	if err != nil {
+		return BackupInfo{}, err
+	}
+	defer os.RemoveAll(dir)
+	newCheckpointPath := filepath.Join(dir, "rollback.wal")
+	candidateFile, err := openExistingStoreFile(candidatePath)
+	if err != nil {
+		return BackupInfo{}, err
+	}
+	candidateStore := newStore(candidateFile, candidatePath)
+	if err := candidateStore.recover(candidateKey); err != nil {
+		_ = candidateFile.Close()
+		return BackupInfo{}, ErrCheckpointCorrupt
+	}
+	defer candidateStore.Close()
+	oldCheckpoint, checkpointErr := candidateStore.CreateCheckpointWithKeyIDs(newCheckpointPath, candidateKey, rollbackKey, rollbackKeyID)
+	if checkpointErr != nil || oldCheckpoint.Sequence != rotation.Sequence || oldCheckpoint.DatabaseID != rotation.DatabaseID {
+		return BackupInfo{}, ErrCheckpointCorrupt
+	}
+	rollbackStore, err := Open(newCheckpointPath, rollbackKey)
+	if err != nil {
+		return BackupInfo{}, ErrCheckpointCorrupt
+	}
+	if !sameStoreState(candidateStore, rollbackStore) {
+		_ = rollbackStore.Close()
+		return BackupInfo{}, ErrCheckpointCorrupt
+	}
+	backup, backupErr := rollbackStore.CreateCompactBackup(backupPath, rollbackKey)
+	closeErr := rollbackStore.Close()
+	if backupErr != nil || closeErr != nil {
+		return backup, ErrBackupCorrupt
+	}
+	verified, err := VerifyBackup(backupPath, rollbackKey)
+	if err != nil || verified.BackupID != backup.BackupID || verified.DatabaseID != rotation.DatabaseID ||
+		verified.Sequence != rotation.Sequence {
+		return backup, ErrBackupCorrupt
+	}
+	return backup, nil
 }
 
 func (s *Store) dbIDHex() string { return fmt.Sprintf("%x", s.dbID[:]) }
@@ -144,43 +263,59 @@ func sameStoreState(left, right *Store) bool {
 // publication was uncertain, the caller keeps writes disabled even when the
 // visible file can be reopened successfully.
 func (s *Store) reopenActiveLocked(masterKey []byte, uncertain bool) error {
-	file, err := openExistingStoreFile(s.path)
+	return s.reopenActiveWithKeysLocked(masterKey, nil, uncertain)
+}
+
+func (s *Store) reopenActiveWithKeysLocked(primaryKey, fallbackKey []byte, uncertain bool) error {
+	recovered, err := openActiveWithKey(s.path, primaryKey)
+	if err != nil && len(fallbackKey) == 32 && subtle.ConstantTimeCompare(primaryKey, fallbackKey) != 1 {
+		recovered, err = openActiveWithKey(s.path, fallbackKey)
+	}
 	if err != nil {
 		return err
 	}
-	if err := lockStoreFile(file); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err := secureStoreFile(file); err != nil {
-		_ = file.Close()
-		return err
-	}
-	recovered := newStore(file, s.path)
-	if err := recovered.recover(masterKey); err != nil {
-		_ = file.Close()
-		return err
-	}
+	defer func() {
+		if recovered != nil {
+			_ = recovered.file.Close()
+		}
+	}()
 	if !sameLogicalState(s, recovered) {
-		_ = file.Close()
 		return ErrCorrupt
 	}
-	// Compaction can discard key history, including delete tombstones needed
-	// by transactions that began before publication. Force those callbacks to
-	// retry against the reopened checkpoint before adopting its reconstructed
-	// key-version map.
 	for tracker := range s.activeTrackers {
 		tracker.fail(ErrTransactionConflict)
 	}
-	s.file = file
+	s.file = recovered.file
 	s.aead, s.header, s.keyID = recovered.aead, recovered.header, recovered.keyID
 	s.values, s.receipts = recovered.values, recovered.receipts
 	s.keyVersions, s.tombstones = recovered.keyVersions, recovered.tombstones
 	s.sequence, s.baseBytes, s.format = recovered.sequence, recovered.baseBytes, recovered.format
+	recovered.file = nil
 	if uncertain {
 		s.poisoned = true
 	}
 	return nil
+}
+
+func openActiveWithKey(path string, masterKey []byte) (*Store, error) {
+	file, err := openExistingStoreFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockStoreFile(file); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if err := secureStoreFile(file); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	recovered := newStore(file, path)
+	if err := recovered.recover(masterKey); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return recovered, nil
 }
 
 func sameLogicalState(left, right *Store) bool {

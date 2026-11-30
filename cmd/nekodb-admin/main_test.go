@@ -594,6 +594,102 @@ func TestKeyringRekeyUsesAuthenticatedSourceAndConfiguredReplacement(t *testing.
 	}
 }
 
+func TestKeyringRotateReplacesStoppedStoreAndKeepsVerifiedRollback(t *testing.T) {
+	root := t.TempDir()
+	keyDirectory := filepath.Join(root, "keys")
+	if err := os.Mkdir(keyDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldKey := []byte("0123456789abcdef0123456789abcdef")
+	newKey := []byte("fedcba9876543210fedcba9876543210")
+	for name, key := range map[string][]byte{"old-1.key": oldKey, "new-2.key": newKey} {
+		if err := os.WriteFile(filepath.Join(keyDirectory, name), key, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldRing, err := storage.NewKeyring("old-1", map[string][]byte{"old-1": oldKey}, "")
+	if err != nil {
+		t.Fatal("create source keyring:", err)
+	}
+	storePath := filepath.Join(root, "active.wal")
+	store, err := storage.OpenWithKeyring(storePath, oldRing)
+	if err != nil {
+		t.Fatal("create source store:", err)
+	}
+	requestDigest := strings.Repeat("b", 64)
+	if _, err := store.Transact("daily:guild:user", requestDigest, func(storage.ReadTx) ([]storage.Mutation, error) {
+		return []storage.Mutation{{Key: "wallet/guild/user", Value: []byte("240")},
+			{Key: "history/daily/guild/user", Value: []byte("credited")}}, nil
+	}); err != nil {
+		t.Fatal("seed source store:", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal("close source store:", err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", "")
+	t.Setenv("NEKODB_KEYRING_DIRECTORY", keyDirectory)
+	t.Setenv("NEKODB_ACTIVE_KEY_ID", "old-1")
+	t.Setenv("NEKODB_LEGACY_KEY_ID", "")
+	backupPath := filepath.Join(root, "independent", "rollback.nekobak")
+	if err := os.Mkdir(filepath.Dir(backupPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := run([]string{"keyring-rotate", "--store", storePath, "--new-key-id", "new-2",
+		"--rollback-backup", backupPath}, &output); err != nil {
+		t.Fatal("rotate stopped store:", err)
+	}
+	if !strings.Contains(output.String(), "source_key_id=old-1") || !strings.Contains(output.String(), "key_id=new-2") ||
+		!strings.Contains(output.String(), "rollback_backup_id=") || strings.Contains(output.String(), string(oldKey)) ||
+		strings.Contains(output.String(), string(newKey)) {
+		t.Fatalf("rotation output is incomplete or exposed key material: %q", output.String())
+	}
+	ring, err := storage.NewKeyring("new-2", map[string][]byte{"old-1": oldKey, "new-2": newKey}, "")
+	if err != nil {
+		t.Fatal("create post-rotation keyring:", err)
+	}
+	reopened, err := storage.OpenWithKeyring(storePath, ring)
+	if err != nil {
+		t.Fatal("reopen rotated store:", err)
+	}
+	if reopened.KeyID() != "new-2" {
+		t.Fatalf("rotated store key ID=%q", reopened.KeyID())
+	}
+	if balance, ok, err := reopened.Get("wallet/guild/user"); err != nil || !ok || string(balance) != "240" {
+		t.Fatalf("rotated wallet=%q exists=%v err=%v", balance, ok, err)
+	}
+	replay, err := reopened.Transact("daily:guild:user", requestDigest, func(storage.ReadTx) ([]storage.Mutation, error) {
+		return []storage.Mutation{{Key: "wallet/guild/user", Value: []byte("480")}}, nil
+	})
+	if err != nil || !replay.Duplicate || replay.Sequence != 1 {
+		t.Fatalf("rotated idempotency receipt=%+v err=%v", replay, err)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatal("close rotated store:", err)
+	}
+	if _, err := storage.Open(storePath, oldKey); err == nil {
+		t.Fatal("active rotated store still opened with the old key")
+	}
+	restoredPath := filepath.Join(root, "restored.wal")
+	if _, err := storage.RestoreBackup(backupPath, restoredPath, oldKey); err != nil {
+		t.Fatal("restore rollback backup with the retained old key:", err)
+	}
+	restored, err := storage.Open(restoredPath, oldKey)
+	if err != nil {
+		t.Fatal("open rollback restore:", err)
+	}
+	defer restored.Close()
+	if balance, ok, err := restored.Get("wallet/guild/user"); err != nil || !ok || string(balance) != "240" {
+		t.Fatalf("rollback wallet=%q exists=%v err=%v", balance, ok, err)
+	}
+	replay, err = restored.Transact("daily:guild:user", requestDigest, func(storage.ReadTx) ([]storage.Mutation, error) {
+		return []storage.Mutation{{Key: "wallet/guild/user", Value: []byte("480")}}, nil
+	})
+	if err != nil || !replay.Duplicate || replay.Sequence != 1 {
+		t.Fatalf("rollback idempotency receipt=%+v err=%v", replay, err)
+	}
+}
+
 func TestKeygenCreatesPrivateKeyWithoutMasterKeyAndNeverReplaces(t *testing.T) {
 	t.Setenv("NEKODB_MASTER_KEY_FILE", "")
 	path := filepath.Join(t.TempDir(), "master.key")

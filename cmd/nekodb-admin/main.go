@@ -32,7 +32,7 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if out == nil || len(args) == 0 {
-		return errors.New("usage: nekodb-admin <keygen|keyring-check|keyring-backup-set|keyring-restore|keyring-rekey|stats|verify-store|reconcile|economy-export|economy-import|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
+		return errors.New("usage: nekodb-admin <keygen|keyring-check|keyring-backup-set|keyring-restore|keyring-rekey|keyring-rotate|stats|verify-store|reconcile|economy-export|economy-import|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
 	}
 	if args[0] == "keygen" {
 		return runKeygen(args[1:], out)
@@ -48,6 +48,9 @@ func run(args []string, out io.Writer) error {
 	}
 	if args[0] == "keyring-rekey" {
 		return runKeyringRekey(args[1:], out)
+	}
+	if args[0] == "keyring-rotate" {
+		return runKeyringRotate(args[1:], out)
 	}
 	key, err := readMasterKey(os.Getenv("NEKODB_MASTER_KEY_FILE"))
 	if err != nil {
@@ -820,6 +823,93 @@ func runKeyringRekey(args []string, out io.Writer) error {
 	}
 	_, err = fmt.Fprintf(out, "Keyring rekey generation verified: id=%s source_key_id=%s key_id=%s sequence=%d keys=%d receipts=%d bytes=%d; source retained\n",
 		checkpoint.CheckpointID, sourceKeyID, verifiedKeyID, checkpoint.Sequence, checkpoint.LiveKeys, checkpoint.Receipts, checkpoint.PayloadBytes)
+	return err
+}
+
+func runKeyringRotate(args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("keyring-rotate", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	storePath := flags.String("store", "", "stopped NekoDB store to rotate in place")
+	newKeyID := flags.String("new-key-id", "", "pre-provisioned replacement key ID")
+	backupPath := flags.String("rollback-backup", "", "new absolute path for a verified rollback backup using the old key")
+	if flags.Parse(args) != nil || flags.NArg() != 0 || *storePath == "" || *newKeyID == "" || !filepath.IsAbs(*backupPath) {
+		return errors.New("usage: nekodb-admin keyring-rotate --store <stopped-store> --new-key-id <pre-provisioned-id> --rollback-backup <absolute-new-backup-path>")
+	}
+	if os.Getenv("NEKODB_MASTER_KEY_FILE") != "" {
+		return errors.New("keyring-rotate requires keyring mode and no single-key file")
+	}
+	ring, err := keyconfig.Load(os.Getenv("NEKODB_KEYRING_DIRECTORY"), os.Getenv("NEKODB_ACTIVE_KEY_ID"),
+		os.Getenv("NEKODB_LEGACY_KEY_ID"))
+	if err != nil {
+		return errors.New("NekoDB keyring is missing or invalid")
+	}
+	storeAbs, err := filepath.Abs(*storePath)
+	if err != nil {
+		return errors.New("invalid store path")
+	}
+	info, err := os.Lstat(storeAbs)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("keyring-rotate target must be an existing regular store file")
+	}
+	store, err := storage.OpenWithKeyring(storeAbs, ring)
+	if err != nil {
+		return errors.New("unable to open stopped store with its authenticated key ID; ensure the service is stopped and healthy")
+	}
+	sourceKeyID := store.KeyID()
+	if sourceKeyID == "" {
+		sourceKeyID = os.Getenv("NEKODB_LEGACY_KEY_ID")
+	}
+	sourceKey, sourceKeyErr := ring.KeyForID(sourceKeyID)
+	newKey, newKeyErr := ring.KeyForID(*newKeyID)
+	if sourceKeyErr != nil || newKeyErr != nil || sourceKeyID == *newKeyID ||
+		subtle.ConstantTimeCompare(sourceKey, newKey) == 1 {
+		clear(sourceKey)
+		clear(newKey)
+		_ = store.Close()
+		return errors.New("replacement key ID must identify a distinct key already provisioned in the keyring")
+	}
+	defer clear(sourceKey)
+	defer clear(newKey)
+	sourceIndexes, err := document.VerifyAllIndexes(store)
+	if err != nil {
+		_ = store.Close()
+		return errors.New("source store document indexes failed integrity verification")
+	}
+	rotation, rotateErr := store.RotateKey(sourceKey, newKey, *newKeyID, *backupPath)
+	if rotateErr != nil {
+		_ = store.Close()
+		return errors.New("key rotation did not complete cleanly; preserve the rollback backup and inspect the active store before retrying")
+	}
+	indexes, indexErr := document.VerifyAllIndexes(store)
+	stats, statsErr := store.Stats()
+	if indexErr != nil || statsErr != nil || indexes != sourceIndexes || stats.Sequence != rotation.Checkpoint.Sequence ||
+		stats.LiveKeys != rotation.Checkpoint.LiveKeys || stats.Receipts != rotation.Checkpoint.Receipts || store.KeyID() != *newKeyID {
+		_ = store.Close()
+		return errors.New("rotated store failed post-publication verification; preserve the rollback backup and inspect the active file")
+	}
+	if err := store.Close(); err != nil {
+		return errors.New("rotated store verified but did not close cleanly; preserve both keys and the rollback backup")
+	}
+	reopened, err := storage.OpenWithKeyring(storeAbs, ring)
+	if err != nil {
+		return errors.New("rotated store failed verification after close and reopen; preserve the rollback backup")
+	}
+	reopenedIndexes, reopenIndexErr := document.VerifyAllIndexes(reopened)
+	reopenedStats, reopenStatsErr := reopened.Stats()
+	reopenCloseErr := reopened.Close()
+	if reopenIndexErr != nil || reopenStatsErr != nil || reopenCloseErr != nil || reopenedIndexes != sourceIndexes ||
+		reopenedStats.Sequence != rotation.Checkpoint.Sequence || reopenedStats.LiveKeys != rotation.Checkpoint.LiveKeys ||
+		reopenedStats.Receipts != rotation.Checkpoint.Receipts {
+		return errors.New("rotated store did not pass final reopen verification; preserve the rollback backup")
+	}
+	rollbackBackup, err := storage.VerifyBackup(*backupPath, sourceKey)
+	if err != nil || rollbackBackup.BackupID != rotation.Backup.BackupID || rollbackBackup.DatabaseID != rotation.Backup.DatabaseID ||
+		rollbackBackup.Sequence != rotation.Checkpoint.Sequence {
+		return errors.New("rollback backup failed final verification; preserve the source key and inspect the backup")
+	}
+	_, err = fmt.Fprintf(out, "Keyring rotation verified: checkpoint_id=%s source_key_id=%s key_id=%s sequence=%d keys=%d receipts=%d rollback_backup_id=%s rollback_backup_bytes=%d; old key and backup retained\n",
+		rotation.Checkpoint.CheckpointID, sourceKeyID, *newKeyID, rotation.Checkpoint.Sequence,
+		rotation.Checkpoint.LiveKeys, rotation.Checkpoint.Receipts, rollbackBackup.BackupID, rollbackBackup.PayloadBytes)
 	return err
 }
 

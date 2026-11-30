@@ -70,3 +70,12 @@ new compact generation by reopening it through that keyring and checking its
 declared document indexes. It still creates a separate output generation;
 service cutover, active-key selection, rollback, and old-key retirement remain
 explicit offline operator steps.
+
+When an in-place cutover is intended, `nekodb-admin keyring-rotate` provides a
+separate operator-controlled path. It requires the service to be stopped, a
+pre-provisioned replacement key ID, and a new rollback-backup destination. It
+publishes a verified compact replacement at the active store path only after
+creating a restorable backup of the same committed state with the old key. See
+[`keyring.md`](keyring.md) for the exact command, failure handling, and key
+retention requirements. This command does not edit the daemon configuration or
+retire either key.

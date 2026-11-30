@@ -66,6 +66,36 @@ preserved receipts, and never replaces the source or an existing output. The
 operator must separately switch the active store and key ID; the old key must
 remain available for backups and rollback.
 
+For a stopped store that is ready for an in-place cutover, the controlled
+`nekodb-admin keyring-rotate --store <stopped-store> --new-key-id <id>
+--rollback-backup <absolute-new-backup-path>` operation can replace the active
+store under the new key. The replacement key must already be present in the
+configured keyring, and the rollback-backup destination must be new with an
+existing parent directory. Before replacing the active path, rotation creates
+and verifies an independently restorable compact backup of the same committed
+state using the old key. It then verifies the new generation, publishes it with
+the existing same-directory atomic replacement, reopens it through the
+keyring, and checks declared document indexes, sequence, live keys, and
+idempotency receipts. The old key is never removed or changed by this command.
+
+Stop the NekoDB service before invoking the command. Keep the old key and the
+rollback backup until the new generation has been reopened by the intended
+service and the operator has confirmed the cutover. Provision the rollback
+backup on a separate device when protection against loss of the active device
+is required; the command cannot verify that two paths reside on independent
+hardware. After rotation, set `NEKODB_ACTIVE_KEY_ID` to the new ID before
+starting the service so future store creation uses the intended key. The
+service configuration is not edited automatically. If publication or final
+verification reports an unknown outcome, do not retry blindly: preserve both
+keys and the backup, inspect the active file, and reopen it using the key ID
+authenticated in its header.
+
+This is an operator-invoked offline rotation, not automatic key scheduling or
+zero-downtime rotation. Existing processes must be stopped; the command does
+not switch a running daemon's in-memory keyring or restart the service. Its
+crash behavior is covered by synthetic publication tests, not by power-loss or
+storage-device failure qualification.
+
 Key IDs do not prevent a complete local rollback of a store and its keyring.
 An independently protected trust anchor is still required for that threat.
 The in-memory keyring copies key bytes; callers remain responsible for clearing
