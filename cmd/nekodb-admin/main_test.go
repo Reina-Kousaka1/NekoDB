@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -763,6 +764,92 @@ func TestOfflineCommandDefinitionRegistrationIsVersionedAndDurable(t *testing.T)
 	definition, found, err = engine.Definition("nekotori-local", "nekotori", "weekly")
 	if err != nil || !found || definition.Version != 1 || definition.RewardAmount != 500 || definition.CooldownMS != 604800000 {
 		t.Fatalf("persisted weekly definition=%+v found=%v err=%v", definition, found, err)
+	}
+}
+
+func TestOfflineCommandBundleRegistrationIsAtomicAndReplaySafe(t *testing.T) {
+	root := t.TempDir()
+	key := []byte("0123456789abcdef0123456789abcdef")
+	keyPath := filepath.Join(root, "test.key")
+	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
+	storePath := filepath.Join(root, "store.wal")
+	store, err := storage.Open(storePath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	definitions := []command.Definition{
+		{Name: "daily", Version: 1, Kind: command.KindDaily, Enabled: true, DailyReward: 100, CooldownMS: 86_400_000},
+		{Name: "weekly", Version: 1, Kind: command.KindWeekly, Enabled: true, RewardAmount: 500, CooldownMS: 604_800_000},
+	}
+	encoded, err := json.Marshal(definitions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definitionsPath := filepath.Join(root, "definitions.json")
+	if err := os.WriteFile(definitionsPath, encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"command-bundle", "--store", storePath, "--application", "nekotori-local", "--namespace", "nekotori",
+		"--definitions-file", definitionsPath}
+	var output bytes.Buffer
+	if err := run(args, &output); err != nil || !strings.Contains(output.String(), "definitions=2 duplicate=false") {
+		t.Fatalf("first bundle output=%q err=%v", output.String(), err)
+	}
+	store, err = storage.Open(storePath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stats, err := store.Stats()
+	if err != nil || stats.Sequence != 1 {
+		t.Fatalf("bundle used more than one durable transaction: sequence=%d err=%v", stats.Sequence, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	output.Reset()
+	if err := run(args, &output); err != nil || !strings.Contains(output.String(), "definitions=2 duplicate=true") {
+		t.Fatalf("bundle replay output=%q err=%v", output.String(), err)
+	}
+	store, err = storage.Open(storePath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	stats, err = store.Stats()
+	if err != nil || stats.Sequence != 1 {
+		t.Fatalf("bundle replay changed durable state: sequence=%d err=%v", stats.Sequence, err)
+	}
+	engine, err := command.New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range definitions {
+		actual, found, getErr := engine.Definition("nekotori-local", "nekotori", expected.Name)
+		if getErr != nil || !found || actual.Version != expected.Version || actual.Kind != expected.Kind {
+			t.Fatalf("definition %q=%+v found=%v err=%v", expected.Name, actual, found, getErr)
+		}
+	}
+}
+
+func TestCommandDefinitionBundleReaderRejectsUnknownFieldsAndOversize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "definitions.json")
+	if err := os.WriteFile(path, []byte(`[{"name":"daily","version":1,"kind":"economy.daily.v1","enabled":true,"unexpected":true}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readCommandDefinitions(path); err == nil {
+		t.Fatal("bundle reader accepted an unknown definition field")
+	}
+	if err := os.WriteFile(path, bytes.Repeat([]byte{' '}, command.MaxDefinitionBundleBytes+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readCommandDefinitions(path); err == nil {
+		t.Fatal("bundle reader accepted an oversized input")
 	}
 }
 

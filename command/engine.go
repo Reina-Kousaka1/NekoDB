@@ -75,6 +75,10 @@ const (
 	// KindSocial provides consent-gated, guild-scoped social interactions.
 	KindSocial         = "social.interaction.v1"
 	maxDefinitionBytes = 8 << 10
+	// MaxDefinitionBundleCount bounds the number of definitions changed atomically.
+	MaxDefinitionBundleCount = 64
+	// MaxDefinitionBundleBytes bounds the encoded definition data in one bundle.
+	MaxDefinitionBundleBytes = MaxDefinitionBundleCount * maxDefinitionBytes
 )
 
 var (
@@ -593,6 +597,78 @@ func (e *Engine) PutDefinition(applicationID, namespace string, definition Defin
 		return false, err
 	}
 	return duplicate || receipt.Duplicate, nil
+}
+
+// PutDefinitions validates and stores a bounded set of definitions atomically.
+// Repeating an identical bundle is idempotent; any version conflict rejects the
+// entire bundle without changing any definition.
+func (e *Engine) PutDefinitions(applicationID, namespace string, definitions []Definition) (bool, error) {
+	if e == nil || e.store == nil || !identifier.MatchString(applicationID) ||
+		!identifier.MatchString(namespace) || len(definitions) == 0 || len(definitions) > MaxDefinitionBundleCount {
+		return false, ErrInvalid
+	}
+
+	ordered := append([]Definition(nil), definitions...)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Name < ordered[j].Name })
+	encoded := make([][]byte, len(ordered))
+	totalBytes := 0
+	for index, definition := range ordered {
+		if ValidateDefinition(definition) != nil ||
+			(index > 0 && ordered[index-1].Name == definition.Name) {
+			return false, ErrInvalid
+		}
+		value, err := json.Marshal(definition)
+		if err != nil || len(value) > maxDefinitionBytes || len(value) > MaxDefinitionBundleBytes-totalBytes {
+			return false, ErrInvalid
+		}
+		encoded[index] = value
+		totalBytes += len(value)
+	}
+	canonical, err := json.Marshal(ordered)
+	if err != nil || len(canonical) > MaxDefinitionBundleBytes {
+		return false, ErrInvalid
+	}
+	fingerprint := sha256.Sum256(canonical)
+	fingerprintHex := hex.EncodeToString(fingerprint[:])
+	txID := "command-bundle:" + hash(applicationID+"\x00"+namespace+"\x00"+fingerprintHex)
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	allUnchanged := true
+	mutations := make([]storage.Mutation, len(ordered))
+	for index, definition := range ordered {
+		mutations[index] = storage.Mutation{Key: definitionKey(applicationID, namespace, definition.Name), Value: encoded[index]}
+	}
+	receipt, err := e.store.Transact(txID, fingerprintHex, func(tx storage.ReadTx) ([]storage.Mutation, error) {
+		unchanged := true
+		for index, definition := range ordered {
+			priorBytes, exists := tx.Get(mutations[index].Key)
+			if !exists {
+				unchanged = false
+				continue
+			}
+			prior, decodeErr := decodeDefinition(priorBytes)
+			if decodeErr != nil {
+				return nil, storage.ErrCorrupt
+			}
+			if definition.Version < prior.Version ||
+				(definition.Version == prior.Version && !bytes.Equal(priorBytes, encoded[index])) {
+				return nil, ErrVersionConflict
+			}
+			if definition.Version > prior.Version {
+				unchanged = false
+			}
+		}
+		allUnchanged = unchanged
+		return mutations, nil
+	})
+	if errors.Is(err, storage.ErrIdempotencyConflict) {
+		return false, ErrVersionConflict
+	}
+	if err != nil {
+		return false, err
+	}
+	return allUnchanged || receipt.Duplicate, nil
 }
 
 // Definition reads and validates the current stored definition.

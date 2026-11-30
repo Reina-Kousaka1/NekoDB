@@ -58,6 +58,21 @@ nekodb-admin command --store ./data/nekodb.wal --application nekotori-local \
   --namespace nekotori --name bank --version 1 --kind economy.bank.v1
 ```
 
+For coordinated setup, prepare the same definitions as one strict JSON array and
+register them together while the store is stopped:
+
+```sh
+nekodb-admin command-bundle --store ./data/nekodb.wal \
+  --application nekotori-local --namespace nekotori \
+  --definitions-file ./config/command-definitions.json
+```
+
+Bundles accept at most 64 definitions and 512 KiB of encoded input. The entire
+set is validated before one storage transaction commits it. A version conflict
+or invalid member rejects the whole bundle; retrying the exact bundle is
+idempotent. The file rejects unknown fields and trailing JSON values. Keep the
+store stopped and retain a verified backup before changing its command registry.
+
 Cosmetic transformation definitions use a strict allowlist, for example:
 
 ```json

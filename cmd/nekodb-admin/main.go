@@ -30,7 +30,7 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if out == nil || len(args) == 0 {
-		return errors.New("usage: nekodb-admin <keygen|stats|reconcile|economy-export|economy-import|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|command> [options]")
+		return errors.New("usage: nekodb-admin <keygen|stats|reconcile|economy-export|economy-import|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|command|command-bundle> [options]")
 	}
 	if args[0] == "keygen" {
 		return runKeygen(args[1:], out)
@@ -433,8 +433,43 @@ func run(args []string, out io.Writer) error {
 		}
 		_, err = fmt.Fprintf(out, "Command definition stored: name=%s version=%s duplicate=%t\n", definition.Name, strconv.FormatUint(definition.Version, 10), duplicate)
 		return err
+	case "command-bundle":
+		flags := flag.NewFlagSet("command-bundle", flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
+		storePath := flags.String("store", "", "existing NekoDB WAL path (store must be stopped)")
+		applicationID := flags.String("application", "", "target application identity")
+		namespace := flags.String("namespace", "", "target application namespace")
+		definitionsPath := flags.String("definitions-file", "", "strict JSON array of command definitions (bounded size)")
+		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *storePath == "" || *applicationID == "" ||
+			*namespace == "" || *definitionsPath == "" {
+			return errors.New("usage: nekodb-admin command-bundle --store <existing-wal> --application <id> --namespace <name> --definitions-file <definitions.json>")
+		}
+		definitions, err := readCommandDefinitions(*definitionsPath)
+		if err != nil {
+			return errors.New("command definitions are missing, invalid, or exceed the bundle limits")
+		}
+		storeInfo, err := os.Lstat(*storePath)
+		if err != nil || !storeInfo.Mode().IsRegular() || storeInfo.Mode()&os.ModeSymlink != 0 {
+			return errors.New("command bundle target must be an existing regular store file")
+		}
+		store, err := storage.Open(*storePath, key)
+		if err != nil {
+			return errors.New("unable to open stopped NekoDB store for command bundle registration")
+		}
+		engine, err := command.New(store)
+		if err != nil {
+			_ = store.Close()
+			return errors.New("unable to initialize command registry")
+		}
+		duplicate, registerErr := engine.PutDefinitions(*applicationID, *namespace, definitions)
+		closeErr := store.Close()
+		if registerErr != nil || closeErr != nil {
+			return errors.New("atomic command bundle registration failed")
+		}
+		_, err = fmt.Fprintf(out, "Command definition bundle stored: definitions=%d duplicate=%t\n", len(definitions), duplicate)
+		return err
 	default:
-		return errors.New("usage: nekodb-admin <keygen|stats|reconcile|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|command> [options]")
+		return errors.New("usage: nekodb-admin <keygen|stats|reconcile|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|command|command-bundle> [options]")
 	}
 }
 
@@ -512,6 +547,21 @@ func readProducts(path string) ([]command.Product, error) {
 		return nil, errors.New("invalid product catalog JSON")
 	}
 	return products, nil
+}
+
+func readCommandDefinitions(path string) ([]command.Definition, error) {
+	data, err := securefile.ReadBounded(path, command.MaxDefinitionBundleBytes)
+	if err != nil || len(data) == 0 {
+		return nil, errors.New("unable to read command definitions")
+	}
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	decoder.DisallowUnknownFields()
+	var definitions []command.Definition
+	if decoder.Decode(&definitions) != nil || decoder.Decode(new(any)) != io.EOF || len(definitions) == 0 ||
+		len(definitions) > command.MaxDefinitionBundleCount {
+		return nil, errors.New("invalid command definition bundle JSON")
+	}
+	return definitions, nil
 }
 
 func readMasterKey(path string) ([]byte, error) {

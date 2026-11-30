@@ -49,6 +49,8 @@ definitions, allowing copy updates without recompiling clients.
 Operators can register a strict JSON response pool with
 `nekodb-admin command --kind persona.response.v1 --responses-file <path>` while
 the database is stopped; see `docs/backup-format.md` for the format and example.
+Multiple command definitions can also be validated and committed atomically with
+`nekodb-admin command-bundle`; a conflict leaves the whole bundle unapplied.
 An explicit admin identity registers allowlisted definitions; application identities can
 execute them only with `command-execute`. A transfer commits both wallets, history, the
 idempotency result, and the rule version in one WAL transaction.
