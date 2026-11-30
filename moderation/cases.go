@@ -76,20 +76,24 @@ const (
 	StatusUnknown Status = "unknown"
 )
 
-// Case is an immutable, durable record with a monotonically increasing number
-// within its guild.
+// Case is a durable record with a monotonically increasing guild number. Its
+// original execution status is preserved when a one-time review is appended.
 type Case struct {
-	GuildID     string    `json:"guild_id"`
-	Number      uint64    `json:"number"`
-	ActorID     string    `json:"actor_id"`
-	TargetID    string    `json:"target_id"`
-	Action      Action    `json:"action"`
-	Reason      string    `json:"reason,omitempty"`
-	Duration    int64     `json:"duration_ms,omitempty"`
-	PurgeLimit  int       `json:"purge_limit,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
-	Status      Status    `json:"status"`
-	CompletedAt time.Time `json:"completed_at,omitempty"`
+	GuildID           string    `json:"guild_id"`
+	Number            uint64    `json:"number"`
+	ActorID           string    `json:"actor_id"`
+	TargetID          string    `json:"target_id"`
+	Action            Action    `json:"action"`
+	Reason            string    `json:"reason,omitempty"`
+	Duration          int64     `json:"duration_ms,omitempty"`
+	PurgeLimit        int       `json:"purge_limit,omitempty"`
+	CreatedAt         time.Time `json:"created_at"`
+	Status            Status    `json:"status"`
+	CompletedAt       time.Time `json:"completed_at,omitempty"`
+	ResolutionOutcome Status    `json:"resolution_outcome,omitempty"`
+	ResolvedBy        string    `json:"resolved_by,omitempty"`
+	ResolutionNote    string    `json:"resolution_note,omitempty"`
+	ResolvedAt        time.Time `json:"resolved_at,omitempty"`
 }
 
 type receipt struct {
@@ -205,7 +209,11 @@ func (e *Engine) Begin(request Request) (Case, bool, error) {
 		if json.Unmarshal(stored, &previous) != nil || previous.RequestDigest != requestDigest {
 			return Case{}, false, ErrIdempotency
 		}
-		return normalizeCase(previous.Case), true, nil
+		current, err := e.Get(request.GuildID, previous.Case.Number)
+		if err != nil || current.ActorID != previous.Case.ActorID || current.TargetID != previous.Case.TargetID {
+			return Case{}, false, storage.ErrCorrupt
+		}
+		return current, true, nil
 	}
 	return recorded, false, nil
 }
@@ -254,6 +262,9 @@ func (e *Engine) Complete(guildID, actorID, idempotencyKey string, outcome Statu
 			indexed.Action != result.Action || indexed.PurgeLimit != result.PurgeLimit {
 			return nil, storage.ErrCorrupt
 		}
+		if result.ResolutionOutcome != "" {
+			return nil, ErrInvalidTransition
+		}
 		if result.Status != StatusPending {
 			if result.Status != outcome {
 				return nil, ErrInvalidTransition
@@ -292,9 +303,69 @@ func (e *Engine) Complete(guildID, actorID, idempotencyKey string, outcome Statu
 		if json.Unmarshal(encoded, &saved) != nil || saved.Case.GuildID != guildID || saved.Case.ActorID != actorID || saved.Case.Status != outcome {
 			return Case{}, false, storage.ErrCorrupt
 		}
-		return normalizeCase(saved.Case), true, nil
+		current, err := e.Get(guildID, saved.Case.Number)
+		if err != nil || current.ActorID != saved.Case.ActorID || current.Status != outcome {
+			return Case{}, false, storage.ErrCorrupt
+		}
+		return current, true, nil
 	}
 	return result, duplicate, nil
+}
+
+// Resolve appends a moderator's evidence-based review to a pending or unknown
+// case. It preserves the original execution status and never performs or
+// retries a Discord action. A case can be reviewed only once.
+func (e *Engine) Resolve(guildID string, number uint64, moderatorID string, outcome Status,
+	note, idempotencyKey string) (Case, bool, error) {
+	if e == nil || e.store == nil || !validID(guildID) || number == 0 || !validID(moderatorID) ||
+		(outcome != StatusSucceeded && outcome != StatusFailed) || !validID(idempotencyKey) ||
+		!utf8.ValidString(note) || strings.TrimSpace(note) != note || len(note) == 0 || len(note) > maxReasonBytes ||
+		strings.IndexFunc(note, func(r rune) bool { return r < 0x20 && r != '\n' && r != '\t' }) >= 0 {
+		return Case{}, false, ErrInvalidRequest
+	}
+	transactionID := "moderation-resolve:" + hash(e.scope+"\x00"+guildID+"\x00"+fmt.Sprint(number)+"\x00"+idempotencyKey)
+	requestDigest := digest([]byte(moderatorID + "\x00" + string(outcome) + "\x00" + note))
+	caseKey := e.caseKey(guildID, number)
+	var result Case
+	commit, err := e.store.Transact(transactionID, requestDigest, func(tx storage.ReadTx) ([]storage.Mutation, error) {
+		encoded, exists := tx.Get(caseKey)
+		if !exists {
+			return nil, ErrNotFound
+		}
+		current, decodeErr := decodeCase(encoded, guildID, number)
+		if decodeErr != nil {
+			return nil, storage.ErrCorrupt
+		}
+		if current.Status != StatusPending && current.Status != StatusUnknown || current.ResolutionOutcome != "" {
+			return nil, ErrInvalidTransition
+		}
+		current.ResolutionOutcome, current.ResolvedBy, current.ResolutionNote = outcome, moderatorID, note
+		current.ResolvedAt = e.now().UTC().Truncate(time.Millisecond)
+		if current.ResolvedAt.UnixMilli() <= 0 || current.ResolvedAt.Before(current.CreatedAt) ||
+			current.Status == StatusUnknown && current.ResolvedAt.Before(current.CompletedAt) {
+			return nil, ErrInvalidRequest
+		}
+		result = current
+		updated, marshalErr := json.Marshal(current)
+		if marshalErr != nil {
+			return nil, storage.ErrCorrupt
+		}
+		return []storage.Mutation{{Key: caseKey, Value: updated}}, nil
+	})
+	if errors.Is(err, storage.ErrIdempotencyConflict) {
+		return Case{}, false, ErrIdempotency
+	}
+	if err != nil {
+		return Case{}, false, err
+	}
+	if commit.Duplicate {
+		current, getErr := e.Get(guildID, number)
+		if getErr != nil || current.ResolvedBy != moderatorID || current.ResolutionOutcome != outcome || current.ResolutionNote != note {
+			return Case{}, false, storage.ErrCorrupt
+		}
+		return current, true, nil
+	}
+	return result, false, nil
 }
 
 // Record stores a moderation outcome that the caller has already confirmed.
@@ -388,6 +459,18 @@ func decodeCase(encoded []byte, guildID string, number uint64) (Case, error) {
 		(result.Action != ActionTimeout && result.Duration != 0) ||
 		(result.Action == ActionPurge && (result.PurgeLimit < 1 || result.PurgeLimit > 100)) ||
 		(result.Action != ActionPurge && result.PurgeLimit != 0) {
+		return Case{}, storage.ErrCorrupt
+	}
+	if result.ResolutionOutcome == "" {
+		if result.ResolvedBy != "" || result.ResolutionNote != "" || !result.ResolvedAt.IsZero() {
+			return Case{}, storage.ErrCorrupt
+		}
+	} else if (result.Status != StatusPending && result.Status != StatusUnknown) ||
+		(result.ResolutionOutcome != StatusSucceeded && result.ResolutionOutcome != StatusFailed) ||
+		!validID(result.ResolvedBy) || !utf8.ValidString(result.ResolutionNote) || len(result.ResolutionNote) == 0 ||
+		strings.TrimSpace(result.ResolutionNote) != result.ResolutionNote || len(result.ResolutionNote) > maxReasonBytes ||
+		result.ResolvedAt.IsZero() || result.ResolvedAt.Before(result.CreatedAt) ||
+		(result.Status == StatusUnknown && result.ResolvedAt.Before(result.CompletedAt)) {
 		return Case{}, storage.ErrCorrupt
 	}
 	return result, nil

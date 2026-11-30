@@ -291,9 +291,10 @@ unless an existing backup directory is configured. Backup generation
 retention remains bounded and verified. The
 implemented economy is a bounded set of documented, compiled
 operations; arbitrary user-defined rules and additional economy features are
-not implemented. Moderation case storage records an already-authorized outcome,
-but Discord authorization/actions and automated case reconciliation are not
-part of NekoDB. Full-WAL backup mode copies up to the 256 MiB store cap;
+not implemented. Moderation case storage records the original external action
+status and permits one append-only, evidence-based moderator resolution for a
+pending or unknown case. Discord authorization/actions remain outside NekoDB;
+the caller must authenticate the reviewing moderator. Full-WAL backup mode copies up to the 256 MiB store cap;
 compact backups preserve current state and receipts while omitting superseded
 frames. The server/client packages have local synthetic-certificate integration coverage
 only. No production-readiness or performance claim is made.

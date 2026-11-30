@@ -53,6 +53,7 @@ type Request struct {
 	ModerationAction     string         `json:"moderation_action,omitempty"`
 	ModerationPhase      string         `json:"moderation_phase,omitempty"`
 	ModerationOutcome    string         `json:"moderation_outcome,omitempty"`
+	ModerationCaseNumber uint64         `json:"moderation_case_number,omitempty"`
 	AutoModAction        string         `json:"automod_action,omitempty"`
 	ExpectedVersion      uint64         `json:"expected_version,omitempty"`
 	AutoModConfig        *AutoModConfig `json:"automod_config,omitempty"`
@@ -418,17 +419,21 @@ const (
 
 // ModerationCase is one durable server-scoped moderation record.
 type ModerationCase struct {
-	GuildID     string               `json:"guild_id"`
-	Number      uint64               `json:"number"`
-	ActorID     string               `json:"actor_id"`
-	TargetID    string               `json:"target_id"`
-	Action      string               `json:"action"`
-	Reason      string               `json:"reason,omitempty"`
-	Duration    int64                `json:"duration_ms,omitempty"`
-	PurgeLimit  int                  `json:"purge_limit,omitempty"`
-	CreatedAt   time.Time            `json:"created_at"`
-	Status      ModerationCaseStatus `json:"status"`
-	CompletedAt time.Time            `json:"completed_at,omitempty"`
+	GuildID           string               `json:"guild_id"`
+	Number            uint64               `json:"number"`
+	ActorID           string               `json:"actor_id"`
+	TargetID          string               `json:"target_id"`
+	Action            string               `json:"action"`
+	Reason            string               `json:"reason,omitempty"`
+	Duration          int64                `json:"duration_ms,omitempty"`
+	PurgeLimit        int                  `json:"purge_limit,omitempty"`
+	CreatedAt         time.Time            `json:"created_at"`
+	Status            ModerationCaseStatus `json:"status"`
+	CompletedAt       time.Time            `json:"completed_at,omitempty"`
+	ResolutionOutcome string               `json:"resolution_outcome,omitempty"`
+	ResolvedBy        string               `json:"resolved_by,omitempty"`
+	ResolutionNote    string               `json:"resolution_note,omitempty"`
+	ResolvedAt        time.Time            `json:"resolved_at,omitempty"`
 }
 
 // AutoModRule is a bounded detection-only guild policy.

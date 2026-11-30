@@ -645,6 +645,31 @@ func TestModerationCaseCommandRecordsIdempotentlyPerGuild(t *testing.T) {
 		purgeResult.ModerationCase.TargetID != "channel-1" || purgeResult.ModerationCase.Status != moderation.StatusPending {
 		t.Fatalf("purge case result=%+v err=%v", purgeResult, err)
 	}
+	unknownIntent, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "moderation", Name: definition.Name,
+		GuildID: "guild-1", UserID: "moderator-1", TargetID: "member-2", ModerationAction: string(moderation.ActionKick),
+		ModerationPhase: "begin", IdempotencyKey: "unknown-intent"})
+	if err != nil || unknownIntent.ModerationCase == nil {
+		t.Fatalf("unknown intent=%+v err=%v", unknownIntent, err)
+	}
+	_, err = engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "moderation", Name: definition.Name,
+		GuildID: "guild-1", UserID: "moderator-1", ModerationPhase: "complete", ModerationOutcome: "unknown",
+		IdempotencyKey: "unknown-intent"})
+	if err != nil {
+		t.Fatalf("mark unknown intent: %v", err)
+	}
+	resolution := Invocation{ApplicationID: "nekotori", Namespace: "moderation", Name: definition.Name,
+		GuildID: "guild-1", UserID: "reviewer-1", ModerationPhase: "reconcile", ModerationOutcome: "succeeded",
+		ModerationCaseNumber: unknownIntent.ModerationCase.Number, Reason: "Verified Discord audit entry", IdempotencyKey: "review-case-1"}
+	resolved, err := engine.Execute(resolution)
+	if err != nil || resolved.ModerationCase == nil || resolved.ModerationCase.Status != moderation.StatusUnknown ||
+		resolved.ModerationCase.ResolutionOutcome != moderation.StatusSucceeded {
+		t.Fatalf("reconciled result=%+v err=%v", resolved, err)
+	}
+	replayedResolution, err := engine.Execute(resolution)
+	if err != nil || !replayedResolution.Duplicate || replayedResolution.ModerationCase == nil ||
+		*replayedResolution.ModerationCase != *resolved.ModerationCase {
+		t.Fatalf("reconciliation replay=%+v err=%v", replayedResolution, err)
+	}
 	invalid := invocation
 	invalid.Name = "daily"
 	if _, err := engine.Execute(invalid); err == nil {

@@ -145,6 +145,32 @@ func TestValidCommandExecutionAcceptsPurgeIntent(t *testing.T) {
 	if !validCommandExecution(req) {
 		t.Fatalf("server rejected purge request: %+v", req)
 	}
+	review := v1.Request{Version: v1.Version, RequestID: "case-review-1", Operation: "command-execute",
+		Command: "moderation-case", Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678",
+		ModerationPhase: "reconcile", ModerationOutcome: "succeeded", ModerationCaseNumber: 12,
+		Reason: "Verified audit entry", IdempotencyKey: "case-review-key"}
+	if err := v1.ValidateRequest(review); err != nil || !validCommandExecution(review) {
+		t.Fatalf("valid case review rejected: validation=%v request=%+v", err, review)
+	}
+	for _, invalid := range []v1.Request{
+		{Version: v1.Version, RequestID: "missing-number", Operation: "command-execute", Command: "moderation-case",
+			Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678", ModerationPhase: "reconcile",
+			ModerationOutcome: "succeeded", Reason: "Verified audit entry", IdempotencyKey: "case-review-key"},
+		{Version: v1.Version, RequestID: "invalid-outcome", Operation: "command-execute", Command: "moderation-case",
+			Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678", ModerationPhase: "reconcile",
+			ModerationOutcome: "unknown", ModerationCaseNumber: 12, Reason: "Verified audit entry", IdempotencyKey: "case-review-key"},
+		{Version: v1.Version, RequestID: "action-payload", Operation: "command-execute", Command: "moderation-case",
+			Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678", ModerationPhase: "reconcile",
+			ModerationOutcome: "succeeded", ModerationCaseNumber: 12, ModerationAction: "kick", TargetID: "323456789012345678",
+			Reason: "Verified audit entry", IdempotencyKey: "case-review-key"},
+	} {
+		if err := v1.ValidateRequest(invalid); err != nil {
+			continue
+		}
+		if validCommandExecution(invalid) {
+			t.Errorf("malformed case review accepted: %+v", invalid)
+		}
+	}
 }
 
 func TestAutoModProtocolIsGuildScopedOptInAndAudited(t *testing.T) {
@@ -660,6 +686,31 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		"discord-intent-1", "succeeded", "moderation-complete-retry")
 	if err != nil || !duplicate || completionReplay != completed {
 		t.Fatalf("moderation completion replay=%+v duplicate=%v err=%v", completionReplay, duplicate, err)
+	}
+	uncertain, duplicate, err := db.BeginModerationCase(ctx, "test", "777777777777777777", "333333333333333333",
+		"444444444444444444", "kick", "manual review", 0, "case-review-begin", "case-review-intent")
+	if err != nil || duplicate || uncertain.Status != v1.ModerationCaseStatusPending {
+		t.Fatalf("uncertain case=%+v duplicate=%v err=%v", uncertain, duplicate, err)
+	}
+	uncertain, _, err = db.CompleteModerationCase(ctx, "test", uncertain.GuildID, uncertain.ActorID,
+		"case-review-intent", "unknown", "case-review-unknown")
+	if err != nil || uncertain.Status != v1.ModerationCaseStatusUnknown {
+		t.Fatalf("unknown case=%+v err=%v", uncertain, err)
+	}
+	reviewed, duplicate, err := db.ResolveModerationCase(ctx, "test", uncertain.GuildID, "555555555555555555",
+		uncertain.Number, "succeeded", "Discord audit entry confirms the kick", "case-review-resolution", "case-review-resolution")
+	if err != nil || duplicate || reviewed.Status != v1.ModerationCaseStatusUnknown || reviewed.ResolutionOutcome != "succeeded" ||
+		reviewed.ResolvedBy != "555555555555555555" {
+		t.Fatalf("reviewed case=%+v duplicate=%v err=%v", reviewed, duplicate, err)
+	}
+	reviewReplay, duplicate, err := db.ResolveModerationCase(ctx, "test", uncertain.GuildID, "555555555555555555",
+		uncertain.Number, "succeeded", "Discord audit entry confirms the kick", "case-review-resolution-retry", "case-review-resolution")
+	if err != nil || !duplicate || reviewReplay != reviewed {
+		t.Fatalf("review replay=%+v duplicate=%v err=%v", reviewReplay, duplicate, err)
+	}
+	caseHistory, err := db.RecentModerationCases(ctx, "test", uncertain.GuildID, 2, "case-review-history")
+	if err != nil || len(caseHistory) != 1 || caseHistory[0] != reviewed {
+		t.Fatalf("reviewed case history=%+v err=%v", caseHistory, err)
 	}
 	changedOutcome, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "moderation-outcome-changed",
 		Operation: "command-execute", Command: "moderation-case", Namespace: "test", GuildID: "workflow-guild",

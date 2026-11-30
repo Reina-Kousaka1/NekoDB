@@ -183,9 +183,17 @@ a durable `pending` case before an external action, then use
 `moderation_phase: "complete"` with `moderation_outcome` set to `succeeded`,
 `failed`, or `unknown`. A pending case is idempotent and must not authorize
 repeating an external action. Final outcomes cannot be changed; an ambiguous
-result must remain `unknown` until a separately designed reconciliation
-process resolves it. NekoDB does not validate Discord role hierarchy or
-execute Discord REST calls. Case numbering is monotone within the application,
+result remains `unknown` until a separately authorized reconciliation
+review is recorded. `moderation_phase: "reconcile"` appends one
+evidence-based moderator review to a pending or unknown case. It requires a
+positive `moderation_case_number`, `moderation_outcome` of `succeeded` or
+`failed`, and a non-empty reason containing the review evidence. The original
+execution `status` is preserved; the response and history separately expose
+`resolution_outcome`, `resolved_by`, `resolution_note`, and `resolved_at`.
+The append is idempotent, cannot be replaced by a different review, and never
+performs or retries a Discord action. Applications must require a private,
+freshly authorized moderator workflow before sending this operation. NekoDB
+does not validate Discord role hierarchy or execute Discord REST calls. Case numbering is monotone within the application,
 namespace, and guild. Case data, counter, and idempotency receipt commit
 atomically. The same request key returns the original case; reuse with changed
 case data or outcome is rejected. Timeouts must be positive, millisecond-aligned,

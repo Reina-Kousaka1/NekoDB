@@ -131,6 +131,21 @@ func TestModerationHistoryRequestAndResponseRoundTripAndBounds(t *testing.T) {
 	}
 }
 
+func TestModerationResolutionRequestPreservesCaseNumber(t *testing.T) {
+	request := Request{Version: Version, RequestID: "resolution-1", Operation: "command-execute",
+		Command: "moderation-case", Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678",
+		ModerationPhase: "reconcile", ModerationOutcome: "succeeded", ModerationCaseNumber: 9,
+		Reason: "Verified audit record", IdempotencyKey: "resolution-key"}
+	var frame bytes.Buffer
+	if err := WriteRequest(&frame, request); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadRequest(&frame)
+	if err != nil || decoded.ModerationCaseNumber != request.ModerationCaseNumber || decoded.ModerationPhase != "reconcile" {
+		t.Fatalf("decoded request=%+v err=%v", decoded, err)
+	}
+}
+
 func TestEconomyHistoryRequestAndResponseRoundTripAndBounds(t *testing.T) {
 	request := Request{Version: Version, RequestID: "wallet-history-1", Operation: "economy-history",
 		Namespace: "nekotori", GuildID: "guild-123", UserID: "member-456", Key: "opaque-cursor", Limit: 19}

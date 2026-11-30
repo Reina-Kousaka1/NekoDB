@@ -302,6 +302,62 @@ func TestUnknownOutcomeRemainsFinalAndCannotBeRebooked(t *testing.T) {
 	}
 }
 
+func TestUnknownCaseCanReceiveOneAuditedResolutionWithoutChangingOriginalOutcome(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "moderation-resolution.wal")
+	store := openModerationStore(t, path)
+	engine, err := NewScoped(store, "nekotori")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := validRequest("resolve-original")
+	started, duplicate, err := engine.Begin(request)
+	if err != nil || duplicate || started.Status != StatusPending {
+		t.Fatalf("begin=%+v duplicate=%v err=%v", started, duplicate, err)
+	}
+	unknown, _, err := engine.Complete(request.GuildID, request.ActorID, request.IdempotencyKey, StatusUnknown)
+	if err != nil || unknown.Status != StatusUnknown {
+		t.Fatalf("unknown=%+v err=%v", unknown, err)
+	}
+	resolved, duplicate, err := engine.Resolve(request.GuildID, unknown.Number, "reviewer-1", StatusSucceeded,
+		"Discord audit log confirms the timeout was applied", "resolution-1")
+	if err != nil || duplicate || resolved.Status != StatusUnknown || resolved.ResolutionOutcome != StatusSucceeded ||
+		resolved.ResolvedBy != "reviewer-1" || resolved.ResolutionNote == "" || resolved.ResolvedAt.IsZero() {
+		t.Fatalf("resolved=%+v duplicate=%v err=%v", resolved, duplicate, err)
+	}
+	replay, duplicate, err := engine.Resolve(request.GuildID, unknown.Number, "reviewer-1", StatusSucceeded,
+		"Discord audit log confirms the timeout was applied", "resolution-1")
+	if err != nil || !duplicate || replay != resolved {
+		t.Fatalf("resolution replay=%+v duplicate=%v err=%v", replay, duplicate, err)
+	}
+	if _, _, err := engine.Resolve(request.GuildID, unknown.Number, "reviewer-2", StatusFailed,
+		"Different review", "resolution-2"); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("second resolution was accepted: %v", err)
+	}
+	if _, _, err := engine.Complete(request.GuildID, request.ActorID, request.IdempotencyKey, StatusSucceeded); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("resolution changed original execution outcome: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := storage.Open(path, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	reopenedEngine, err := NewScoped(reopened, "nekotori")
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := reopenedEngine.Get(request.GuildID, unknown.Number)
+	if err != nil || restored != resolved {
+		t.Fatalf("restored=%+v err=%v", restored, err)
+	}
+	beginReplay, duplicate, err := reopenedEngine.Begin(request)
+	if err != nil || !duplicate || beginReplay != resolved {
+		t.Fatalf("begin replay after review=%+v duplicate=%v err=%v", beginReplay, duplicate, err)
+	}
+}
+
 func TestPendingOutcomeSurvivesRestartAndChangedIntentIsRejected(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "moderation-pending.wal")
 	store := openModerationStore(t, path)

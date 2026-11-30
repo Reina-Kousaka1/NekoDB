@@ -154,6 +154,7 @@ type Invocation struct {
 	ModerationAction     string
 	ModerationPhase      string
 	ModerationOutcome    string
+	ModerationCaseNumber uint64
 	TargetID             string
 	Reason               string
 	DurationMS           int64
@@ -477,7 +478,7 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindModerationCase && (invocation.ModerationAction != "" || invocation.ModerationPhase != "" ||
-		invocation.ModerationOutcome != "" || invocation.TargetID != "" || invocation.Reason != "" || invocation.DurationMS != 0 || invocation.PurgeLimit != 0) {
+		invocation.ModerationOutcome != "" || invocation.ModerationCaseNumber != 0 || invocation.TargetID != "" || invocation.Reason != "" || invocation.DurationMS != 0 || invocation.PurgeLimit != 0) {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindModmailSession && definition.Kind != KindModmailTranscript && (invocation.ModmailAction != "" ||
@@ -815,14 +816,24 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		var recorded moderation.Case
 		var duplicate bool
-		if invocation.ModerationPhase == "complete" {
+		if invocation.ModerationPhase == "reconcile" {
+			if invocation.ModerationAction != "" || invocation.TargetID != "" || invocation.DurationMS != 0 || invocation.PurgeLimit != 0 ||
+				invocation.ModerationCaseNumber == 0 || invocation.Reason == "" {
+				return Result{}, ErrInvalid
+			}
+			recorded, duplicate, err = caseEngine.Resolve(invocation.GuildID, invocation.ModerationCaseNumber,
+				invocation.UserID, moderation.Status(invocation.ModerationOutcome), invocation.Reason, invocation.IdempotencyKey)
+		} else if invocation.ModerationPhase == "complete" {
+			if invocation.ModerationCaseNumber != 0 {
+				return Result{}, ErrInvalid
+			}
 			if invocation.ModerationAction != "" || invocation.TargetID != "" || invocation.Reason != "" || invocation.DurationMS != 0 || invocation.PurgeLimit != 0 {
 				return Result{}, ErrInvalid
 			}
 			recorded, duplicate, err = caseEngine.Complete(invocation.GuildID, invocation.UserID, invocation.IdempotencyKey,
 				moderation.Status(invocation.ModerationOutcome))
 		} else {
-			if invocation.ModerationOutcome != "" || invocation.ModerationAction == "" || invocation.TargetID == "" || invocation.DurationMS < 0 {
+			if invocation.ModerationCaseNumber != 0 || invocation.ModerationOutcome != "" || invocation.ModerationAction == "" || invocation.TargetID == "" || invocation.DurationMS < 0 {
 				return Result{}, ErrInvalid
 			}
 			request := moderation.Request{GuildID: invocation.GuildID, ActorID: invocation.UserID,

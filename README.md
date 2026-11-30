@@ -56,6 +56,11 @@ Operator wallet corrections use the separate `economy-adjust` operation,
 which requires an explicitly authorized admin principal. The signed adjustment,
 operator ID, bounded reason, ledger entry, and idempotency receipt commit
 atomically; application identities such as Neko-Tori are denied this operation.
+The moderation case command stores durable intents and final Discord action
+outcomes. A private moderator workflow can append one evidence-based review to
+a pending or unknown case without changing the original execution status or
+repeating the Discord action. NekoDB records that review but does not verify
+Discord audit evidence or authorize the moderator.
 The separately granted `moderation-automod` operation stores versioned,
 guild-scoped detection policies and content-free audit events; it never
 performs moderation actions. Detection receipts expire after 30 days and

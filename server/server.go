@@ -479,6 +479,10 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
 	}
+	if req.Operation != "command-execute" && req.ModerationCaseNumber != 0 {
+		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
+		return response
+	}
 	if req.Operation != "economy-adjust" && req.ActorID != "" {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
@@ -572,7 +576,8 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			response.ModerationCases[i] = v1.ModerationCase{GuildID: item.GuildID, Number: item.Number,
 				ActorID: item.ActorID, TargetID: item.TargetID, Action: string(item.Action), Reason: item.Reason,
 				Duration: item.Duration, PurgeLimit: item.PurgeLimit, CreatedAt: item.CreatedAt, Status: v1.ModerationCaseStatus(item.Status),
-				CompletedAt: item.CompletedAt}
+				CompletedAt: item.CompletedAt, ResolutionOutcome: string(item.ResolutionOutcome),
+				ResolvedBy: item.ResolvedBy, ResolutionNote: item.ResolutionNote, ResolvedAt: item.ResolvedAt}
 		}
 		response.OK = true
 		return response
@@ -696,7 +701,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			SocialAction:      req.SocialAction,
 			PurchaseReference: req.PurchaseReference,
 			BankAction:        req.BankAction, Amount: req.Amount, ModerationAction: req.ModerationAction, ModerationPhase: req.ModerationPhase,
-			ModerationOutcome: req.ModerationOutcome, TargetID: req.TargetID,
+			ModerationOutcome: req.ModerationOutcome, ModerationCaseNumber: req.ModerationCaseNumber, TargetID: req.TargetID,
 			Reason: req.Reason, DurationMS: req.DurationMS, PurgeLimit: req.PurgeLimit,
 			ModmailAction: req.ModmailAction, ModmailMessageID: req.ModmailMessageID, ModmailDirection: req.ModmailDirection,
 			ModmailContent: req.ModmailContent, ModmailGeneration: req.ModmailGeneration, ModmailCursor: req.ModmailCursor,
@@ -883,7 +888,9 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			response.CommandResult.ModerationCase = &v1.ModerationCase{GuildID: item.GuildID, Number: item.Number,
 				ActorID: item.ActorID, TargetID: item.TargetID, Action: string(item.Action), Reason: item.Reason,
 				Duration: item.Duration, PurgeLimit: item.PurgeLimit,
-				CreatedAt: item.CreatedAt, Status: v1.ModerationCaseStatus(item.Status), CompletedAt: item.CompletedAt}
+				CreatedAt: item.CreatedAt, Status: v1.ModerationCaseStatus(item.Status), CompletedAt: item.CompletedAt,
+				ResolutionOutcome: string(item.ResolutionOutcome), ResolvedBy: item.ResolvedBy,
+				ResolutionNote: item.ResolutionNote, ResolvedAt: item.ResolvedAt}
 		}
 		if item := result.ModmailSession; item != nil {
 			session := &v1.ModmailSession{GuildID: item.GuildID, MemberID: item.MemberID, Generation: item.Generation,
@@ -1728,22 +1735,26 @@ func validCommandRegistration(req v1.Request) bool {
 }
 
 func validCommandExecution(req v1.Request) bool {
-	validModerationPhase := req.ModerationPhase == "" || req.ModerationPhase == "begin" || req.ModerationPhase == "complete"
+	validModerationPhase := req.ModerationPhase == "" || req.ModerationPhase == "begin" || req.ModerationPhase == "complete" || req.ModerationPhase == "reconcile"
 	validModerationOutcome := req.ModerationOutcome == "" || req.ModerationOutcome == "succeeded" ||
 		req.ModerationOutcome == "failed" || req.ModerationOutcome == "unknown"
+	validModerationCaseNumber := req.ModerationPhase == "reconcile" && req.ModerationCaseNumber > 0 ||
+		req.ModerationPhase != "reconcile" && req.ModerationCaseNumber == 0
 	validSocialAction := req.SocialAction == "" || req.SocialAction == "opt-in" || req.SocialAction == "opt-out" ||
 		social.SupportedAction(req.SocialAction)
 	return req.TargetApplicationID == "" && (req.ItemID == "" || productIDPattern.MatchString(req.ItemID)) && len(req.Slot) <= 16 && len(req.PresetAction) <= 8 && len(req.PresetName) <= 24 && len(req.TransformationAction) <= 8 && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) && req.Key == "" && len(req.Value) == 0 &&
 		len(req.PurchaseReference) <= 64 &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
-		validModerationPhase && validModerationOutcome && len(req.BankAction) <= 8 && len(req.ModerationAction) <= 32 && len(req.TargetID) <= 64 &&
+		validModerationPhase && validModerationOutcome && validModerationCaseNumber && len(req.BankAction) <= 8 && len(req.ModerationAction) <= 32 && len(req.TargetID) <= 64 &&
 		len(req.Reason) <= 512 && req.DurationMS >= 0 && req.DurationMS <= int64((28*24*time.Hour)/time.Millisecond) && req.PurgeLimit >= 0 && req.PurgeLimit <= 100 &&
 		validSocialAction &&
 		(req.ModmailAction == "" || req.ModmailAction == "get" || req.ModmailAction == "receive" || req.ModmailAction == "assign" ||
 			req.ModmailAction == "release" || req.ModmailAction == "close" || req.ModmailAction == "reopen" || req.ModmailAction == "append" ||
 			req.ModmailAction == "read" || req.ModmailAction == "prune") &&
-		(req.ModerationPhase != "complete" || req.ModerationOutcome != "") &&
-		(req.ModerationPhase == "complete" || req.ModerationOutcome == "")
+		((req.ModerationPhase != "complete" && req.ModerationPhase != "reconcile") || req.ModerationOutcome != "") &&
+		((req.ModerationPhase == "complete" || req.ModerationPhase == "reconcile") || req.ModerationOutcome == "") &&
+		(req.ModerationPhase != "reconcile" || ((req.ModerationOutcome == "succeeded" || req.ModerationOutcome == "failed") &&
+			req.ModerationAction == "" && req.TargetID == "" && req.DurationMS == 0 && req.PurgeLimit == 0 && req.Reason != ""))
 }
 
 func commandTransformations(values []v1.TransformationVariant) []command.TransformationVariant {

@@ -1179,6 +1179,44 @@ func (c *Client) CompleteModerationCase(ctx context.Context, namespace, guildID,
 		0, "complete", outcome, requestID, idempotencyKey, v1.ModerationCaseStatus(outcome))
 }
 
+// ResolveModerationCase appends a moderator's evidence-based review to an
+// unresolved case. It never changes the original execution status or repeats
+// the Discord action. Keep idempotencyKey stable across transport retries.
+func (c *Client) ResolveModerationCase(ctx context.Context, namespace, guildID, moderatorID string, number uint64,
+	outcome, note, requestID, idempotencyKey string) (v1.ModerationCase, bool, error) {
+	if c == nil || ctx == nil || namespace == "" || !validDiscordSnowflake(guildID) ||
+		!validDiscordSnowflake(moderatorID) || number == 0 ||
+		(outcome != string(v1.ModerationCaseStatusSucceeded) && outcome != string(v1.ModerationCaseStatusFailed)) ||
+		!validModerationResolutionNote(note) || requestID == "" || idempotencyKey == "" {
+		return v1.ModerationCase{}, false, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "command-execute",
+		Command: "moderation-case", Namespace: namespace, GuildID: guildID, UserID: moderatorID,
+		ModerationPhase: "reconcile", ModerationOutcome: outcome, ModerationCaseNumber: number,
+		Reason: note, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.ModerationCase{}, false, err
+	}
+	if !response.OK || response.CommandResult == nil || response.CommandResult.Name != "moderation-case" ||
+		response.CommandResult.ModerationCase == nil {
+		return v1.ModerationCase{}, false, fmt.Errorf("NekoDB moderation case resolution was rejected: %s", response.Code)
+	}
+	result := *response.CommandResult.ModerationCase
+	if result.GuildID != guildID || result.Number != number || (result.Status != v1.ModerationCaseStatusPending &&
+		result.Status != v1.ModerationCaseStatusUnknown) || result.ResolutionOutcome != outcome || result.ResolvedBy != moderatorID ||
+		result.ResolutionNote != note || result.ResolvedAt.IsZero() {
+		return v1.ModerationCase{}, false, v1.ErrInvalidFrame
+	}
+	return result, response.CommandResult.Duplicate, nil
+}
+
+func validModerationResolutionNote(note string) bool {
+	if !utf8.ValidString(note) || strings.TrimSpace(note) != note || len(note) == 0 || len(note) > 512 {
+		return false
+	}
+	return strings.IndexFunc(note, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }) < 0
+}
+
 // RecentModerationCases reads a bounded newest-first history for one guild.
 // The caller must be granted the explicit moderation-history operation.
 func (c *Client) RecentModerationCases(ctx context.Context, namespace, guildID string, limit int,
@@ -1198,6 +1236,15 @@ func (c *Client) RecentModerationCases(ctx context.Context, namespace, guildID s
 		if item.GuildID != guildID || item.Number == 0 || item.ActorID == "" || item.TargetID == "" ||
 			len(item.Reason) > 512 || item.CreatedAt.IsZero() || item.PurgeLimit < 0 || item.PurgeLimit > 100 ||
 			(i > 0 && response.ModerationCases[i-1].Number <= item.Number) {
+			return nil, v1.ErrInvalidFrame
+		}
+		if item.ResolutionOutcome == "" {
+			if item.ResolvedBy != "" || item.ResolutionNote != "" || !item.ResolvedAt.IsZero() {
+				return nil, v1.ErrInvalidFrame
+			}
+		} else if (item.Status != v1.ModerationCaseStatusPending && item.Status != v1.ModerationCaseStatusUnknown) ||
+			(item.ResolutionOutcome != string(v1.ModerationCaseStatusSucceeded) && item.ResolutionOutcome != string(v1.ModerationCaseStatusFailed)) ||
+			!validDiscordSnowflake(item.ResolvedBy) || !validModerationResolutionNote(item.ResolutionNote) || item.ResolvedAt.IsZero() {
 			return nil, v1.ErrInvalidFrame
 		}
 		switch item.Action {
