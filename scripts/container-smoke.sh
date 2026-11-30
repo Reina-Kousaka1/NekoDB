@@ -220,7 +220,7 @@ docker run --rm --restart=no \
   --target /var/lib/nekodb/restored.wal
 
 restored_stats=$(docker run --rm --restart=no \
-  --mount "type=volume,source=${restore_volume},target=/var/lib/nekodb,readonly" \
+  --mount "type=volume,source=${restore_volume},target=/var/lib/nekodb" \
   --mount "type=bind,source=${temp_dir}/master.key,target=/run/secrets/master,readonly" \
   --env NEKODB_MASTER_KEY_FILE=/run/secrets/master \
   --entrypoint /nekodb-admin "$image" \
