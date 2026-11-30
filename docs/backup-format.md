@@ -182,6 +182,16 @@ for external retention and off-device copies.
 - Process termination and corrupt-input behavior have automated coverage;
   actual power interruption and storage-device failure have not been tested.
 
+The cross-package regression test `TestEconomyStateAndIdempotencyRestoreWithoutSourceStore`
+creates synthetic guild-scoped daily, transfer, and purchase transactions,
+creates a compact standalone backup, and moves the original WAL away before
+restore. It compares balances and complete per-wallet ledgers, reconciles each
+wallet, replays the same interaction IDs without a second mutation, then
+reopens the restored store and repeats the state and idempotency checks. This
+verifies the economy data that is present in the store and its storage-level
+transaction receipts; it does not test migration from another database
+format, power loss, or a live Discord workflow.
+
 Example (key loading is intentionally left to the embedding application):
 
 ```go
