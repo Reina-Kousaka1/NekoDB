@@ -167,9 +167,17 @@ func (s *Store) reopenActiveLocked(masterKey []byte, uncertain bool) error {
 		_ = file.Close()
 		return ErrCorrupt
 	}
+	// Compaction can discard key history, including delete tombstones needed
+	// by transactions that began before publication. Force those callbacks to
+	// retry against the reopened checkpoint before adopting its reconstructed
+	// key-version map.
+	for tracker := range s.activeTrackers {
+		tracker.fail(ErrTransactionConflict)
+	}
 	s.file = file
 	s.aead, s.header = recovered.aead, recovered.header
 	s.values, s.receipts = recovered.values, recovered.receipts
+	s.keyVersions, s.tombstones = recovered.keyVersions, recovered.tombstones
 	s.sequence, s.baseBytes, s.format = recovered.sequence, recovered.baseBytes, recovered.format
 	if uncertain {
 		s.poisoned = true

@@ -301,6 +301,7 @@ func (s *Store) recoverCheckpoint(masterKey []byte) error {
 	}
 	for _, value := range payload.Values {
 		s.values[value.Key] = append([]byte(nil), value.Value...)
+		s.keyVersions[value.Key] = payload.Sequence
 	}
 	for _, record := range payload.Receipts {
 		s.receipts[record.ID] = priorReceipt{

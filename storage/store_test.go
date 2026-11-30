@@ -491,6 +491,194 @@ func TestTransactDetectsReadWriteAndScanPhantomConflicts(t *testing.T) {
 	})
 }
 
+func TestTransactRetriesOnABAChangeEvenWhenValueIsRestored(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "store.wal"), testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.Commit("seed-aba", []Mutation{{Key: "counter", Value: []byte("0")}}); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var attempts atomic.Int32
+	result := make(chan error, 1)
+	go func() {
+		_, err := s.Transact("aba-observer", fmt.Sprintf("%064x", 44), func(tx ReadTx) ([]Mutation, error) {
+			value, ok := tx.Get("counter")
+			if !ok {
+				return nil, ErrCorrupt
+			}
+			if attempts.Add(1) == 1 {
+				close(started)
+				<-release
+			}
+			return []Mutation{{Key: "observed", Value: value}}, nil
+		})
+		result <- err
+	}()
+	<-started
+	if _, err := s.Commit("aba-away", []Mutation{{Key: "counter", Value: []byte("1")}}); err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	if _, err := s.Commit("aba-back", []Mutation{{Key: "counter", Value: []byte("0")}}); err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-result; err != nil {
+		t.Fatalf("ABA transaction error=%v", err)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("callback attempts=%d, want retry after ABA", got)
+	}
+}
+
+func TestTransactRejectsMixedStartSequenceReads(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "store.wal"), testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.Commit("seed-paired-values", []Mutation{
+		{Key: "pair/a", Value: []byte("0")}, {Key: "pair/b", Value: []byte("0")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var attempts atomic.Int32
+	result := make(chan error, 1)
+	go func() {
+		_, err := s.Transact("consistent-pair", fmt.Sprintf("%064x", 45), func(tx ReadTx) ([]Mutation, error) {
+			attempt := attempts.Add(1)
+			a, ok := tx.Get("pair/a")
+			if !ok {
+				return nil, ErrCorrupt
+			}
+			if attempt == 1 {
+				close(started)
+				<-release
+			}
+			b, ok := tx.Get("pair/b")
+			if !ok {
+				return nil, ErrCorrupt
+			}
+			return []Mutation{{Key: "pair/observed", Value: []byte(string(a) + ":" + string(b))}}, nil
+		})
+		result <- err
+	}()
+	<-started
+	if _, err := s.Commit("update-paired-values", []Mutation{
+		{Key: "pair/a", Value: []byte("1")}, {Key: "pair/b", Value: []byte("1")},
+	}); err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-result; err != nil {
+		t.Fatalf("consistent read transaction error=%v", err)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("callback attempts=%d, want retry after start-sequence change", got)
+	}
+	if value, ok, err := s.Get("pair/observed"); err != nil || !ok || string(value) != "1:1" {
+		t.Fatalf("observed=%q exists=%v err=%v", value, ok, err)
+	}
+}
+
+func TestTransactDetectsAbsentKeyInsertedThenDeleted(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "store.wal"), testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var attempts atomic.Int32
+	result := make(chan error, 1)
+	go func() {
+		_, err := s.Transact("absent-key-observer", fmt.Sprintf("%064x", 46), func(tx ReadTx) ([]Mutation, error) {
+			_, exists := tx.Get("slot/empty")
+			if attempts.Add(1) == 1 {
+				close(started)
+				<-release
+			}
+			if exists {
+				return nil, ErrCorrupt
+			}
+			return []Mutation{{Key: "observed-absent", Value: []byte("yes")}}, nil
+		})
+		result <- err
+	}()
+	<-started
+	if _, err := s.Commit("temporary-insert", []Mutation{{Key: "slot/empty", Value: []byte("present")}}); err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	if _, err := s.Commit("temporary-delete", []Mutation{{Key: "slot/empty", Delete: true}}); err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-result; err != nil {
+		t.Fatalf("absent-key transaction error=%v", err)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("callback attempts=%d, want retry after insert/delete", got)
+	}
+}
+
+func TestTransactBoundsConcurrentCallbacks(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "store.wal"), testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	started := make(chan struct{}, maxActiveTransactions)
+	release := make(chan struct{})
+	results := make(chan error, maxActiveTransactions)
+	for index := 0; index < maxActiveTransactions; index++ {
+		index := index
+		go func() {
+			_, err := s.Transact(fmt.Sprintf("bounded-%d", index), fmt.Sprintf("%064x", index+100), func(ReadTx) ([]Mutation, error) {
+				started <- struct{}{}
+				<-release
+				return []Mutation{{Key: fmt.Sprintf("bounded/%d", index), Value: []byte("ok")}}, nil
+			})
+			results <- err
+		}()
+	}
+	for range maxActiveTransactions {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			close(release)
+			t.Fatal("not all bounded transaction callbacks started")
+		}
+	}
+	called := false
+	if _, err := s.Transact("over-bound", fmt.Sprintf("%064x", 999), func(ReadTx) ([]Mutation, error) {
+		called = true
+		return []Mutation{{Key: "over-bound", Value: []byte("bad")}}, nil
+	}); !errors.Is(err, ErrLimit) {
+		close(release)
+		t.Fatalf("over-bound transaction error=%v", err)
+	}
+	if called {
+		close(release)
+		t.Fatal("over-bound transaction callback ran")
+	}
+	close(release)
+	for range maxActiveTransactions {
+		if err := <-results; err != nil {
+			t.Fatalf("bounded transaction error=%v", err)
+		}
+	}
+}
+
 func TestTransactValidatesReadSetBeforeReturningCallbackError(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "store.wal"), testKey())
 	if err != nil {

@@ -23,15 +23,18 @@ and compatibility references only.
 - `Commit` appends one encrypted frame, calls `File.Sync`, and only then applies
   it to the in-memory index and returns a receipt.
 - `Transact` evaluates bounded read/modify/write callbacks without holding the
-  store lock. Individual reads and scan pages are checked against one common
-  state before the serialized WAL append. Conflicts are retried internally up
-  to a fixed bound of 64 attempts; exhausted conflicts return a distinct error
-  without a commit. Callbacks must be deterministic and free of external
-  side-effects because they may run repeatedly. Read sets are validated before
-  returning callback errors as well as before committing, and a concurrent
-  matching receipt takes precedence over a stale callback error. Durable
-  receipts are checked before running a callback for an already committed
-  request.
+  store lock. Each attempt records its starting sequence and per-key versions;
+  values changed after that point conflict even if later writes restore the
+  original bytes. Transactions using scans also conflict on any commit during
+  the attempt. Conflicts retry internally up to a fixed bound of 64 attempts;
+  exhausted conflicts return a distinct error without a commit. Active
+  transactions (64 per Store), per-attempt read sets, and retained delete
+  tombstones (250,000) are bounded; reaching a bound fails closed. Callbacks
+  must be deterministic and free of external side effects because they may run
+  repeatedly. Read sets are validated before returning callback errors as well
+  as before committing, and a concurrent matching receipt takes precedence
+  over a stale callback error. Durable receipts are checked before running a
+  callback for an already committed request.
 - Bounded lexical prefix scans return copied values. Paging is not a stable
   snapshot across concurrent writes.
 - `document` implements versioned JSON collections with durable schema

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -53,6 +54,57 @@ func TestActiveCompactPreservesValuesAndReceiptsAcrossReopen(t *testing.T) {
 	stats, err := store.Stats()
 	if err != nil || stats.Sequence != 2 || stats.Receipts != 2 || stats.WALBytes != 0 {
 		t.Fatalf("post-compaction stats=%+v err=%v", stats, err)
+	}
+}
+
+func TestActiveCompactInvalidatesTransactionsStartedBeforeDelete(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "compact-active-transaction.wal")
+	key := testKey()
+	store, err := Open(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.Commit("compact-tx-seed", []Mutation{{Key: "slot", Value: []byte("occupied")}}); err != nil {
+		t.Fatal(err)
+	}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var attempts atomic.Int32
+	result := make(chan error, 1)
+	go func() {
+		_, err := store.Transact("compact-tx-claim", fmt.Sprintf("%064x", 470), func(tx ReadTx) ([]Mutation, error) {
+			attempt := attempts.Add(1)
+			if attempt == 1 {
+				close(started)
+				<-release
+			}
+			if _, exists := tx.Get("slot"); !exists {
+				return []Mutation{{Key: "claim/accepted", Value: []byte("yes")}}, nil
+			}
+			return nil, nil
+		})
+		result <- err
+	}()
+	<-started
+	if _, err := store.Commit("compact-tx-delete", []Mutation{{Key: "slot", Delete: true}}); err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	if _, err := store.Compact(key); err != nil {
+		close(release)
+		t.Fatalf("compact while transaction is active: %v", err)
+	}
+	close(release)
+	if err := <-result; err != nil {
+		t.Fatalf("transaction after compaction: %v", err)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("transaction callback attempts=%d, want retry after compaction", got)
+	}
+	if value, ok, err := store.Get("claim/accepted"); err != nil || !ok || string(value) != "yes" {
+		t.Fatalf("claim=%q exists=%v err=%v", value, ok, err)
 	}
 }
 
