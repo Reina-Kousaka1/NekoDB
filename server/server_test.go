@@ -1586,6 +1586,40 @@ func TestReloadTLSPublishesVerifiedIdentityAndKeepsOldStateOnFailure(t *testing.
 	}
 }
 
+func TestReloadPrincipalsRejectsInvalidPolicyAndCopiesValidPolicy(t *testing.T) {
+	server := &Server{principals: map[string]Principal{"nekotori": {
+		Role: RoleApplication, Namespaces: []string{"nekotori"}, Operations: []string{"health", "get"},
+	}}}
+	if err := server.ReloadPrincipals(map[string]Principal{"nekotori": {
+		Role: RoleApplication, Namespaces: []string{"nekotori"}, Operations: []string{"unknown-operation"},
+	}}); err == nil {
+		t.Fatal("invalid replacement principal policy was accepted")
+	}
+	principal, ok := server.principal("nekotori")
+	if !ok || len(principal.Operations) != 2 || principal.Operations[0] != "health" {
+		t.Fatalf("rejected policy changed the active principal: %+v present=%v", principal, ok)
+	}
+
+	replacement := map[string]Principal{"nekotori": {
+		Role: RoleReadOnly, Namespaces: []string{"nekotori"}, Operations: []string{"health", "get"},
+	}}
+	if err := server.ReloadPrincipals(replacement); err != nil {
+		t.Fatalf("reload valid principal policy: %v", err)
+	}
+	replacementPrincipal := replacement["nekotori"]
+	replacementPrincipal.Namespaces[0] = "mutated"
+	replacementPrincipal.Operations[0] = "economy-adjust"
+	replacement["nekotori"] = replacementPrincipal
+	principal, ok = server.principal("nekotori")
+	if !ok || principal.Role != RoleReadOnly || len(principal.Namespaces) != 1 || principal.Namespaces[0] != "nekotori" ||
+		len(principal.Operations) != 2 || principal.Operations[0] != "health" {
+		t.Fatalf("caller mutation affected active policy: %+v present=%v", principal, ok)
+	}
+	if _, ok := server.principal("removed-app"); ok {
+		t.Fatal("unknown application matched active principal policy")
+	}
+}
+
 func TestServerRefusesUnscopedLegacyEconomyState(t *testing.T) {
 	store, err := storage.Open(filepath.Join(t.TempDir(), "legacy.wal"), make([]byte, 32))
 	if err != nil {

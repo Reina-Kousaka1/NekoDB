@@ -88,23 +88,24 @@ func DefaultConfig() Config {
 }
 
 type Server struct {
-	store      *storage.Store
-	commands   *command.Engine
-	tlsConfig  *tls.Config
-	tlsState   atomic.Pointer[tlsState]
-	tlsReload  sync.Mutex
-	config     Config
-	principals map[string]Principal
-	semaphore  chan struct{}
-	rateMu     sync.Mutex
-	buckets    map[string]bucket
-	lifeMu     sync.Mutex
-	listener   net.Listener
-	active     map[net.Conn]struct{}
-	serveDone  chan struct{}
-	stopping   bool
-	startedAt  time.Time
-	metrics    runtimeCounters
+	store       *storage.Store
+	commands    *command.Engine
+	tlsConfig   *tls.Config
+	tlsState    atomic.Pointer[tlsState]
+	tlsReload   sync.Mutex
+	config      Config
+	principalMu sync.RWMutex
+	principals  map[string]Principal
+	semaphore   chan struct{}
+	rateMu      sync.Mutex
+	buckets     map[string]bucket
+	lifeMu      sync.Mutex
+	listener    net.Listener
+	active      map[net.Conn]struct{}
+	serveDone   chan struct{}
+	stopping    bool
+	startedAt   time.Time
+	metrics     runtimeCounters
 }
 
 type tlsState struct {
@@ -148,8 +149,29 @@ func New(cfg Config, store *storage.Store) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	principals := make(map[string]Principal, len(cfg.Principals))
-	for id, p := range cfg.Principals {
+	principals, err := validatePrincipals(cfg.Principals)
+	if err != nil {
+		return nil, err
+	}
+	server := &Server{store: store, commands: commandEngine, config: cfg, principals: principals,
+		semaphore: make(chan struct{}, cfg.MaxConnections), buckets: make(map[string]bucket),
+		active: make(map[net.Conn]struct{}), startedAt: time.Now()}
+	server.tlsState.Store(initialTLSState)
+	server.tlsConfig = &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
+		ClientAuth: tls.RequireAndVerifyClientCert, NextProtos: []string{"nekodb/1"}}
+	server.tlsConfig.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		state := server.tlsState.Load()
+		if state == nil {
+			return nil, errors.New("NekoDB TLS identity is unavailable")
+		}
+		return tlsConfigForState(state), nil
+	}
+	return server, nil
+}
+
+func validatePrincipals(input map[string]Principal) (map[string]Principal, error) {
+	principals := make(map[string]Principal, len(input))
+	for id, p := range input {
 		if !appIDPattern.MatchString(id) || !validRole(p.Role) || len(p.Operations) == 0 ||
 			(len(p.CommandTargets) > 0 && p.Role != RoleAdmin) {
 			return nil, errors.New("invalid NekoDB principal policy")
@@ -190,20 +212,7 @@ func New(cfg Config, store *storage.Store) (*Server, error) {
 		}
 		principals[id] = p
 	}
-	server := &Server{store: store, commands: commandEngine, config: cfg, principals: principals,
-		semaphore: make(chan struct{}, cfg.MaxConnections), buckets: make(map[string]bucket),
-		active: make(map[net.Conn]struct{}), startedAt: time.Now()}
-	server.tlsState.Store(initialTLSState)
-	server.tlsConfig = &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
-		ClientAuth: tls.RequireAndVerifyClientCert, NextProtos: []string{"nekodb/1"}}
-	server.tlsConfig.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
-		state := server.tlsState.Load()
-		if state == nil {
-			return nil, errors.New("NekoDB TLS identity is unavailable")
-		}
-		return tlsConfigForState(state), nil
-	}
-	return server, nil
+	return principals, nil
 }
 
 // ReloadTLS validates a complete replacement TLS identity and trust policy
@@ -221,6 +230,33 @@ func (s *Server) ReloadTLS(serverCertFile, serverKeyFile, clientCAFile string, r
 	}
 	s.tlsState.Store(state)
 	return nil
+}
+
+// ReloadPrincipals validates and atomically replaces the authorization policy.
+// The new policy is used for the next request, including on an existing TLS
+// connection; a request already dispatched with its policy snapshot may finish.
+func (s *Server) ReloadPrincipals(principals map[string]Principal) error {
+	if s == nil {
+		return errors.New("NekoDB server is required")
+	}
+	validated, err := validatePrincipals(principals)
+	if err != nil {
+		return err
+	}
+	s.principalMu.Lock()
+	s.principals = validated
+	s.principalMu.Unlock()
+	return nil
+}
+
+func (s *Server) principal(application string) (Principal, bool) {
+	if s == nil {
+		return Principal{}, false
+	}
+	s.principalMu.RLock()
+	principal, ok := s.principals[application]
+	s.principalMu.RUnlock()
+	return principal, ok
 }
 
 func loadTLSState(serverCertFile, serverKeyFile, clientCAFile string, revokedClientSerials []string) (*tlsState, error) {
@@ -445,8 +481,7 @@ func (s *Server) serveConnection(conn net.Conn) {
 		return
 	}
 	appID := applicationID(state.PeerCertificates[0])
-	principal, ok := s.principals[appID]
-	if !ok {
+	if _, ok := s.principal(appID); !ok {
 		return
 	}
 	for {
@@ -455,6 +490,10 @@ func (s *Server) serveConnection(conn net.Conn) {
 		}
 		request, err := v1.ReadRequest(tlsConn)
 		if err != nil {
+			return
+		}
+		principal, ok := s.principal(appID)
+		if !ok {
 			return
 		}
 		response := s.handle(appID, principal, request)

@@ -8,10 +8,13 @@
   application URI SAN identity, explicit operation and namespace grants, and
   bounded connection/rate limits. There is no plaintext or bearer-token
   fallback.
-- On non-Windows systems, the daemon can reload its server certificate/key,
-  client CA bundle, and client revocation list after `SIGHUP`; Windows requires
-  a controlled restart. This does not reload principal policy or automate
-  certificate issuance/rotation, and existing connections remain active.
+- On non-Windows systems, the daemon can reload its validated principal policy,
+  server certificate/key, client CA bundle, and client revocation list after
+  `SIGHUP`; Windows requires a controlled restart. Policy changes apply to the
+  next request on existing connections; requests already dispatched with an
+  earlier policy snapshot may finish. TLS revocation is enforced at new
+  handshakes; established connections are not forcibly retired. This does not
+  automate certificate issuance.
 - Derived keys remain in process memory. Go does not promise secure
   zeroization of cryptographic library state.
 - The encrypted WAL fails closed on corruption and has no repair mode.

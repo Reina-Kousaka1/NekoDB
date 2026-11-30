@@ -130,6 +130,40 @@ func TestConfiguredDaemonLifecycleUsesAuthenticatedProtocol(t *testing.T) {
 	if err != nil || balance != 100 {
 		t.Fatalf("daemon balance=%d err=%v", balance, err)
 	}
+	requestBalance := func(requestID string) (protocol.Response, error) {
+		return database.Do(context.Background(), protocol.Request{Version: protocol.Version, RequestID: requestID,
+			Operation: "economy-balance", Namespace: "test", GuildID: "guild-1", UserID: "user-1"})
+	}
+	if err := os.WriteFile(policyPath, []byte(`{"daemon-test":{"role":"application","namespaces":["test"],"operations":["health","readiness"]}}`), 0o600); err != nil {
+		t.Fatal("stage restricted principal policy:", err)
+	}
+	reloadSignals <- os.Interrupt
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		response, requestErr := requestBalance("daemon-after-policy-restriction")
+		if requestErr == nil && !response.OK && response.Code == "FORBIDDEN" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("active TLS connection did not apply restricted principal policy: response=%+v err=%v", response, requestErr)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if err := os.WriteFile(policyPath, []byte(`{"daemon-test":{"role":"application","namespaces":["test"],"operations":["health","readiness","economy-daily","economy-balance"]}}`), 0o600); err != nil {
+		t.Fatal("restore principal policy:", err)
+	}
+	reloadSignals <- os.Interrupt
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		response, requestErr := requestBalance("daemon-after-policy-restore")
+		if requestErr == nil && response.OK && response.Balance != nil && *response.Balance == 100 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("active TLS connection did not apply restored principal policy: response=%+v err=%v", response, requestErr)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 
 	rotatedDir := filepath.Join(dir, "rotated")
 	if err := os.Mkdir(rotatedDir, 0o700); err != nil {

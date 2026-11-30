@@ -55,6 +55,7 @@ func runContextWithTLSReload(logger *slog.Logger, ctx context.Context, reloadSig
 	if err != nil {
 		return err
 	}
+	principalPolicyPath := os.Getenv("NEKODB_PRINCIPALS_FILE")
 	defer clear(keyMaterial.masterKey)
 	backupConfig, err := loadBackupSchedule(dataPath, keyMaterial.keyFile)
 	if err != nil {
@@ -120,6 +121,15 @@ func runContextWithTLSReload(logger *slog.Logger, ctx context.Context, reloadSig
 				reloadSignals = nil
 				continue
 			}
+			principals, policyErr := loadPrincipals(principalPolicyPath)
+			if policyErr == nil {
+				policyErr = service.ReloadPrincipals(principals)
+			}
+			if policyErr != nil {
+				logger.Error("NekoDB principal policy reload rejected", "error", policyErr.Error())
+				continue
+			}
+			logger.Info("NekoDB principal policy reloaded")
 			revokedSerials, err := loadRevokedClientSerials()
 			if err == nil {
 				err = service.ReloadTLS(cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile, revokedSerials)
@@ -128,7 +138,7 @@ func runContextWithTLSReload(logger *slog.Logger, ctx context.Context, reloadSig
 				logger.Error("NekoDB TLS reload rejected", "error", err.Error())
 				continue
 			}
-			logger.Info("NekoDB TLS identity and trust policy reloaded")
+			logger.Info("NekoDB TLS identity, trust policy, and principal policy reloaded")
 		}
 	}
 

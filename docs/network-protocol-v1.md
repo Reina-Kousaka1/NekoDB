@@ -415,18 +415,24 @@ connection setup, the client returns `ErrTLSIdentityChanged` before writing a
 request, and it never retries automatically.
 
 On non-Windows systems, the standalone daemon handles `SIGHUP` by reloading
-the configured server certificate/key, client CA bundle, and client
-revocation policy. Revocation serials can come from either
+the bounded principal policy from `NEKODB_PRINCIPALS_FILE`, followed by the
+configured server certificate/key, client CA bundle, and client revocation
+policy. Each candidate is validated before its corresponding state is
+replaced. An invalid principal policy leaves the previous authorization map
+active; an invalid TLS candidate leaves the previous TLS generation active.
+The principal change applies to the next request, including requests on an
+already established TLS connection. A request already dispatched with its
+previous policy snapshot may finish under that snapshot. Revocation serials can come from either
 `NEKODB_REVOKED_CLIENT_SERIALS` (comma-separated) or
 `NEKODB_REVOKED_CLIENT_SERIALS_FILE` (absolute path to a bounded, newline-
 separated file); configuring both is rejected. Replace certificate and policy
-files atomically before signaling. An invalid replacement is rejected while
-the active TLS state remains in use. On Windows, restart the daemon to apply
-TLS file changes. Existing connections are not interrupted, so revocation
-takes effect on new handshakes; retire established connections separately if
-needed. This is not an automated certificate issuance, zero-downtime, or
-production-readiness claim. The client must independently call its `ReloadTLS`
-method to trust a changed server CA or use a replacement client identity.
+files atomically before signaling. On Windows, restart the daemon to apply
+policy and TLS file changes. Existing connections are not interrupted, so
+certificate revocation takes effect on new handshakes; retire established
+connections separately if needed. This is not an automated certificate
+issuance, zero-downtime, or production-readiness claim. The client must
+independently call its `ReloadTLS` method to trust a changed server CA or use a
+replacement client identity.
 
 The server library, daemon entry point, and multi-architecture container build
 definition exist, but there is no TLS certificate provisioning tool, persistent

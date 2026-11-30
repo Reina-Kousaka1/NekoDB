@@ -319,9 +319,11 @@ There is no certificate provisioning, automated key rotation, physical
 active-WAL pruning, or external rollback trust anchor. The server library
 and official Go client expose validated in-process TLS identity reloads. On
 non-Windows systems, the standalone daemon also handles `SIGHUP` by reloading
-its configured server certificate/key, client CA bundle, and client revocation
-list; Windows still requires a controlled restart because it has no equivalent
-signal handler here. Revocation can be supplied as a comma-separated
+its principal policy, server certificate/key, client CA bundle, and client
+revocation list; Windows still requires a controlled restart because it has no
+equivalent signal handler here. Principal policy changes apply to the next
+request, including on an established connection; requests already dispatched
+with an earlier policy snapshot may finish. Revocation can be supplied as a comma-separated
 `NEKODB_REVOKED_CLIENT_SERIALS` value or an absolute
 `NEKODB_REVOKED_CLIENT_SERIALS_FILE` path, but not both. The file is read as
 bounded newline-separated serials on each reload, allowing operators to stage
