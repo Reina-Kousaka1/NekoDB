@@ -253,8 +253,11 @@ fuzzing or recovery qualification under hardware failures.
 
 There is a multi-architecture Dockerfile, local Neko-Tori Compose stack, and
 CI image build, but no published package or local Docker runtime verification.
-There is no certificate provisioning or live rotation, MVCC, physical WAL or
-receipt pruning, or external rollback trust anchor. The daemon has an opt-in
+There is no certificate provisioning, daemon-triggered TLS reload, automated
+key rotation, MVCC, physical WAL or receipt pruning, or external rollback trust
+anchor. The server library and official Go client expose validated in-process
+TLS identity reloads, but the standalone daemon does not yet wire a safe reload
+trigger. The daemon has an opt-in
 scheduled compact-backup worker; after a verified generation is published, it
 can compact the active WAL at a bounded configurable threshold. It is disabled
 unless an existing backup directory is configured. Backup generation
@@ -276,8 +279,8 @@ header and frames; strict replay; sync before acknowledgment; unknown commit
 outcomes poison the handle; bounded record/file/key/receipt sizes; read-set
 validation for successful and rejected transactions; and no plaintext
 fallback. Remaining high-risk gaps include network-filesystem lock semantics,
-key provisioning and file permissions, WAL and receipt pruning, live
-certificate rotation, sustained protocol and WAL-recovery fuzzing, server
+key provisioning and file permissions, WAL and receipt pruning, daemon
+integration for live TLS reload, automated key rotation, sustained protocol and WAL-recovery fuzzing, server
 lifecycle packaging, and recovery qualification under hardware failures.
 Active compaction uses an atomic same-directory replacement and stable sidecar
 lock, but older binaries do not honor that lock and must be stopped before the

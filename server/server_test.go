@@ -1039,6 +1039,19 @@ func TestReloadTLSPublishesVerifiedIdentityAndKeepsOldStateOnFailure(t *testing.
 			t.Errorf("serve: %v", err)
 		}
 	})
+	database, err := client.New(client.Config{Address: listener.Addr().String(), ServerName: "nekodb.test",
+		CAFile: certs.caFile, ClientCert: certs.clientCert, ClientKey: certs.clientKey, Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	requestHealth := func(requestID string) error {
+		_, err := database.Do(context.Background(), v1.Request{Version: v1.Version, RequestID: requestID, Operation: "health"})
+		return err
+	}
+	if err := requestHealth("client-before-rotation"); err != nil {
+		t.Fatalf("initial official client request: %v", err)
+	}
 
 	serverLeaf := func() *x509.Certificate {
 		t.Helper()
@@ -1152,6 +1165,12 @@ func TestReloadTLSPublishesVerifiedIdentityAndKeepsOldStateOnFailure(t *testing.
 	if !healthWorks(certs.clientCert, certs.clientKey, certs.caFile) || !healthWorks(rotatedClientCert, rotatedClientKey, certs.caFile) {
 		t.Fatal("overlapping client CA bundle did not accept both certificate generations")
 	}
+	if err := database.ReloadTLS(certs.caFile, rotatedClientCert, rotatedClientKey); err != nil {
+		t.Fatalf("rotate official client certificate: %v", err)
+	}
+	if err := requestHealth("client-after-rotation"); err != nil {
+		t.Fatalf("official client could not use its rotated identity: %v", err)
+	}
 	if err := server.ReloadTLS(rotatedCert, rotatedKey, rotatedClientCA.caFile, nil); err != nil {
 		t.Fatalf("remove old client CA after overlap: %v", err)
 	}
@@ -1173,6 +1192,12 @@ func TestReloadTLSPublishesVerifiedIdentityAndKeepsOldStateOnFailure(t *testing.
 	if err := server.ReloadTLS(rotatedCert, rotatedKey, rotatedClientCA.caFile,
 		[]string{rotatedClientParsed.SerialNumber.Text(16)}); err != nil {
 		t.Fatalf("reload revocation policy: %v", err)
+	}
+	if err := database.ReloadTLS(certs.caFile, rotatedClientCert, rotatedClientKey); err != nil {
+		t.Fatalf("refresh client connection generation after revocation: %v", err)
+	}
+	if requestHealth("client-after-revocation") == nil {
+		t.Fatal("official client received a response after its certificate was revoked")
 	}
 	if healthWorks(rotatedClientCert, rotatedClientKey, certs.caFile) {
 		t.Fatal("revoked client certificate received a protocol response")

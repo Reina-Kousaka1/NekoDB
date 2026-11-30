@@ -331,13 +331,19 @@ respective PEM limits are 64 KiB, 64 KiB, and 1 MiB.
 For CA rollover, first load an overlap bundle containing old and new roots,
 issue and deploy replacement client certificates, then load a bundle containing
 only the new root and revoke any remaining old client serials. Server
-certificate rollover can use the same staged-file approach. The daemon command
-does not yet expose an operating-system signal or administrative endpoint for
-invoking `ReloadTLS`; an embedding application must call the method, while the
-standalone daemon still requires controlled restart to apply changed TLS files.
-The Go client also loads its client certificate at construction; replace the
-client instance under application-level coordination to rotate that identity.
-This library capability is not a zero-downtime or production-readiness claim.
+certificate rollover can use the same staged-file approach. The official Go
+client's `ReloadTLS` validates and swaps the server trust roots and client
+identity, then closes idle connections from the old generation. In-flight
+requests may complete on their original authenticated connection; that
+connection is not reused afterwards. If identity rotation races with a new
+connection setup, the client returns `ErrTLSIdentityChanged` before writing a
+request, and it never retries automatically.
+
+The daemon command does not yet expose an operating-system signal or
+administrative endpoint for invoking the server's `ReloadTLS`; an embedding
+application must call the method, while the standalone daemon still requires
+controlled restart to apply changed TLS files. This library capability is not
+a zero-downtime or production-readiness claim.
 
 The server library, daemon entry point, and multi-architecture container build
 definition exist, but there is no TLS certificate provisioning tool, persistent
