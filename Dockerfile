@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
-ARG GO_IMAGE=golang:1.27.4-bookworm
-ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian13:nonroot
+ARG GO_IMAGE=golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
+ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS build
 ARG TARGETOS

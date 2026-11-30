@@ -306,6 +306,10 @@ fuzzing or recovery qualification under hardware failures.
 
 There is a multi-architecture Dockerfile, local Neko-Tori Compose stack, and
 CI image build, but no published package or local Docker runtime verification.
+The Go 1.27.4 Bookworm build image and Distroless Debian 13 nonroot runtime are
+pinned by verified OCI index digest; both indexes include Linux AMD64 and
+ARM64. Updating either base requires reviewing the version tag and its new
+multi-architecture digest together, then passing the Docker build CI.
 There is no certificate provisioning, automated key rotation, physical
 active-WAL pruning, or external rollback trust anchor. The server library
 and official Go client expose validated in-process TLS identity reloads. On
