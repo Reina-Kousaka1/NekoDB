@@ -23,6 +23,24 @@ jobs:
           cache: true
       - run: go test -race ./...
         if: runner.os != 'Windows'
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: true
+          install: mingw-w64-ucrt-x86_64-gcc
+      - name: Add UCRT64 compiler to PATH
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        run: Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:MSYS2_LOCATION 'ucrt64\bin')
+      - run: go test -race ./...
+        if: runner.os == 'Windows'
+        env:
+          CGO_ENABLED: '1'
+          CC: gcc
       - run: go test ./...
       - run: go vet ./...
       - run: go build ./...
