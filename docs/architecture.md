@@ -229,6 +229,12 @@ power, controller, filesystem, or media failure. A write or sync error after
 append begins leaves the outcome unknown; that handle is poisoned and must be
 reopened before a retry. Recovery rejects partial, reordered, oversized,
 unauthenticated, or malformed records rather than silently truncating data.
+The storage test suite also starts a child process, commits a synthetic economy
+record, exits immediately after the durable acknowledgment without closing the
+store, then reopens the file and verifies both the committed state and
+idempotent replay. This covers abrupt process exit after acknowledgment; it is
+not a simulated power loss, forced termination during a write, or a storage
+device failure test.
 
 The initial store is capped at 256 MiB, individual transaction frames at 8
 MiB, live keys at 250,000, and active idempotency receipts at 100,000. Permanent

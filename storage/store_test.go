@@ -1029,6 +1029,62 @@ func TestCrossProcessStoreLock(t *testing.T) {
 	}
 }
 
+func TestProcessCrashPreservesAcknowledgedCommit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "crash-recovery.wal")
+	command := exec.Command(os.Args[0], "-test.run=^TestProcessCrashHelper$")
+	command.Env = append(os.Environ(), "NEKODB_CRASH_HELPER=1", "NEKODB_CRASH_PATH="+path)
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("crash helper failed: %v; output=%q", err, output)
+	}
+	if !strings.Contains(string(output), "ACKNOWLEDGED_SEQUENCE=1") {
+		t.Fatalf("crash helper did not acknowledge its durable commit: %q", output)
+	}
+
+	reopened, err := Open(path, testKey())
+	if err != nil {
+		t.Fatalf("reopen after abrupt process exit: %v", err)
+	}
+	defer reopened.Close()
+	for key, want := range map[string]string{"wallet/guild-1/user-1": "125", "ledger/entry-1": "credited"} {
+		value, exists, err := reopened.Get(key)
+		if err != nil || !exists || string(value) != want {
+			t.Fatalf("recovered %s=%q exists=%v err=%v, want %q", key, value, exists, err, want)
+		}
+	}
+	replay, err := reopened.Commit("crash-acknowledged-transaction", []Mutation{
+		{Key: "wallet/guild-1/user-1", Value: []byte("125")},
+		{Key: "ledger/entry-1", Value: []byte("credited")},
+	})
+	if err != nil || !replay.Duplicate || replay.Sequence != 1 {
+		t.Fatalf("replay after abrupt process exit=%+v err=%v", replay, err)
+	}
+}
+
+// TestProcessCrashHelper exits immediately after Commit has synced and
+// acknowledged the transaction. The parent process then verifies recovery and
+// idempotent replay without relying on the child's deferred cleanup.
+func TestProcessCrashHelper(t *testing.T) {
+	if os.Getenv("NEKODB_CRASH_HELPER") != "1" {
+		return
+	}
+	store, err := Open(os.Getenv("NEKODB_CRASH_PATH"), testKey())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "OPEN_FAILED")
+		os.Exit(2)
+	}
+	receipt, err := store.Commit("crash-acknowledged-transaction", []Mutation{
+		{Key: "wallet/guild-1/user-1", Value: []byte("125")},
+		{Key: "ledger/entry-1", Value: []byte("credited")},
+	})
+	if err != nil || receipt.Sequence != 1 || receipt.Duplicate {
+		fmt.Fprintln(os.Stderr, "COMMIT_FAILED")
+		os.Exit(3)
+	}
+	fmt.Println("ACKNOWLEDGED_SEQUENCE=1")
+	os.Exit(0)
+}
+
 func TestConcurrentFirstOpenPublishesOneCompleteStore(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "concurrent.wal")
 	const workers = 12
