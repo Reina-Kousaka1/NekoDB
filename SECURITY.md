@@ -8,16 +8,20 @@
   application URI SAN identity, explicit operation and namespace grants, and
   bounded connection/rate limits. There is no plaintext or bearer-token
   fallback.
-- Client certificate serial revocation is configured at process start. Live
-  certificate/policy reload and automated rotation are not implemented.
+- On non-Windows systems, the daemon can reload its server certificate/key,
+  client CA bundle, and client revocation list after `SIGHUP`; Windows requires
+  a controlled restart. This does not reload principal policy or automate
+  certificate issuance/rotation, and existing connections remain active.
 - Derived keys remain in process memory. Go does not promise secure
   zeroization of cryptographic library state.
 - The encrypted WAL fails closed on corruption and has no repair mode.
 - The WAL uses a cross-process OS lock on Windows and Unix. Do not rely on its
-  behavior over unvalidated network filesystems. Full-WAL encrypted standalone
-  backups and restore are implemented, but compact snapshots, retention,
-  compaction, and master-key rotation are not. Do not use production data with
-  this development version.
+  behavior over unvalidated network filesystems. Full-WAL and compact encrypted
+  standalone backups, verified backup generations with bounded retention,
+  offline compact/rekey copies, and gated active compaction are implemented.
+  Compact copies do not preserve superseded raw WAL frames; active WAL pruning
+  and automated master-key rotation are not implemented. Do not use production
+  data with this development version.
 - AES-GCM and HKDF come from Go's standard cryptography packages; NekoDB does
   not implement cryptographic primitives.
 
