@@ -90,6 +90,24 @@ func TestBankCommandFieldsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestWeightedRewardOutcomeResponseRoundTrip(t *testing.T) {
+	response := Response{Version: Version, RequestID: "fishing-result", OK: true, CommandResult: &CommandResult{
+		Name: "fishing", DefinitionVersion: 3, Kind: "economy.fishing.v1", Duplicate: true,
+		Reward: &RewardResult{Kind: "fishing", GuildID: "123456789012345678", UserID: "223456789012345678",
+			Amount: 20, OutcomeID: "moon-carp", OutcomeName: "Moon Carp", Balance: 25,
+			ClaimedAt: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC), DefinitionVersion: 2}}}
+	var frame bytes.Buffer
+	if err := WriteResponse(&frame, response); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadResponse(&frame)
+	if err != nil || decoded.CommandResult == nil || decoded.CommandResult.Reward == nil ||
+		decoded.CommandResult.Reward.OutcomeID != "moon-carp" || decoded.CommandResult.Reward.OutcomeName != "Moon Carp" ||
+		decoded.CommandResult.Reward.Amount != 20 || !decoded.CommandResult.Duplicate {
+		t.Fatalf("decoded weighted reward=%+v err=%v", decoded.CommandResult, err)
+	}
+}
+
 func TestModmailOutboxFieldsRoundTripAndAreBounded(t *testing.T) {
 	request := Request{Version: Version, RequestID: "outbox-1", Operation: "command-execute", Command: "modmail-outbox",
 		Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678", ModmailAction: "enqueue",

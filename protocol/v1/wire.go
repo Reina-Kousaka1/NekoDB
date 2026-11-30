@@ -519,6 +519,8 @@ type RewardResult struct {
 	GuildID           string    `json:"guild_id"`
 	UserID            string    `json:"user_id"`
 	Amount            int64     `json:"amount"`
+	OutcomeID         string    `json:"outcome_id,omitempty"`
+	OutcomeName       string    `json:"outcome_name,omitempty"`
 	Balance           int64     `json:"balance"`
 	ClaimedAt         time.Time `json:"claimed_at"`
 	DefinitionVersion uint64    `json:"definition_version,omitempty"`

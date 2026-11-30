@@ -840,7 +840,8 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		}
 		if result.Reward != nil {
 			response.CommandResult.Reward = &v1.RewardResult{Kind: result.Reward.Kind, GuildID: result.Reward.GuildID,
-				UserID: result.Reward.UserID, Amount: result.Reward.Amount, Balance: result.Reward.Balance,
+				UserID: result.Reward.UserID, Amount: result.Reward.Amount, OutcomeID: result.Reward.OutcomeID,
+				OutcomeName: result.Reward.OutcomeName, Balance: result.Reward.Balance,
 				ClaimedAt: result.Reward.ClaimedAt, DefinitionVersion: result.Reward.DefinitionVersion}
 		}
 		if result.Profile != nil {
