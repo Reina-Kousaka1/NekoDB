@@ -467,7 +467,8 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		CareerSwitchCooldownMS: int64(24 * time.Hour / time.Millisecond), Careers: []v1.CareerTrack{
 			{Code: "ballet", Name: "Ballet", Actions: []v1.CareerAction{
 				{Code: "class", Name: "Ballet class", Experience: 100, Reward: 20, CooldownMS: 60_000},
-				{Code: "showcase", Name: "Royal showcase", Experience: 10, Reward: 5, CooldownMS: 60_000, RequiredLevel: 2},
+				{Code: "showcase", Name: "Royal showcase", Experience: 10, Reward: 5, CooldownMS: 60_000, RequiredLevel: 2,
+					Prerequisites: []v1.CareerPrerequisite{{CareerCode: "ballet", ActionCode: "class"}}},
 			}},
 			{Code: "volleyball", Name: "Volleyball", Actions: []v1.CareerAction{{Code: "court-practice", Name: "Court practice", Experience: 12, Reward: 15, CooldownMS: 60_000}}},
 			{Code: "cheer", Name: "Cheer", Actions: []v1.CareerAction{{Code: "squad-practice", Name: "Squad practice", Experience: 8, Reward: 10, CooldownMS: 60_000}}},
@@ -494,6 +495,11 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		len(careerProfile.CommandResult.CareerProfile.Careers) != 3 {
 		t.Fatalf("career profile over mTLS=%+v", careerProfile)
 	}
+	lockedShowcaseProfile := careerProfile.CommandResult.CareerProfile.Careers[0].Actions[1]
+	if lockedShowcaseProfile.PrerequisitesMet || len(lockedShowcaseProfile.MissingPrerequisites) != 1 ||
+		lockedShowcaseProfile.MissingPrerequisites[0] != (v1.CareerPrerequisite{CareerCode: "ballet", ActionCode: "class"}) {
+		t.Fatalf("missing prerequisite not exposed in protocol profile: %+v", lockedShowcaseProfile)
+	}
 	careerSelected := careerCall(v1.Request{RequestID: "career-select", CareerAction: "select", CareerCode: "ballet", IdempotencyKey: "career-select"})
 	if !careerSelected.OK || careerSelected.CommandResult == nil || careerSelected.CommandResult.Career == nil ||
 		careerSelected.CommandResult.Career.CareerCode != "ballet" {
@@ -518,6 +524,7 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	careerUnlockedProfile := careerCall(v1.Request{RequestID: "career-profile-unlocked", CareerAction: "profile"})
 	if !careerUnlockedProfile.OK || careerUnlockedProfile.CommandResult.CareerProfile.Careers[0].Level != 2 ||
 		careerUnlockedProfile.CommandResult.CareerProfile.Careers[0].Actions[1].RequiredLevel != 2 ||
+		!careerUnlockedProfile.CommandResult.CareerProfile.Careers[0].Actions[1].PrerequisitesMet ||
 		!careerUnlockedProfile.CommandResult.CareerProfile.Careers[0].Actions[1].Available {
 		t.Fatalf("career unlock profile=%+v", careerUnlockedProfile)
 	}

@@ -191,13 +191,20 @@ type CareerTrack struct {
 
 // CareerAction defines one configured career activity.
 type CareerAction struct {
-	Code           string `json:"code"`
-	Name           string `json:"name"`
-	Experience     int64  `json:"experience"`
-	Reward         int64  `json:"reward"`
-	CooldownMS     int64  `json:"cooldown_ms"`
-	RequiredLevel  uint64 `json:"required_level,omitempty"`
-	RequiredItemID string `json:"required_item_id,omitempty"`
+	Code           string               `json:"code"`
+	Name           string               `json:"name"`
+	Experience     int64                `json:"experience"`
+	Reward         int64                `json:"reward"`
+	CooldownMS     int64                `json:"cooldown_ms"`
+	RequiredLevel  uint64               `json:"required_level,omitempty"`
+	RequiredItemID string               `json:"required_item_id,omitempty"`
+	Prerequisites  []CareerPrerequisite `json:"prerequisites,omitempty"`
+}
+
+// CareerPrerequisite names a completed action required by another action.
+type CareerPrerequisite struct {
+	CareerCode string `json:"career_code"`
+	ActionCode string `json:"action_code"`
 }
 
 type TransformationVariant struct {
@@ -370,17 +377,20 @@ type CareerProgress struct {
 
 // CareerActionProgress reports an activity's configured reward and cooldown.
 type CareerActionProgress struct {
-	Code                string `json:"code"`
-	Name                string `json:"name"`
-	Experience          int64  `json:"experience"`
-	Reward              int64  `json:"reward"`
-	RequiredLevel       uint64 `json:"required_level"`
-	RequiredItemID      string `json:"required_item_id,omitempty"`
-	ItemEquipped        bool   `json:"item_equipped"`
-	Unlocked            bool   `json:"unlocked"`
-	CooldownMS          int64  `json:"cooldown_ms"`
-	CooldownRemainingMS int64  `json:"cooldown_remaining_ms,omitempty"`
-	Available           bool   `json:"available"`
+	Code                 string               `json:"code"`
+	Name                 string               `json:"name"`
+	Experience           int64                `json:"experience"`
+	Reward               int64                `json:"reward"`
+	RequiredLevel        uint64               `json:"required_level"`
+	RequiredItemID       string               `json:"required_item_id,omitempty"`
+	Prerequisites        []CareerPrerequisite `json:"prerequisites,omitempty"`
+	MissingPrerequisites []CareerPrerequisite `json:"missing_prerequisites,omitempty"`
+	PrerequisitesMet     bool                 `json:"prerequisites_met"`
+	ItemEquipped         bool                 `json:"item_equipped"`
+	Unlocked             bool                 `json:"unlocked"`
+	CooldownMS           int64                `json:"cooldown_ms"`
+	CooldownRemainingMS  int64                `json:"cooldown_remaining_ms,omitempty"`
+	Available            bool                 `json:"available"`
 }
 
 // CareerResult is the committed result of selecting a career or practicing.

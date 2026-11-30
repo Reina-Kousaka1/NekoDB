@@ -1885,9 +1885,13 @@ func commandCareers(values []v1.CareerTrack) []command.CareerTrack {
 	for i, track := range values {
 		result[i] = command.CareerTrack{Code: track.Code, Name: track.Name, Actions: make([]command.CareerAction, len(track.Actions))}
 		for j, action := range track.Actions {
+			prerequisites := make([]command.CareerPrerequisite, len(action.Prerequisites))
+			for k, prerequisite := range action.Prerequisites {
+				prerequisites[k] = command.CareerPrerequisite{CareerCode: prerequisite.CareerCode, ActionCode: prerequisite.ActionCode}
+			}
 			result[i].Actions[j] = command.CareerAction{Code: action.Code, Name: action.Name,
 				Experience: action.Experience, Reward: action.Reward, CooldownMS: action.CooldownMS,
-				RequiredLevel: action.RequiredLevel, RequiredItemID: action.RequiredItemID}
+				RequiredLevel: action.RequiredLevel, RequiredItemID: action.RequiredItemID, Prerequisites: prerequisites}
 		}
 	}
 	return result
@@ -1903,9 +1907,18 @@ func careerProfileToProtocol(profile *economy.CareerProfile) *v1.CareerProfile {
 		result.Careers[i] = v1.CareerProgress{Code: track.Code, Name: track.Name, Experience: track.Experience,
 			Level: track.Level, Selected: track.Selected, Actions: make([]v1.CareerActionProgress, len(track.Actions))}
 		for j, action := range track.Actions {
+			prerequisites := make([]v1.CareerPrerequisite, len(action.Prerequisites))
+			for k, prerequisite := range action.Prerequisites {
+				prerequisites[k] = v1.CareerPrerequisite{CareerCode: prerequisite.CareerCode, ActionCode: prerequisite.ActionCode}
+			}
+			missingPrerequisites := make([]v1.CareerPrerequisite, len(action.MissingPrerequisites))
+			for k, prerequisite := range action.MissingPrerequisites {
+				missingPrerequisites[k] = v1.CareerPrerequisite{CareerCode: prerequisite.CareerCode, ActionCode: prerequisite.ActionCode}
+			}
 			result.Careers[i].Actions[j] = v1.CareerActionProgress{Code: action.Code, Name: action.Name,
 				Experience: action.Experience, Reward: action.Reward, RequiredLevel: action.RequiredLevel,
-				RequiredItemID: action.RequiredItemID, ItemEquipped: action.ItemEquipped, Unlocked: action.Unlocked,
+				RequiredItemID: action.RequiredItemID, Prerequisites: prerequisites, MissingPrerequisites: missingPrerequisites,
+				PrerequisitesMet: action.PrerequisitesMet, ItemEquipped: action.ItemEquipped, Unlocked: action.Unlocked,
 				CooldownMS:          action.Cooldown.Milliseconds(),
 				CooldownRemainingMS: action.CooldownRemaining.Milliseconds(), Available: action.Available}
 		}

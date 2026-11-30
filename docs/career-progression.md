@@ -12,14 +12,22 @@ progression.
 
 Career actions may set `required_level` (from 1 through 1,000,000). An omitted
 or zero value means level 1 for compatibility. An action may also require a
-`required_item_id` to be owned and currently equipped in this guild. NekoDB
-includes both requirements in the profile and rejects locked actions before
-any wallet, XP, cooldown, ledger, or receipt write. The level and equipment
-checks share the serializable practice transaction, so concurrent progress or
-wardrobe changes cannot bypass either requirement.
+`required_item_id` to be owned and currently equipped in this guild. Actions
+may additionally list up to eight `prerequisites`, each naming a completed
+`career_code` and `action_code`. References must resolve within the same
+versioned definition, cannot point to the action itself, and the complete graph
+must be acyclic.
 
-These are bounded level and equipped-item gates; they are not a general
-prerequisite graph or a complete port of the legacy career progression system.
+NekoDB returns missing prerequisites in the career profile and rejects locked
+actions before any wallet, XP, cooldown, ledger, or receipt write. The level,
+equipment, and prerequisite checks share the serializable practice transaction;
+progress in another career cannot be observed half-committed or bypassed by
+concurrent requests. A prerequisite means the referenced action has completed
+at least once in that guild and member's career history. Switching careers
+does not erase completion records.
+
+These are bounded data-only progression rules, not a complete port of the
+legacy career system. There is no arbitrary script or expression evaluation.
 
 The network contract and field definitions are documented in
 [`network-protocol-v1.md`](network-protocol-v1.md#career-progression).

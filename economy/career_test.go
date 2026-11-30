@@ -145,6 +145,95 @@ func TestConcurrentCareerPracticeWithSameIdempotencyKeyCreditsOnce(t *testing.T)
 	}
 }
 
+func TestCareerPrerequisiteGraphAcrossTracksIsAtomicAndPersistent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "career-prerequisites.wal")
+	key := []byte("0123456789abcdef0123456789abcdef")
+	store, err := storage.Open(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	engine, err := NewScopedWithClock(store, DailyConfig{Reward: 1, Cooldown: time.Minute}, "nekotori\x00economy",
+		func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := careerTestConfig()
+	config.SwitchCooldown = time.Minute
+	config.Tracks[0].Actions[0].Prerequisites = []CareerPrerequisite{{CareerCode: "volleyball", ActionCode: "practice"}}
+	if err := ValidateCareerConfig(config); err != nil {
+		t.Fatalf("valid cross-career prerequisite rejected: %v", err)
+	}
+	if _, err := engine.SelectCareer("guild", "member", "ballet", "select-ballet", config); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.PracticeCareer("guild", "member", "class", "locked-practice", config); !errors.Is(err, ErrCareerActionLocked) {
+		t.Fatalf("practice before prerequisite=%v", err)
+	}
+	profile, err := engine.CareerSnapshot("guild", "member", config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked := profile.Careers[0].Actions[0]
+	if locked.Unlocked || locked.Available || locked.PrerequisitesMet || len(locked.MissingPrerequisites) != 1 ||
+		locked.MissingPrerequisites[0] != (CareerPrerequisite{CareerCode: "volleyball", ActionCode: "practice"}) {
+		t.Fatalf("locked profile does not expose missing prerequisite: %+v", locked)
+	}
+
+	now = now.Add(time.Minute)
+	if _, err := engine.SelectCareer("guild", "member", "volleyball", "select-volleyball", config); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.PracticeCareer("guild", "member", "practice", "practice-volleyball", config); err != nil {
+		t.Fatalf("complete prerequisite: %v", err)
+	}
+	now = now.Add(time.Minute)
+	if _, err := engine.SelectCareer("guild", "member", "ballet", "select-ballet-again", config); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.PracticeCareer("guild", "member", "class", "practice-ballet", config); err != nil {
+		t.Fatalf("practice after prerequisite: %v", err)
+	}
+	profile, err = engine.CareerSnapshot("guild", "member", config)
+	if err != nil || !profile.Careers[0].Actions[0].PrerequisitesMet || len(profile.Careers[0].Actions[0].MissingPrerequisites) != 0 {
+		t.Fatalf("unlocked profile=%+v err=%v", profile, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = storage.Open(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	engine, err = NewScopedWithClock(store, DailyConfig{Reward: 1, Cooldown: time.Minute}, "nekotori\x00economy",
+		func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err = engine.CareerSnapshot("guild", "member", config)
+	if err != nil || !profile.Careers[0].Actions[0].PrerequisitesMet {
+		t.Fatalf("prerequisite state after reopen=%+v err=%v", profile, err)
+	}
+	if report, err := engine.ReconcileWallet("guild", "member"); err != nil || !report.Consistent || report.LedgerEntries != 2 {
+		t.Fatalf("ledger after prerequisite actions=%+v err=%v", report, err)
+	}
+}
+
+func TestCareerPrerequisiteGraphRejectsMissingReferencesAndCycles(t *testing.T) {
+	config := careerTestConfig()
+	config.Tracks[0].Actions[0].Prerequisites = []CareerPrerequisite{{CareerCode: "missing", ActionCode: "action"}}
+	if err := ValidateCareerConfig(config); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("missing prerequisite reference accepted: %v", err)
+	}
+	config = careerTestConfig()
+	config.Tracks[0].Actions[0].Prerequisites = []CareerPrerequisite{{CareerCode: "volleyball", ActionCode: "practice"}}
+	config.Tracks[1].Actions[0].Prerequisites = []CareerPrerequisite{{CareerCode: "ballet", ActionCode: "class"}}
+	if err := ValidateCareerConfig(config); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("cyclic prerequisite graph accepted: %v", err)
+	}
+}
+
 func TestCareerConfigurationRejectsUnsafeAndUnboundedValues(t *testing.T) {
 	config := careerTestConfig()
 	if err := ValidateCareerConfig(config); err != nil {

@@ -117,6 +117,24 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 	}
 }
 
+func TestCareerDefinitionValidatesCrossCareerPrerequisiteGraph(t *testing.T) {
+	definition := Definition{Name: "career", Version: 1, Kind: KindCareer, Enabled: true,
+		CareerSwitchCooldownMS: 60_000,
+		Careers: []CareerTrack{
+			{Code: "ballet", Name: "Ballet", Actions: []CareerAction{{Code: "class", Name: "Ballet class", Experience: 10,
+				CooldownMS: 60_000}, {Code: "showcase", Name: "Royal showcase", Experience: 20, CooldownMS: 60_000,
+				Prerequisites: []CareerPrerequisite{{CareerCode: "cheer", ActionCode: "practice"}}}}},
+			{Code: "cheer", Name: "Cheer", Actions: []CareerAction{{Code: "practice", Name: "Squad practice", Experience: 10, CooldownMS: 60_000}}},
+		}}
+	if err := ValidateDefinition(definition); err != nil {
+		t.Fatalf("valid cross-career prerequisites rejected: %v", err)
+	}
+	definition.Careers[1].Actions[0].Prerequisites = []CareerPrerequisite{{CareerCode: "ballet", ActionCode: "showcase"}}
+	if err := ValidateDefinition(definition); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("cyclic career prerequisites accepted: %v", err)
+	}
+}
+
 func TestWeightedEconomyGamesPersistOutcomeAndEnforceGuildScopedCooldowns(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "weighted-games.wal")
 	store := openCommandStore(t, path)

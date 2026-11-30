@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	maxCareerTracks  = 3
-	maxCareerActions = 8
+	maxCareerTracks        = 3
+	maxCareerActions       = 8
+	maxCareerPrerequisites = 8
 )
 
 var (
@@ -34,6 +35,14 @@ type CareerActionConfig struct {
 	Cooldown       time.Duration
 	RequiredLevel  uint64
 	RequiredItemID string
+	Prerequisites  []CareerPrerequisite
+}
+
+// CareerPrerequisite identifies a practice action that must already be
+// completed before another action can be used.
+type CareerPrerequisite struct {
+	CareerCode string `json:"career_code"`
+	ActionCode string `json:"action_code"`
 }
 
 // CareerTrackConfig defines one career and its available practice actions.
@@ -62,17 +71,20 @@ type CareerProgress struct {
 
 // CareerActionProgress reports configured rewards and the remaining cooldown.
 type CareerActionProgress struct {
-	Code              string        `json:"code"`
-	Name              string        `json:"name"`
-	Experience        int64         `json:"experience"`
-	Reward            int64         `json:"reward"`
-	RequiredLevel     uint64        `json:"required_level"`
-	RequiredItemID    string        `json:"required_item_id,omitempty"`
-	ItemEquipped      bool          `json:"item_equipped"`
-	Unlocked          bool          `json:"unlocked"`
-	Cooldown          time.Duration `json:"cooldown"`
-	CooldownRemaining time.Duration `json:"cooldown_remaining"`
-	Available         bool          `json:"available"`
+	Code                 string               `json:"code"`
+	Name                 string               `json:"name"`
+	Experience           int64                `json:"experience"`
+	Reward               int64                `json:"reward"`
+	RequiredLevel        uint64               `json:"required_level"`
+	RequiredItemID       string               `json:"required_item_id,omitempty"`
+	Prerequisites        []CareerPrerequisite `json:"prerequisites,omitempty"`
+	MissingPrerequisites []CareerPrerequisite `json:"missing_prerequisites,omitempty"`
+	PrerequisitesMet     bool                 `json:"prerequisites_met"`
+	ItemEquipped         bool                 `json:"item_equipped"`
+	Unlocked             bool                 `json:"unlocked"`
+	Cooldown             time.Duration        `json:"cooldown"`
+	CooldownRemaining    time.Duration        `json:"cooldown_remaining"`
+	Available            bool                 `json:"available"`
 }
 
 // CareerProfile is one consistent guild-scoped view of a member's careers.
@@ -125,6 +137,7 @@ func ValidateCareerConfig(config CareerConfig) error {
 		return ErrInvalidRequest
 	}
 	seenTracks := make(map[string]struct{}, len(config.Tracks))
+	actionsByTrack := make(map[string]map[string]struct{}, len(config.Tracks))
 	for _, track := range config.Tracks {
 		if !safeID.MatchString(track.Code) || !safeCareerName(track.Name) || len(track.Actions) == 0 || len(track.Actions) > maxCareerActions {
 			return ErrInvalidRequest
@@ -137,7 +150,7 @@ func ValidateCareerConfig(config CareerConfig) error {
 		for _, action := range track.Actions {
 			if !safeID.MatchString(action.Code) || !safeCareerName(action.Name) || action.Experience <= 0 || action.Reward < 0 || action.RequiredLevel > 1_000_000 ||
 				(action.RequiredItemID != "" && !safeID.MatchString(action.RequiredItemID)) ||
-				action.Cooldown < time.Minute || action.Cooldown > maxCooldown {
+				action.Cooldown < time.Minute || action.Cooldown > maxCooldown || len(action.Prerequisites) > maxCareerPrerequisites {
 				return ErrInvalidRequest
 			}
 			if _, exists := seenActions[action.Code]; exists {
@@ -145,8 +158,58 @@ func ValidateCareerConfig(config CareerConfig) error {
 			}
 			seenActions[action.Code] = struct{}{}
 		}
+		actionsByTrack[track.Code] = seenActions
+	}
+	dependencies := make(map[careerActionRef][]careerActionRef)
+	for _, track := range config.Tracks {
+		for _, action := range track.Actions {
+			node := careerActionRef{CareerCode: track.Code, ActionCode: action.Code}
+			seenPrerequisites := make(map[careerActionRef]struct{}, len(action.Prerequisites))
+			for _, prerequisite := range action.Prerequisites {
+				ref := careerActionRef{CareerCode: prerequisite.CareerCode, ActionCode: prerequisite.ActionCode}
+				if !safeID.MatchString(ref.CareerCode) || !safeID.MatchString(ref.ActionCode) || ref == node {
+					return ErrInvalidRequest
+				}
+				if _, ok := actionsByTrack[ref.CareerCode][ref.ActionCode]; !ok {
+					return ErrInvalidRequest
+				}
+				if _, duplicate := seenPrerequisites[ref]; duplicate {
+					return ErrInvalidRequest
+				}
+				seenPrerequisites[ref] = struct{}{}
+				dependencies[node] = append(dependencies[node], ref)
+			}
+		}
+	}
+	states := make(map[careerActionRef]uint8, len(dependencies))
+	var visit func(careerActionRef) bool
+	visit = func(node careerActionRef) bool {
+		switch states[node] {
+		case 1:
+			return false
+		case 2:
+			return true
+		}
+		states[node] = 1
+		for _, dependency := range dependencies[node] {
+			if !visit(dependency) {
+				return false
+			}
+		}
+		states[node] = 2
+		return true
+	}
+	for node := range dependencies {
+		if !visit(node) {
+			return ErrInvalidRequest
+		}
 	}
 	return nil
+}
+
+type careerActionRef struct {
+	CareerCode string
+	ActionCode string
 }
 
 func safeCareerName(value string) bool {
@@ -189,21 +252,21 @@ func (e *Engine) CareerSnapshot(guildID, userID string, config CareerConfig) (Ca
 				return scanErr
 			}
 		}
+		records := make(map[string]careerProgressRecord, len(config.Tracks))
 		for _, track := range config.Tracks {
-			progress := CareerProgress{Code: track.Code, Name: track.Name, Level: 1,
-				Selected: track.Code == profile.SelectedCode, Actions: make([]CareerActionProgress, 0, len(track.Actions))}
 			key := e.key("career-progress:" + guildID + ":" + userID + ":" + track.Code)
 			var record careerProgressRecord
 			if encoded, exists := tx.Get(key); exists {
-				if json.Unmarshal(encoded, &record) != nil || record.Experience < 0 || len(record.Practiced) > maxCareerActions {
+				if json.Unmarshal(encoded, &record) != nil || !validCareerProgressRecord(track, record) {
 					return storage.ErrCorrupt
 				}
-				for action, at := range record.Practiced {
-					if !safeID.MatchString(action) || at <= 0 || !careerActionConfigured(track, action) {
-						return storage.ErrCorrupt
-					}
-				}
 			}
+			records[track.Code] = record
+		}
+		for _, track := range config.Tracks {
+			record := records[track.Code]
+			progress := CareerProgress{Code: track.Code, Name: track.Name, Level: ExperienceLevel(record.Experience),
+				Selected: track.Code == profile.SelectedCode, Actions: make([]CareerActionProgress, 0, len(track.Actions))}
 			progress.Experience, progress.Level = record.Experience, ExperienceLevel(record.Experience)
 			for _, action := range track.Actions {
 				requiredLevel := action.RequiredLevel
@@ -211,10 +274,17 @@ func (e *Engine) CareerSnapshot(guildID, userID string, config CareerConfig) (Ca
 					requiredLevel = 1
 				}
 				itemEquipped := action.RequiredItemID == "" || equippedItems[action.RequiredItemID]
-				unlocked := progress.Level >= requiredLevel && itemEquipped
+				missingPrerequisites := make([]CareerPrerequisite, 0, len(action.Prerequisites))
+				for _, prerequisite := range action.Prerequisites {
+					if records[prerequisite.CareerCode].Practiced[prerequisite.ActionCode] == 0 {
+						missingPrerequisites = append(missingPrerequisites, prerequisite)
+					}
+				}
+				unlocked := progress.Level >= requiredLevel && itemEquipped && len(missingPrerequisites) == 0
 				actionProgress := CareerActionProgress{Code: action.Code, Name: action.Name, Experience: action.Experience,
 					Reward: action.Reward, RequiredLevel: requiredLevel, RequiredItemID: action.RequiredItemID,
-					ItemEquipped: itemEquipped, Unlocked: unlocked, Cooldown: action.Cooldown,
+					Prerequisites: append([]CareerPrerequisite(nil), action.Prerequisites...), MissingPrerequisites: missingPrerequisites,
+					PrerequisitesMet: len(missingPrerequisites) == 0, ItemEquipped: itemEquipped, Unlocked: unlocked, Cooldown: action.Cooldown,
 					Available: track.Code == profile.SelectedCode && unlocked}
 				if last := record.Practiced[action.Code]; last > 0 {
 					remaining := time.UnixMilli(last).Add(action.Cooldown).Sub(now)
@@ -326,8 +396,27 @@ func (e *Engine) PracticeCareer(guildID, userID, actionCode, requestID string, c
 		progressKey := e.key("career-progress:" + guildID + ":" + userID + ":" + track.Code)
 		var progress careerProgressRecord
 		if encoded, exists := tx.Get(progressKey); exists {
-			if json.Unmarshal(encoded, &progress) != nil || progress.Experience < 0 || len(progress.Practiced) > maxCareerActions {
+			if json.Unmarshal(encoded, &progress) != nil || !validCareerProgressRecord(track, progress) {
 				return nil, storage.ErrCorrupt
+			}
+		}
+		for _, prerequisite := range action.Prerequisites {
+			prerequisiteTrack, ok := findCareer(config, prerequisite.CareerCode)
+			if !ok {
+				return nil, storage.ErrCorrupt
+			}
+			prerequisiteProgress := progress
+			if prerequisite.CareerCode != track.Code {
+				prerequisiteKey := e.key("career-progress:" + guildID + ":" + userID + ":" + prerequisite.CareerCode)
+				prerequisiteProgress = careerProgressRecord{}
+				if encoded, exists := tx.Get(prerequisiteKey); exists {
+					if json.Unmarshal(encoded, &prerequisiteProgress) != nil || !validCareerProgressRecord(prerequisiteTrack, prerequisiteProgress) {
+						return nil, storage.ErrCorrupt
+					}
+				}
+			}
+			if prerequisiteProgress.Practiced[prerequisite.ActionCode] == 0 {
+				return nil, ErrCareerActionLocked
 			}
 		}
 		requiredLevel := action.RequiredLevel
@@ -470,6 +559,18 @@ func careerActionConfigured(track CareerTrackConfig, code string) bool {
 		}
 	}
 	return false
+}
+
+func validCareerProgressRecord(track CareerTrackConfig, record careerProgressRecord) bool {
+	if record.Experience < 0 || len(record.Practiced) > maxCareerActions {
+		return false
+	}
+	for action, at := range record.Practiced {
+		if !safeID.MatchString(action) || at <= 0 || !careerActionConfigured(track, action) {
+			return false
+		}
+	}
+	return true
 }
 
 func findCareer(config CareerConfig, code string) (CareerTrackConfig, bool) {

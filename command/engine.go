@@ -133,13 +133,20 @@ type CareerTrack struct {
 
 // CareerAction defines the XP, virtual reward, and cooldown for one practice activity.
 type CareerAction struct {
-	Code           string `json:"code"`
-	Name           string `json:"name"`
-	Experience     int64  `json:"experience"`
-	Reward         int64  `json:"reward"`
-	CooldownMS     int64  `json:"cooldown_ms"`
-	RequiredLevel  uint64 `json:"required_level,omitempty"`
-	RequiredItemID string `json:"required_item_id,omitempty"`
+	Code           string               `json:"code"`
+	Name           string               `json:"name"`
+	Experience     int64                `json:"experience"`
+	Reward         int64                `json:"reward"`
+	CooldownMS     int64                `json:"cooldown_ms"`
+	RequiredLevel  uint64               `json:"required_level,omitempty"`
+	RequiredItemID string               `json:"required_item_id,omitempty"`
+	Prerequisites  []CareerPrerequisite `json:"prerequisites,omitempty"`
+}
+
+// CareerPrerequisite identifies a previously completed configured action.
+type CareerPrerequisite struct {
+	CareerCode string `json:"career_code"`
+	ActionCode string `json:"action_code"`
 }
 
 // RewardOutcome is one validated, data-only result for a fishing or mining
@@ -407,9 +414,14 @@ func ValidateDefinition(definition Definition) error {
 					return ErrInvalid
 				}
 				seenActions[action.Code] = struct{}{}
+				prerequisites := make([]economy.CareerPrerequisite, len(action.Prerequisites))
+				for k, prerequisite := range action.Prerequisites {
+					prerequisites[k] = economy.CareerPrerequisite{CareerCode: prerequisite.CareerCode, ActionCode: prerequisite.ActionCode}
+				}
 				config.Tracks[i].Actions[j] = economy.CareerActionConfig{Code: action.Code, Name: action.Name,
 					Experience: action.Experience, Reward: action.Reward, Cooldown: time.Duration(action.CooldownMS) * time.Millisecond,
-					RequiredLevel: action.RequiredLevel, RequiredItemID: action.RequiredItemID}
+					RequiredLevel: action.RequiredLevel, RequiredItemID: action.RequiredItemID,
+					Prerequisites: prerequisites}
 			}
 		}
 		if economy.ValidateCareerConfig(config) != nil {
@@ -1064,9 +1076,14 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 			config.Tracks[i] = economy.CareerTrackConfig{Code: track.Code, Name: track.Name,
 				Actions: make([]economy.CareerActionConfig, len(track.Actions))}
 			for j, action := range track.Actions {
+				prerequisites := make([]economy.CareerPrerequisite, len(action.Prerequisites))
+				for k, prerequisite := range action.Prerequisites {
+					prerequisites[k] = economy.CareerPrerequisite{CareerCode: prerequisite.CareerCode, ActionCode: prerequisite.ActionCode}
+				}
 				config.Tracks[i].Actions[j] = economy.CareerActionConfig{Code: action.Code, Name: action.Name,
 					Experience: action.Experience, Reward: action.Reward, Cooldown: time.Duration(action.CooldownMS) * time.Millisecond,
-					RequiredLevel: action.RequiredLevel, RequiredItemID: action.RequiredItemID}
+					RequiredLevel: action.RequiredLevel, RequiredItemID: action.RequiredItemID,
+					Prerequisites: prerequisites}
 			}
 		}
 		switch invocation.CareerAction {

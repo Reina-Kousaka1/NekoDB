@@ -593,5 +593,13 @@ Profiles return the effective threshold, and attempts below it fail with
 gate. An action may additionally set `required_item_id`; the member must own
 and equip that item in the same guild. Profiles report whether the item is
 equipped and the action is unlocked. Both checks occur inside the practice
-transaction. These predicates do not form a general prerequisite graph.
-Cross-server progression and legacy-specific level rewards are not included.
+transaction. An action may also carry up to eight `prerequisites`, each with a
+`career_code` and `action_code` reference. All references must exist in the
+same definition and the combined graph must be acyclic. A prerequisite is met
+after that action has been completed at least once by the same member in the
+same guild; its completion survives career switching. Profiles return the
+configured prerequisites, missing references, and a `prerequisites_met`
+boolean. NekoDB enforces these predicates in the same serializable practice
+transaction that records the reward, so a failed gate writes no progress or
+receipt. Cross-server progression and legacy-specific level rewards are not
+included.
