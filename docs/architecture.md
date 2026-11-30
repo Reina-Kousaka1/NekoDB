@@ -269,10 +269,12 @@ header and frames; strict replay; sync before acknowledgment; unknown commit
 outcomes poison the handle; bounded record/file/key/receipt sizes; read-set
 validation for successful and rejected transactions; and no plaintext
 fallback. Remaining high-risk gaps include network-filesystem lock semantics,
-key provisioning and file permissions, active-WAL activation and receipt
-retention, live certificate rotation, sustained protocol and WAL-recovery
-fuzzing, server lifecycle packaging, and recovery qualification under hardware
-failures. The local review also checked
+key provisioning and file permissions, WAL and receipt pruning, live
+certificate rotation, sustained protocol and WAL-recovery fuzzing, server
+lifecycle packaging, and recovery qualification under hardware failures.
+Active compaction uses an atomic same-directory replacement and stable sidecar
+lock, but older binaries do not honor that lock and must be stopped before the
+operation. The local review also checked
 no-follow store/config opens, bounded configuration reads, and Unix store-mode
 enforcement; Windows ACLs and Unix parent-directory trust remain external
 operator responsibilities. Purchase-specific checks considered
