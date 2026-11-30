@@ -48,6 +48,10 @@ admin CLI still takes one explicitly selected key file for backup, restore,
 and rekey operations. `nekodb-admin keyring-check --store <stopped-store>` is
 read-only and verifies a store plus declared document indexes using the
 configured keyring; it reports the authenticated key ID but no key material.
+`nekodb-admin keyring-backup-set --store <stopped-store> --directory <existing-directory>`
+creates verified, bounded backup generations using the exact key selected by
+the store header. It does not modify the source and requires the store to be
+stopped so it can take the normal exclusive store lock.
 
 Key IDs do not prevent a complete local rollback of a store and its keyring.
 An independently protected trust anchor is still required for that threat.

@@ -123,7 +123,9 @@ Review [`docs/key-migration.md`](docs/key-migration.md) before using it. The
 daemon can load authenticated storage keys from a bounded, read-only keyring
 directory; the offline admin CLI still accepts one selected key file per
 operation. Its read-only `keyring-check` command verifies a stopped store and
-its declared indexes against the configured keyring without modifying data.
+its declared indexes against the configured keyring without modifying data;
+`keyring-backup-set` creates verified backup generations using the source
+store's authenticated key ID.
 Service-managed key activation and automated rotation remain unimplemented.
 See [`docs/keyring.md`](docs/keyring.md).
 

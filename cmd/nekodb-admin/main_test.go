@@ -337,6 +337,81 @@ func TestKeyringCheckVerifiesStoreReadOnly(t *testing.T) {
 	}
 }
 
+func TestKeyringBackupSetUsesTheStoreKeyID(t *testing.T) {
+	root := t.TempDir()
+	keyDirectory := filepath.Join(root, "keys")
+	backupDirectory := filepath.Join(root, "backups")
+	for _, directory := range []string{keyDirectory, backupDirectory} {
+		if err := os.Mkdir(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldKey := []byte("0123456789abcdef0123456789abcdef")
+	activeKey := []byte("abcdef0123456789abcdef0123456789")
+	for name, key := range map[string][]byte{"old-1.key": oldKey, "active-2.key": activeKey} {
+		if err := os.WriteFile(filepath.Join(keyDirectory, name), key, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldRing, err := storage.NewKeyring("old-1", map[string][]byte{"old-1": oldKey}, "")
+	if err != nil {
+		t.Fatal("create source keyring:", err)
+	}
+	storePath := filepath.Join(root, "source.wal")
+	store, err := storage.OpenWithKeyring(storePath, oldRing)
+	if err != nil {
+		t.Fatal("create source store:", err)
+	}
+	if _, err := store.Commit("backup-set-seed", []storage.Mutation{{Key: "economy/account", Value: []byte("balance")}}); err != nil {
+		t.Fatal("seed source store:", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal("close source store:", err)
+	}
+	before, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatal("read source before backup:", err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", "")
+	t.Setenv("NEKODB_KEYRING_DIRECTORY", keyDirectory)
+	t.Setenv("NEKODB_ACTIVE_KEY_ID", "active-2")
+	t.Setenv("NEKODB_LEGACY_KEY_ID", "")
+	args := []string{"keyring-backup-set", "--store", storePath, "--directory", backupDirectory, "--retain", "2"}
+	for attempt := 0; attempt < 2; attempt++ {
+		var output bytes.Buffer
+		if err := run(args, &output); err != nil {
+			t.Fatalf("create keyring backup generation %d: %v", attempt+1, err)
+		}
+		if !strings.Contains(output.String(), "key_id=old-1") || strings.Contains(output.String(), string(oldKey)) {
+			t.Fatalf("backup result did not identify the selected key safely: %q", output.String())
+		}
+	}
+	entries, err := os.ReadDir(backupDirectory)
+	if err != nil {
+		t.Fatal("read backup generations:", err)
+	}
+	var generations int
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), ".nekobak") {
+			continue
+		}
+		generations++
+		if _, err := storage.VerifyBackup(filepath.Join(backupDirectory, entry.Name()), oldKey); err != nil {
+			t.Fatalf("verify backup with authenticated store key: %v", err)
+		}
+	}
+	if generations != 2 {
+		t.Fatalf("retained backup generations = %d, want 2", generations)
+	}
+	after, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatal("read source after backup:", err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("keyring backup set modified its source store")
+	}
+}
+
 func TestKeygenCreatesPrivateKeyWithoutMasterKeyAndNeverReplaces(t *testing.T) {
 	t.Setenv("NEKODB_MASTER_KEY_FILE", "")
 	path := filepath.Join(t.TempDir(), "master.key")

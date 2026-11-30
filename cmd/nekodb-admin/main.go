@@ -32,13 +32,16 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if out == nil || len(args) == 0 {
-		return errors.New("usage: nekodb-admin <keygen|keyring-check|stats|verify-store|reconcile|economy-export|economy-import|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
+		return errors.New("usage: nekodb-admin <keygen|keyring-check|keyring-backup-set|stats|verify-store|reconcile|economy-export|economy-import|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
 	}
 	if args[0] == "keygen" {
 		return runKeygen(args[1:], out)
 	}
 	if args[0] == "keyring-check" {
 		return runKeyringCheck(args[1:], out)
+	}
+	if args[0] == "keyring-backup-set" {
+		return runKeyringBackupSet(args[1:], out)
 	}
 	key, err := readMasterKey(os.Getenv("NEKODB_MASTER_KEY_FILE"))
 	if err != nil {
@@ -603,7 +606,7 @@ func run(args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "Command definition bundle stored: definitions=%d duplicate=%t\n", len(definitions), duplicate)
 		return err
 	default:
-		return errors.New("usage: nekodb-admin <keygen|keyring-check|stats|verify-store|reconcile|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
+		return errors.New("usage: nekodb-admin <keygen|keyring-check|keyring-backup-set|stats|verify-store|reconcile|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
 	}
 }
 
@@ -639,6 +642,56 @@ func runKeyringCheck(args []string, out io.Writer) error {
 	}
 	_, err = fmt.Fprintf(out, "Keyring store verified: key_id=%s sequence=%d keys=%d receipts=%d collections=%d documents=%d storage_bytes=%d\n",
 		keyID, stats.Sequence, stats.LiveKeys, stats.Receipts, indexes.Collections, indexes.Documents, stats.StorageBytes)
+	return err
+}
+
+func runKeyringBackupSet(args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("keyring-backup-set", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	storePath := flags.String("store", "", "stopped NekoDB store file")
+	directory := flags.String("directory", "", "existing independent backup directory")
+	retain := flags.Int("retain", 2, "number of verified backup generations to retain (2-32)")
+	if flags.Parse(args) != nil || flags.NArg() != 0 || *storePath == "" || !filepath.IsAbs(*directory) ||
+		*retain < 2 || *retain > 32 {
+		return errors.New("usage: nekodb-admin keyring-backup-set --store <stopped-store> --directory <existing-backup-directory> [--retain 2-32]")
+	}
+	info, err := os.Lstat(*storePath)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("backup source must be an existing regular store file")
+	}
+	if os.Getenv("NEKODB_MASTER_KEY_FILE") != "" {
+		return errors.New("keyring-backup-set requires keyring mode and no single-key file")
+	}
+	ring, err := keyconfig.Load(os.Getenv("NEKODB_KEYRING_DIRECTORY"), os.Getenv("NEKODB_ACTIVE_KEY_ID"),
+		os.Getenv("NEKODB_LEGACY_KEY_ID"))
+	if err != nil {
+		return errors.New("NekoDB keyring is missing or invalid")
+	}
+	store, err := storage.OpenWithKeyring(*storePath, ring)
+	if err != nil {
+		return errors.New("source store could not be opened with the configured keyring")
+	}
+	keyID := store.KeyID()
+	if keyID == "" {
+		keyID = os.Getenv("NEKODB_LEGACY_KEY_ID")
+	}
+	backupKey, keyErr := ring.KeyForID(keyID)
+	if keyErr != nil {
+		_ = store.Close()
+		return errors.New("unable to select the authenticated source key for backup")
+	}
+	defer clear(backupKey)
+	if _, verifyErr := document.VerifyAllIndexes(store); verifyErr != nil {
+		_ = store.Close()
+		return errors.New("source store document indexes failed integrity verification")
+	}
+	result, backupErr := store.CreateBackupGeneration(*directory, backupKey, *retain)
+	closeErr := store.Close()
+	if backupErr != nil || closeErr != nil {
+		return errors.New("verified backup generation could not be completed; inspect the backup directory before retrying")
+	}
+	_, err = fmt.Fprintf(out, "Keyring backup generation verified: backup_id=%s key_id=%s sequence=%d generations=%d retained_bytes=%d removed=%d\n",
+		result.Created.BackupID, keyID, result.Created.Sequence, result.GenerationCount, result.TotalBytes, result.Removed)
 	return err
 }
 
