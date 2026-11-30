@@ -478,13 +478,17 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
 	}
+	if req.Operation != "moderation-automod" && (req.AutoModAction != "" || req.ExpectedVersion != 0 || req.AutoModConfig != nil || req.AutoModEvent != nil) {
+		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
+		return response
+	}
 	datatypeOperation := strings.HasPrefix(req.Operation, "hash-") || strings.HasPrefix(req.Operation, "set-") || strings.HasPrefix(req.Operation, "list-")
 	if req.Operation != "sorted-set-read" && req.Operation != "sorted-set-write" && !datatypeOperation &&
 		(req.DataTypeAction != "" || req.Member != "" || req.Score != nil || req.MinScore != nil || req.MaxScore != nil) {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
 	}
-	if req.Operation != "moderation-history" && req.Operation != "economy-history" &&
+	if req.Operation != "moderation-history" && req.Operation != "moderation-automod" && req.Operation != "economy-history" &&
 		!(req.Operation == "sorted-set-read" && req.DataTypeAction == "range") &&
 		!(req.Operation == "command-execute" && req.Command == "modmail-transcript") && req.Limit != 0 {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
@@ -564,6 +568,67 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 				ActorID: item.ActorID, TargetID: item.TargetID, Action: string(item.Action), Reason: item.Reason,
 				Duration: item.Duration, PurgeLimit: item.PurgeLimit, CreatedAt: item.CreatedAt, Status: v1.ModerationCaseStatus(item.Status),
 				CompletedAt: item.CompletedAt}
+		}
+		response.OK = true
+		return response
+	case "moderation-automod":
+		if !validAutoModRequest(req) {
+			response.Code, response.Message = "INVALID_REQUEST", "AutoMod request is invalid"
+			return response
+		}
+		engine, err := moderation.NewScoped(s.store, appID+"\x00"+req.Namespace)
+		if err != nil {
+			response.Code, response.Message = "UNAVAILABLE", "AutoMod storage is unavailable"
+			return response
+		}
+		switch req.AutoModAction {
+		case "get-config":
+			config, configErr := engine.GetAutoModConfig(req.GuildID)
+			if configErr != nil {
+				response.Code, response.Message = "UNAVAILABLE", "AutoMod configuration is unavailable"
+				return response
+			}
+			response.AutoModConfig = autoModConfigToProtocol(config)
+		case "set-config":
+			config, duplicate, configErr := engine.ConfigureAutoMod(autoModConfigFromProtocol(*req.AutoModConfig), req.ExpectedVersion, req.IdempotencyKey)
+			if configErr != nil {
+				switch {
+				case errors.Is(configErr, moderation.ErrAutoModConfigConflict):
+					response.Code, response.Message = "CONFLICT", "AutoMod configuration changed; reload it before retrying"
+				case errors.Is(configErr, moderation.ErrIdempotency):
+					response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "request key was reused with different AutoMod settings"
+				default:
+					response.Code, response.Message = "UNAVAILABLE", "AutoMod configuration could not be saved"
+				}
+				return response
+			}
+			response.AutoModConfig, response.Duplicate = autoModConfigToProtocol(config), duplicate
+		case "record-detection":
+			event, duplicate, eventErr := engine.RecordAutoModDetection(autoModEventFromProtocol(*req.AutoModEvent))
+			if eventErr != nil {
+				switch {
+				case errors.Is(eventErr, moderation.ErrAutoModRuleDisabled):
+					response.Code, response.Message = "DISABLED", "AutoMod guild or rule is disabled"
+				case errors.Is(eventErr, moderation.ErrIdempotency):
+					response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "event identifier was reused with different detection data"
+				case errors.Is(eventErr, storage.ErrReceiptRetentionRequiresCheckpoint):
+					response.Code, response.Message = "UPGRADE_REQUIRED", "AutoMod audit requires the verified checkpoint-v3 storage format"
+				default:
+					response.Code, response.Message = "UNAVAILABLE", "AutoMod audit could not be recorded"
+				}
+				return response
+			}
+			response.AutoModEvents, response.Duplicate = []v1.AutoModEvent{autoModEventToProtocol(event)}, duplicate
+		case "history":
+			events, historyErr := engine.RecentAutoModDetections(req.GuildID, req.Limit)
+			if historyErr != nil {
+				response.Code, response.Message = "UNAVAILABLE", "AutoMod history is unavailable"
+				return response
+			}
+			response.AutoModEvents = make([]v1.AutoModEvent, len(events))
+			for i, event := range events {
+				response.AutoModEvents[i] = autoModEventToProtocol(event)
+			}
 		}
 		response.OK = true
 		return response
@@ -1099,7 +1164,7 @@ func validRole(role string) bool {
 
 func knownOperation(operation string) bool {
 	switch operation {
-	case "health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-history", "economy-reconcile", "economy-daily", "economy-transfer", "moderation-history", "command-register", "command-execute", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write":
+	case "health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-history", "economy-reconcile", "economy-daily", "economy-transfer", "moderation-history", "moderation-automod", "command-register", "command-execute", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write":
 		return true
 	default:
 		return false
@@ -1495,6 +1560,60 @@ func validModerationHistoryRequest(req v1.Request) bool {
 		namespacePattern.MatchString(req.Namespace) && economyIDPattern.MatchString(req.GuildID) &&
 		req.UserID == "" && req.RecipientID == "" && req.ItemID == "" && req.PurchaseReference == "" &&
 		req.BankAction == "" && req.Amount == 0 && req.Limit >= 1 && req.Limit <= 20 && req.IdempotencyKey == ""
+}
+
+func validAutoModRequest(req v1.Request) bool {
+	if req.Command != "" || req.TargetApplicationID != "" || req.Key != "" || req.UserID != "" || req.RecipientID != "" ||
+		req.ItemID != "" || req.Slot != "" || req.PresetAction != "" || req.PresetName != "" || req.PurchaseReference != "" ||
+		req.BankAction != "" || req.Amount != 0 || req.Score != nil || req.MinScore != nil || req.MaxScore != nil ||
+		req.DataTypeAction != "" || req.Member != "" || req.ModerationAction != "" || req.ModerationPhase != "" ||
+		req.ModerationOutcome != "" || req.ModmailAction != "" || req.ModmailMessageID != "" || req.ModmailDirection != "" ||
+		req.ModmailContent != "" || req.ModmailGeneration != 0 || req.ModmailCursor != "" ||
+		req.TransformationAction != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0 || len(req.Value) != 0 ||
+		!namespacePattern.MatchString(req.Namespace) || !economyIDPattern.MatchString(req.GuildID) {
+		return false
+	}
+	switch req.AutoModAction {
+	case "get-config":
+		return req.AutoModConfig == nil && req.AutoModEvent == nil && req.ExpectedVersion == 0 && req.IdempotencyKey == "" && req.Limit == 0
+	case "set-config":
+		return req.AutoModConfig != nil && req.AutoModEvent == nil && req.AutoModConfig.GuildID == req.GuildID &&
+			req.IdempotencyKey != "" && req.Limit == 0
+	case "record-detection":
+		return req.AutoModConfig == nil && req.AutoModEvent != nil && req.AutoModEvent.GuildID == req.GuildID &&
+			req.ExpectedVersion == 0 && req.IdempotencyKey == "" && req.Limit == 0
+	case "history":
+		return req.AutoModConfig == nil && req.AutoModEvent == nil && req.ExpectedVersion == 0 && req.IdempotencyKey == "" && req.Limit >= 1 && req.Limit <= 20
+	default:
+		return false
+	}
+}
+
+func autoModConfigFromProtocol(config v1.AutoModConfig) moderation.AutoModConfig {
+	rules := make([]moderation.AutoModRule, len(config.Rules))
+	for i, rule := range config.Rules {
+		rules[i] = moderation.AutoModRule{ID: moderation.AutoModRuleID(rule.ID), Enabled: rule.Enabled,
+			Threshold: rule.Threshold, WindowMS: rule.WindowMS}
+	}
+	return moderation.AutoModConfig{GuildID: config.GuildID, Version: config.Version, Enabled: config.Enabled, Rules: rules, Updated: config.Updated}
+}
+
+func autoModConfigToProtocol(config moderation.AutoModConfig) *v1.AutoModConfig {
+	rules := make([]v1.AutoModRule, len(config.Rules))
+	for i, rule := range config.Rules {
+		rules[i] = v1.AutoModRule{ID: string(rule.ID), Enabled: rule.Enabled, Threshold: rule.Threshold, WindowMS: rule.WindowMS}
+	}
+	return &v1.AutoModConfig{GuildID: config.GuildID, Version: config.Version, Enabled: config.Enabled, Rules: rules, Updated: config.Updated}
+}
+
+func autoModEventFromProtocol(event v1.AutoModEvent) moderation.AutoModEvent {
+	return moderation.AutoModEvent{GuildID: event.GuildID, Ordinal: event.Ordinal, MessageID: event.MessageID,
+		ChannelID: event.ChannelID, UserID: event.UserID, RuleID: moderation.AutoModRuleID(event.RuleID), ObservedAt: event.ObservedAt}
+}
+
+func autoModEventToProtocol(event moderation.AutoModEvent) v1.AutoModEvent {
+	return v1.AutoModEvent{GuildID: event.GuildID, Ordinal: event.Ordinal, MessageID: event.MessageID,
+		ChannelID: event.ChannelID, UserID: event.UserID, RuleID: string(event.RuleID), ObservedAt: event.ObservedAt}
 }
 
 func validDataRequest(req v1.Request) bool {

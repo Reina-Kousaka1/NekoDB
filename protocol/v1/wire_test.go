@@ -163,6 +163,28 @@ func TestEconomyHistoryRequestAndResponseRoundTripAndBounds(t *testing.T) {
 	}
 }
 
+func TestAutoModProtocolBoundsAndRoundTrip(t *testing.T) {
+	req := Request{Version: Version, RequestID: "automod-config-1", Operation: "moderation-automod",
+		Namespace: "nekotori", GuildID: "123456789012345678", AutoModAction: "set-config", ExpectedVersion: 0,
+		IdempotencyKey: "config-update-1", AutoModConfig: &AutoModConfig{GuildID: "123456789012345678", Enabled: true,
+			Rules: []AutoModRule{{ID: "mention-burst", Enabled: true, Threshold: 5}}}}
+	if err := ValidateRequest(req); err != nil {
+		t.Fatalf("valid AutoMod config request rejected: %v", err)
+	}
+	var encoded bytes.Buffer
+	if err := WriteRequest(&encoded, req); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadRequest(&encoded)
+	if err != nil || decoded.AutoModConfig == nil || decoded.AutoModConfig.Rules[0].Threshold != 5 {
+		t.Fatalf("AutoMod request roundtrip=%+v err=%v", decoded, err)
+	}
+	req.AutoModConfig.Rules = make([]AutoModRule, 4)
+	if ValidateRequest(req) == nil {
+		t.Fatal("oversized AutoMod rule list accepted")
+	}
+}
+
 func TestSortedSetProtocolPreservesScoresAndBoundsRange(t *testing.T) {
 	maxScore := int64(9_223_372_036_854_775_000)
 	request := Request{Version: Version, RequestID: "sorted-range-1", Operation: "sorted-set-read",

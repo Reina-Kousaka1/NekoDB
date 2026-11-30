@@ -57,6 +57,7 @@ corpus through `go test` and does not run a sustained fuzz campaign.
 | `economy-daily` | authorized application namespace, `guild_id`, `user_id`, idempotency key | Atomically updates balance, daily history and durable claim result. |
 | `economy-transfer` | authorized application namespace, `guild_id`, `user_id`, `recipient_id`, positive `amount`, idempotency key | Atomically debits one wallet, credits another, and records transfer history and result. |
 | `moderation-history` | explicitly granted application namespace, `guild_id`, `limit` from 1 to 20 | Returns the newest confirmed/pending moderation cases for that guild, newest first; this operation is not granted to read-only or controller roles. |
+| `moderation-automod` | explicitly granted application namespace, `guild_id`, action-specific fields | Reads or version-updates one guild's detection-only policy, records one content-free detection, or reads up to 20 recent events. It is not granted to read-only or controller roles. |
 | `command-register` | admin-granted namespace, target application ID, command name, versioned definition JSON | Atomically installs or updates one allowlisted data-only command definition. Definition version and content form its idempotency identity. |
 | `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases require `item_id`; wardrobe changes use `slot` and optional `item_id`; refunds require `purchase_reference`; mutations require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog reads and purchases, inventory and wardrobe reads, wardrobe changes, one-time purchase refunds, moderation-case recording, bounded Modmail lifecycle actions, and separately provisioned encrypted Modmail transcript operations. |
 
@@ -189,6 +190,25 @@ atomically. The same request key returns the original case; reuse with changed
 case data or outcome is rejected. Timeouts must be positive, millisecond-aligned,
 and no longer than 28 days; other action types cannot carry a duration. Reasons
 are limited to 512 bytes.
+
+`moderation-automod` supports `get-config`, `set-config`, `record-detection`,
+and `history`. Configuration is isolated by authenticated application,
+namespace, and Discord guild. Policies are disabled until an application
+administrator explicitly enables them; each configuration update carries an
+expected version and a separate idempotency key. The only supported rules are
+`mention-burst` (threshold 3–10), `repeated-message` (threshold 2–10 and a
+1-second to 10-minute window), and `invite-link` (threshold 1). NekoDB stores
+no message bodies or content digests. A detection record contains only guild,
+channel, user and message IDs, rule ID, timestamp, and a server-assigned
+ordinal. Per-guild history is a fixed ring of at most 1,000 records; reads are
+bounded to 20. Event idempotency receipts expire after 30 days and require a
+verified checkpoint-v3 store. An older store fails this write with
+`UPGRADE_REQUIRED`; it must be upgraded through the documented verified
+checkpoint process. Read-only and controller roles remain denied even if a
+policy lists this operation. This operation records detections only and never
+authorizes or performs Discord moderation actions. A replay remains a no-op
+while its receipt is live. If the bounded history ring has since evicted the
+original event, the replay response has no history ordinal.
 
 The `economy.experience.v1` definition awards one fixed integer XP amount and
 enforces a per-user rolling cooldown of at least 60 seconds in each guild. The

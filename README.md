@@ -52,6 +52,10 @@ ledger was introduced is not backfilled.
 The separately granted `economy-reconcile` operation verifies a complete,
 bounded wallet ledger and returns aggregate evidence without modifying data
 or exposing transaction references.
+The separately granted `moderation-automod` operation stores versioned,
+guild-scoped detection policies and content-free audit events; it never
+performs moderation actions. Detection receipts expire after 30 days and
+require a verified checkpoint-v3 store.
 
 The offline `nekodb-admin` utility provides bounded store statistics,
 authenticated backup creation, artifact verification, restore to a new store

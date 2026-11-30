@@ -169,6 +169,12 @@ and compatibility references only.
   operation returns a bounded newest-first view from one consistent store
   snapshot and fails closed on missing or corrupt numbered records. It does not
   authorize or execute Discord actions.
+- Detection-only AutoMod policy is separately scoped to each authenticated
+  application, namespace, and guild. Version-checked configuration changes and
+  content-free detections are committed through the same encrypted transactional
+  store; bounded history is capped at 1,000 entries per guild. Detection event
+  receipts use a 30-day TTL and therefore require checkpoint-v3. NekoDB does
+  not receive message content, run detectors, or perform moderation actions.
 - `economy.Engine.ReconcileWallet` performs a bounded, consistent read of one
   guild wallet, validates every ledger sequence and the chained wallet/bank
   balances, and compares the final ledger values with the stored account. It

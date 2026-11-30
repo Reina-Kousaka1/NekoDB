@@ -1138,6 +1138,130 @@ func (c *Client) RecentModerationCases(ctx context.Context, namespace, guildID s
 	return response.ModerationCases, nil
 }
 
+// AutoModConfig reads a guild-scoped detection policy. The caller must have
+// the explicit moderation-automod operation grant.
+func (c *Client) AutoModConfig(ctx context.Context, namespace, guildID, requestID string) (v1.AutoModConfig, error) {
+	if namespace == "" || !validDiscordSnowflake(guildID) || requestID == "" {
+		return v1.AutoModConfig{}, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID,
+		Operation: "moderation-automod", AutoModAction: "get-config", Namespace: namespace, GuildID: guildID})
+	if err != nil {
+		return v1.AutoModConfig{}, err
+	}
+	if !response.OK || response.AutoModConfig == nil || response.AutoModConfig.GuildID != guildID || !validAutoModConfig(*response.AutoModConfig) {
+		return v1.AutoModConfig{}, fmt.Errorf("NekoDB AutoMod configuration was rejected: %s", response.Code)
+	}
+	return *response.AutoModConfig, nil
+}
+
+// ConfigureAutoMod performs an optimistic versioned guild-policy update. The
+// idempotency key must remain stable across retries.
+func (c *Client) ConfigureAutoMod(ctx context.Context, namespace string, config v1.AutoModConfig, expectedVersion uint64,
+	idempotencyKey, requestID string) (v1.AutoModConfig, bool, error) {
+	if namespace == "" || !validDiscordSnowflake(config.GuildID) || requestID == "" || idempotencyKey == "" ||
+		!validAutoModConfig(config) || config.Version != 0 || expectedVersion == ^uint64(0) {
+		return v1.AutoModConfig{}, false, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID,
+		Operation: "moderation-automod", AutoModAction: "set-config", Namespace: namespace, GuildID: config.GuildID,
+		ExpectedVersion: expectedVersion, AutoModConfig: &config, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.AutoModConfig{}, false, err
+	}
+	if !response.OK || response.AutoModConfig == nil || response.AutoModConfig.GuildID != config.GuildID ||
+		response.AutoModConfig.Version < expectedVersion+1 || (!response.Duplicate && response.AutoModConfig.Version != expectedVersion+1) ||
+		!validAutoModConfig(*response.AutoModConfig) {
+		return v1.AutoModConfig{}, false, fmt.Errorf("NekoDB AutoMod update was rejected: %s", response.Code)
+	}
+	return *response.AutoModConfig, response.Duplicate, nil
+}
+
+// RecordAutoModDetection stores a content-free audit record for one matched
+// rule; it never requests or triggers a moderation action.
+func (c *Client) RecordAutoModDetection(ctx context.Context, namespace string, event v1.AutoModEvent,
+	requestID string) (v1.AutoModEvent, bool, error) {
+	if namespace == "" || requestID == "" || !validAutoModEvent(event) || event.Ordinal != 0 {
+		return v1.AutoModEvent{}, false, v1.ErrInvalidFrame
+	}
+	event.ObservedAt = event.ObservedAt.UTC().Truncate(time.Millisecond)
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID,
+		Operation: "moderation-automod", AutoModAction: "record-detection", Namespace: namespace, GuildID: event.GuildID,
+		AutoModEvent: &event})
+	if err != nil {
+		return v1.AutoModEvent{}, false, err
+	}
+	if !response.OK || len(response.AutoModEvents) != 1 || !validAutoModEvent(response.AutoModEvents[0]) ||
+		response.AutoModEvents[0].GuildID != event.GuildID || response.AutoModEvents[0].MessageID != event.MessageID ||
+		response.AutoModEvents[0].ChannelID != event.ChannelID || response.AutoModEvents[0].UserID != event.UserID ||
+		response.AutoModEvents[0].RuleID != event.RuleID || response.AutoModEvents[0].ObservedAt != event.ObservedAt ||
+		(!response.Duplicate && response.AutoModEvents[0].Ordinal == 0) {
+		return v1.AutoModEvent{}, false, fmt.Errorf("NekoDB AutoMod audit was rejected: %s", response.Code)
+	}
+	return response.AutoModEvents[0], response.Duplicate, nil
+}
+
+// RecentAutoModDetections reads a bounded newest-first per-guild detection
+// history. No message content is returned.
+func (c *Client) RecentAutoModDetections(ctx context.Context, namespace, guildID string, limit int,
+	requestID string) ([]v1.AutoModEvent, error) {
+	if namespace == "" || !validDiscordSnowflake(guildID) || limit < 1 || limit > 20 || requestID == "" {
+		return nil, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID,
+		Operation: "moderation-automod", AutoModAction: "history", Namespace: namespace, GuildID: guildID, Limit: limit})
+	if err != nil {
+		return nil, err
+	}
+	if !response.OK || len(response.AutoModEvents) > limit {
+		return nil, fmt.Errorf("NekoDB AutoMod history was rejected: %s", response.Code)
+	}
+	for i, event := range response.AutoModEvents {
+		if !validAutoModEvent(event) || event.GuildID != guildID || event.Ordinal == 0 ||
+			(i > 0 && response.AutoModEvents[i-1].Ordinal <= event.Ordinal) {
+			return nil, v1.ErrInvalidFrame
+		}
+	}
+	return response.AutoModEvents, nil
+}
+
+func validAutoModConfig(config v1.AutoModConfig) bool {
+	if !validDiscordSnowflake(config.GuildID) || len(config.Rules) > 3 ||
+		(config.Version == 0 && !config.Updated.IsZero()) || (config.Version > 0 && config.Updated.IsZero()) {
+		return false
+	}
+	seen := make(map[string]struct{}, len(config.Rules))
+	for _, rule := range config.Rules {
+		if _, exists := seen[rule.ID]; exists {
+			return false
+		}
+		seen[rule.ID] = struct{}{}
+		switch rule.ID {
+		case "mention-burst":
+			if rule.Threshold < 3 || rule.Threshold > 10 || rule.WindowMS != 0 {
+				return false
+			}
+		case "repeated-message":
+			if rule.Threshold < 2 || rule.Threshold > 10 || rule.WindowMS < 1000 || rule.WindowMS > int64(10*time.Minute/time.Millisecond) {
+				return false
+			}
+		case "invite-link":
+			if rule.Threshold != 1 || rule.WindowMS != 0 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func validAutoModEvent(event v1.AutoModEvent) bool {
+	return validDiscordSnowflake(event.GuildID) && validDiscordSnowflake(event.MessageID) &&
+		validDiscordSnowflake(event.ChannelID) && validDiscordSnowflake(event.UserID) && event.ObservedAt.UnixMilli() > 0 &&
+		(event.RuleID == "mention-burst" || event.RuleID == "repeated-message" || event.RuleID == "invite-link")
+}
+
 func (c *Client) executeModerationCase(ctx context.Context, namespace, guildID, actorID, targetID, action, reason string,
 	duration time.Duration, affectedCount int, phase, outcome, requestID, idempotencyKey string, wantStatus v1.ModerationCaseStatus) (v1.ModerationCase, bool, error) {
 	if duration < 0 || duration%time.Millisecond != 0 || duration > 28*24*time.Hour ||

@@ -2,7 +2,7 @@
   "nekotori-dev": {
     "role": "application",
     "namespaces": ["nekotori-dev"],
-    "operations": ["health", "readiness", "stats", "get", "put", "delete", "command-execute", "moderation-history"]
+    "operations": ["health", "readiness", "stats", "get", "put", "delete", "command-execute", "moderation-history", "moderation-automod"]
   },
   "nekodb-admin-dev": {
     "role": "admin",

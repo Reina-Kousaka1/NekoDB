@@ -147,6 +147,63 @@ func TestValidCommandExecutionAcceptsPurgeIntent(t *testing.T) {
 	}
 }
 
+func TestAutoModProtocolIsGuildScopedOptInAndAudited(t *testing.T) {
+	store, err := storage.Open(filepath.Join(t.TempDir(), "automod-protocol.wal"), make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	cfg := DefaultConfig()
+	cfg.RequestsPerMinute = 1000
+	principal := Principal{Role: RoleApplication, Namespaces: []string{"nekotori"}, Operations: []string{"moderation-automod"}}
+	s := &Server{store: store, config: cfg, principals: map[string]Principal{"nekotori": principal}, buckets: make(map[string]bucket)}
+	call := func(request v1.Request) v1.Response {
+		request.Version = v1.Version
+		request.Operation = "moderation-automod"
+		request.Namespace = "nekotori"
+		return s.handle("nekotori", principal, request)
+	}
+
+	config := &v1.AutoModConfig{GuildID: "123456789012345678", Enabled: true,
+		Rules: []v1.AutoModRule{{ID: "mention-burst", Enabled: true, Threshold: 5}}}
+	created := call(v1.Request{RequestID: "automod-config-create", GuildID: config.GuildID, AutoModAction: "set-config", AutoModConfig: config,
+		IdempotencyKey: "automod-config-1"})
+	if !created.OK || created.AutoModConfig == nil || created.AutoModConfig.Version != 1 {
+		t.Fatalf("create config response=%+v", created)
+	}
+	if _, err := store.Compact(make([]byte, 32)); err != nil {
+		t.Fatalf("upgrade event store format: %v", err)
+	}
+	event := &v1.AutoModEvent{GuildID: config.GuildID, MessageID: "223456789012345678", ChannelID: "323456789012345678",
+		UserID: "423456789012345678", RuleID: "mention-burst", ObservedAt: time.Now().UTC()}
+	recorded := call(v1.Request{RequestID: "automod-record-1", GuildID: config.GuildID, AutoModAction: "record-detection", AutoModEvent: event})
+	if !recorded.OK || len(recorded.AutoModEvents) != 1 || recorded.AutoModEvents[0].Ordinal != 1 || recorded.Duplicate {
+		t.Fatalf("record detection response=%+v", recorded)
+	}
+	replayed := call(v1.Request{RequestID: "automod-record-retry", GuildID: config.GuildID, AutoModAction: "record-detection", AutoModEvent: event})
+	if !replayed.OK || len(replayed.AutoModEvents) != 1 || !replayed.Duplicate || replayed.AutoModEvents[0].Ordinal != 1 {
+		t.Fatalf("detection replay response=%+v", replayed)
+	}
+	history := call(v1.Request{RequestID: "automod-history-1", AutoModAction: "history", GuildID: config.GuildID, Limit: 10})
+	if !history.OK || len(history.AutoModEvents) != 1 || history.AutoModEvents[0].MessageID != event.MessageID {
+		t.Fatalf("detection history response=%+v", history)
+	}
+	otherGuild := call(v1.Request{RequestID: "automod-history-other", AutoModAction: "history", GuildID: "523456789012345678", Limit: 10})
+	if !otherGuild.OK || len(otherGuild.AutoModEvents) != 0 {
+		t.Fatalf("other guild history response=%+v", otherGuild)
+	}
+	readOnly := Principal{Role: RoleReadOnly, Namespaces: []string{"nekotori"}, Operations: []string{"moderation-automod"}}
+	if response := s.handle("nekotori", readOnly, v1.Request{Version: v1.Version, RequestID: "automod-readonly",
+		Operation: "moderation-automod", Namespace: "nekotori", GuildID: config.GuildID, AutoModAction: "get-config"}); response.Code != "FORBIDDEN" {
+		t.Fatalf("read-only AutoMod access response=%+v", response)
+	}
+	if response := s.handle("nekotori", Principal{Role: RoleApplication, Namespaces: []string{"nekotori"}},
+		v1.Request{Version: v1.Version, RequestID: "automod-ungranted", Operation: "moderation-automod",
+			Namespace: "nekotori", GuildID: config.GuildID, AutoModAction: "get-config"}); response.Code != "FORBIDDEN" {
+		t.Fatalf("ungranted AutoMod access response=%+v", response)
+	}
+}
+
 func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	certs := makeCertificates(t, "nekotori")
 	store, err := storage.Open(filepath.Join(t.TempDir(), "store.wal"), make([]byte, 32))
