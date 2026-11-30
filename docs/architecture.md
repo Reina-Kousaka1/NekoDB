@@ -23,8 +23,9 @@ and compatibility references only.
 - `Commit` appends one encrypted frame, calls `File.Sync`, and only then applies
   it to the in-memory index and returns a receipt.
 - `Transact` evaluates bounded read/modify/write callbacks without holding the
-  store lock. Each attempt records its starting sequence and per-key versions;
-  values changed after that point conflict even if later writes restore the
+  store lock. This is optimistic validation, not MVCC: a callback reads current
+  values, and each attempt records its starting sequence and per-key versions.
+  A value changed after that point conflicts even if later writes restore the
   original bytes. Transactions using scans also conflict on any commit during
   the attempt. Conflicts retry internally up to a fixed bound of 64 attempts;
   exhausted conflicts return a distinct error without a commit. Active

@@ -149,9 +149,10 @@ type ReadTx struct {
 	tracker *readTracker
 }
 
-// Get returns a copy of the value observed by the transaction. Transact records
-// the key version and retries if it changed after the transaction's start
-// sequence, including when the value bytes later return to an earlier value.
+// Get returns a copy of the current value observed by the callback. Transact
+// rejects and retries the attempt if this key changed after its start sequence,
+// including when the value bytes later return to an earlier value. ReadTx is
+// optimistic validation, not an MVCC snapshot.
 func (tx ReadTx) Get(key string) ([]byte, bool) {
 	var value []byte
 	var ok bool
@@ -650,14 +651,15 @@ func (s *Store) Commit(id string, mutations []Mutation) (Receipt, error) {
 }
 
 // Transact evaluates its callback without holding the store lock, then validates
-// observed key versions before serializing the durable append. Reads reflect one
-// logical start sequence: a key changed after that sequence conflicts even if
-// its bytes later return to their earlier value. Scans conflict with any store
-// commit during the transaction. Conflicts retry up to a fixed bound; if they
-// remain, ErrTransactionConflict is returned without committing. The callback
-// may run more than once, so it must be deterministic, use only ReadTx, and
-// perform no external side effects. requestDigest identifies the semantic
-// request independently of mutations.
+// observed key versions before serializing the durable append. ReadTx is not an
+// MVCC snapshot: a callback may observe a newer value, but the attempt is
+// rejected if any read key changed after its start sequence, even if its bytes
+// later return to their earlier value. Scans conflict with any store commit
+// during the transaction. Conflicts retry up to a fixed bound; if they remain,
+// ErrTransactionConflict is returned without committing. The callback may run
+// more than once, so it must be deterministic, use only ReadTx, and perform no
+// external side effects. requestDigest identifies the semantic request
+// independently of mutations.
 func (s *Store) Transact(id, requestDigest string, build func(ReadTx) ([]Mutation, error)) (Receipt, error) {
 	for attempt := 0; attempt < maxTransactionRetries; attempt++ {
 		receipt, err := s.transactAttempt(id, requestDigest, build)
