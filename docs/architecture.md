@@ -253,10 +253,12 @@ fuzzing or recovery qualification under hardware failures.
 
 There is a multi-architecture Dockerfile, local Neko-Tori Compose stack, and
 CI image build, but no published package or local Docker runtime verification.
-There is no certificate provisioning or live rotation, MVCC, WAL or receipt
-pruning, or external rollback trust anchor. The daemon has an opt-in scheduled
-compact-backup worker; it is disabled unless an existing backup directory is
-configured. Backup generation retention remains bounded and verified. The
+There is no certificate provisioning or live rotation, MVCC, physical WAL or
+receipt pruning, or external rollback trust anchor. The daemon has an opt-in
+scheduled compact-backup worker; after a verified generation is published, it
+can compact the active WAL at a bounded configurable threshold. It is disabled
+unless an existing backup directory is configured. Backup generation
+retention remains bounded and verified. The
 implemented economy is a bounded set of documented, compiled
 operations; arbitrary user-defined rules and additional economy features are
 not implemented. Moderation case storage records an already-authorized outcome,
