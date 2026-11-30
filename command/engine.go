@@ -169,6 +169,7 @@ type Product struct {
 	Slot         string             `json:"slot,omitempty"`
 	Category     string             `json:"category,omitempty"`
 	NailDesign   *v1.NailDesign     `json:"nail_design,omitempty"`
+	PreviewURL   string             `json:"preview_url,omitempty"`
 }
 
 // TransformationVariant is a safe, data-only cosmetic look choice.
@@ -201,6 +202,7 @@ type CatalogEntry struct {
 	Slot           string         `json:"slot,omitempty"`
 	Category       string         `json:"category,omitempty"`
 	NailDesign     *v1.NailDesign `json:"nail_design,omitempty"`
+	PreviewURL     string         `json:"preview_url,omitempty"`
 }
 
 // Invocation contains identifiers already authenticated and authorized by the
@@ -439,7 +441,7 @@ func ValidateDefinition(definition Definition) error {
 				!economy.ValidatePurchasePricing(product.Price, product.StockLimit, product.Pricing) ||
 				(product.CollectionID != "" && !productID.MatchString(product.CollectionID)) ||
 				product.StockLimit < 0 || product.StockLimit > economy.MaxCatalogStockLimit || product.Slot != "" ||
-				!validProductCategory(product.Category, product.NailDesign) {
+				!validProductCategory(product.Category, product.NailDesign) || !v1.ValidCatalogPreviewURL(product.PreviewURL) {
 				return ErrInvalid
 			}
 			if _, exists := seen[product.ID]; exists {
@@ -1150,7 +1152,7 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 			for i, product := range visibleProducts {
 				result.Catalog[i] = CatalogEntry{ID: product.ID, Name: product.Name, Price: availability[i].Price,
 					StockLimit: product.StockLimit, RemainingStock: availability[i].Remaining, CollectionID: product.CollectionID,
-					Category: product.Category, NailDesign: cloneNailDesign(product.NailDesign)}
+					Category: product.Category, NailDesign: cloneNailDesign(product.NailDesign), PreviewURL: product.PreviewURL}
 			}
 			sort.Slice(result.Catalog, func(i, j int) bool { return result.Catalog[i].ID < result.Catalog[j].ID })
 			break

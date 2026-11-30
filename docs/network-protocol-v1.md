@@ -253,6 +253,12 @@ colors, and unsupported enum values are rejected during command registration.
 The read-only catalog returns the same metadata; purchase accounting remains
 the existing atomic wallet, inventory, stock, history, and idempotency path.
 
+A product may also include `preview_url`, a public HTTPS link of at most 512
+bytes. Credentials, query parameters, fragments, nonstandard ports, whitespace,
+and Discord mention syntax are rejected. NekoDB never fetches the URL; it is
+returned as presentation metadata by the read-only catalog. Operators must use
+public, non-secret links because catalog readers can see this value.
+
 The read-only `boutique.calendar.v1` command evaluates a versioned Fashion
 Calendar definition. It requires an IANA time zone and configured day, evening,
 and night windows; optional recurring seasons use explicit inclusive month/day

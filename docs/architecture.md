@@ -133,6 +133,9 @@ and compatibility references only.
   metadata (colors, shape, length, design, finish, rarity, and optional season).
   Catalog reads expose this data to clients; inventory ownership, purchase
   receipts, and wardrobe equipment continue through the existing atomic paths.
+- Catalog definitions may include a bounded public HTTPS `preview_url` for
+  presentation. The database validates and returns the link but never fetches
+  it; operators must not configure credential-bearing or private URLs.
 - The `boutique.calendar.v1` command evaluates configured local-time segments,
   recurring month/day seasons, explicit regional event dates, and guild-specific
   time-zone/default overrides. It is read-only and deterministic at a given

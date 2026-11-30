@@ -4,9 +4,35 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestValidCatalogPreviewURL(t *testing.T) {
+	valid := []string{"", "https://cdn.example.test/items/moon-bow.png", "https://example.test/preview"}
+	for _, value := range valid {
+		if !ValidCatalogPreviewURL(value) {
+			t.Errorf("valid preview URL %q was rejected", value)
+		}
+	}
+	invalid := []string{
+		"http://cdn.example.test/item.png",
+		"https://user:password@cdn.example.test/item.png",
+		"https://cdn.example.test/item.png?token=secret",
+		"https://cdn.example.test/item.png#preview",
+		"https://cdn.example.test/@everyone.png",
+		"https://cdn.example.test:8443/item.png",
+		"https://cdn.example.test/bad path.png",
+		"https://",
+		strings.Repeat("a", 513),
+	}
+	for _, value := range invalid {
+		if ValidCatalogPreviewURL(value) {
+			t.Errorf("invalid preview URL %q was accepted", value)
+		}
+	}
+}
 
 func TestRequestFrameRoundTripAndStrictVersioning(t *testing.T) {
 	request := Request{Version: Version, RequestID: "r1", Operation: "economy-transfer", Namespace: "test",

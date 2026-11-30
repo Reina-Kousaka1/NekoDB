@@ -1581,6 +1581,11 @@ func (c *Client) ExecuteCatalog(ctx context.Context, namespace, name, guildID, u
 	if result.Catalog == nil || len(result.Catalog) > 64 {
 		return nil, v1.ErrInvalidFrame
 	}
+	for _, product := range result.Catalog {
+		if !v1.ValidCatalogPreviewURL(product.PreviewURL) {
+			return nil, v1.ErrInvalidFrame
+		}
+	}
 	return result.Catalog, nil
 }
 

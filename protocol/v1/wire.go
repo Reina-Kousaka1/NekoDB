@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
+	"strings"
 	"time"
 )
 
@@ -298,6 +300,25 @@ type CatalogProduct struct {
 	Slot           string      `json:"slot,omitempty"`
 	Category       string      `json:"category,omitempty"`
 	NailDesign     *NailDesign `json:"nail_design,omitempty"`
+	PreviewURL     string      `json:"preview_url,omitempty"`
+}
+
+// ValidCatalogPreviewURL accepts an optional public HTTPS link for catalog
+// presentation. The link is never fetched by NekoDB and may not contain
+// credentials, query parameters, fragments, whitespace, or mention syntax.
+func ValidCatalogPreviewURL(value string) bool {
+	if value == "" {
+		return true
+	}
+	if len(value) > 512 || strings.ContainsAny(value, " \t\r\n<>\\@?#") {
+		return false
+	}
+	parsed, err := url.ParseRequestURI(value)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Opaque != "" || parsed.Hostname() == "" ||
+		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.RawFragment != "" {
+		return false
+	}
+	return parsed.Port() == "" || parsed.Port() == "443"
 }
 
 // PriceRule adjusts the base price per prior sale and clamps it to the bounds.

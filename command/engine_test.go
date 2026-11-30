@@ -101,6 +101,8 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 			Products: []Product{{ID: "invalid-step", Name: "Limited Item", Price: 10, StockLimit: 10, Pricing: &economy.PriceRule{Step: 0, Floor: 5, Ceiling: 20}}}},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true,
 			Products: []Product{{ID: "orphaned-collection", Name: "Limited Item", Price: 10, CollectionID: "winter-capsule"}}},
+		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true,
+			Products: []Product{{ID: "unsafe-preview", Name: "Limited Item", Price: 10, PreviewURL: "http://example.test/item"}}},
 		{Name: "balance", Version: 1, Kind: KindBalance, Enabled: true, CalendarCommand: "collection"},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "nail", Name: "Nail", Price: 1, Category: "nails"}}},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "nail", Name: "Nail", Price: 1,
@@ -706,7 +708,8 @@ func TestCommandCatalogReportsGuildStockAndPurchaseEnforcesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	shop := Definition{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true,
-		Products: []Product{{ID: "moon-bow", Name: "Moon Bow", Price: 20, StockLimit: 1}}}
+		Products: []Product{{ID: "moon-bow", Name: "Moon Bow", Price: 20, StockLimit: 1,
+			PreviewURL: "https://cdn.example.test/items/moon-bow.png"}}}
 	for _, definition := range []Definition{
 		shop,
 		{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 100, CooldownMS: 86_400_000},
@@ -730,7 +733,8 @@ func TestCommandCatalogReportsGuildStockAndPurchaseEnforcesIt(t *testing.T) {
 		}
 		return result.Catalog[0]
 	}
-	if available := read("guild-1", "alice"); available.StockLimit != 1 || available.RemainingStock != 1 {
+	if available := read("guild-1", "alice"); available.StockLimit != 1 || available.RemainingStock != 1 ||
+		available.PreviewURL != "https://cdn.example.test/items/moon-bow.png" {
 		t.Fatalf("initial catalog stock=%+v", available)
 	}
 	if available := read("guild-2", "alice"); available.RemainingStock != 1 {
