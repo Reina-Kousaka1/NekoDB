@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+image=${1:?usage: container-smoke.sh <image>}
+run_id=${GITHUB_RUN_ID:-local-$$}
+run_attempt=${GITHUB_RUN_ATTEMPT:-1}
+container="nekodb-smoke-${run_id}-${run_attempt}"
+volume="nekodb-smoke-${run_id}-${run_attempt}"
+temp_dir=$(mktemp -d)
+created_container=0
+created_volume=0
+
+cleanup() {
+  if [ "$created_container" -eq 1 ]; then
+    docker rm -f "$container" >/dev/null 2>&1 || true
+  fi
+  if [ "$created_volume" -eq 1 ]; then
+    docker volume rm "$volume" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$temp_dir"
+}
+trap cleanup EXIT
+
+create_ca() {
+  local name=$1 subject=$2
+  openssl req -x509 -newkey rsa:2048 -nodes \
+    -keyout "$temp_dir/${name}.key" -out "$temp_dir/${name}.crt" \
+    -days 2 -subj "$subject" \
+    -addext 'basicConstraints=critical,CA:TRUE' \
+    -addext 'keyUsage=critical,keyCertSign,cRLSign'
+}
+
+issue_certificate() {
+  local name=$1 subject=$2 ca=$3 extensions=$4
+  openssl req -new -newkey rsa:2048 -nodes \
+    -keyout "$temp_dir/${name}.key" -out "$temp_dir/${name}.csr" \
+    -subj "$subject"
+  openssl x509 -req -in "$temp_dir/${name}.csr" \
+    -CA "$temp_dir/${ca}.crt" -CAkey "$temp_dir/${ca}.key" \
+    -CAcreateserial -out "$temp_dir/${name}.crt" -days 2 \
+    -extfile "$temp_dir/${extensions}"
+}
+
+create_ca server-ca '/CN=NekoDB CI server CA'
+create_ca client-ca '/CN=NekoDB CI client CA'
+
+cat > "$temp_dir/server.ext" <<'EOF'
+subjectAltName=DNS:nekodb.local
+extendedKeyUsage=serverAuth
+keyUsage=digitalSignature,keyEncipherment
+EOF
+cat > "$temp_dir/health.ext" <<'EOF'
+subjectAltName=URI:spiffe://nekodb.local/apps/nekodb-health-local
+extendedKeyUsage=clientAuth
+keyUsage=digitalSignature
+EOF
+cat > "$temp_dir/app.ext" <<'EOF'
+subjectAltName=URI:spiffe://nekodb.local/apps/nekotori-local
+extendedKeyUsage=clientAuth
+keyUsage=digitalSignature
+EOF
+
+issue_certificate server '/CN=nekodb.local' server-ca server.ext
+issue_certificate health '/CN=nekodb-health-local' client-ca health.ext
+issue_certificate app '/CN=nekotori-local' client-ca app.ext
+head -c 32 /dev/urandom > "$temp_dir/master.key"
+chmod 600 "$temp_dir/master.key"
+
+if docker volume inspect "$volume" >/dev/null 2>&1 ||
+  docker container inspect "$container" >/dev/null 2>&1; then
+  echo 'Refusing to reuse pre-existing smoke-test resources.' >&2
+  exit 1
+fi
+docker volume create "$volume" >/dev/null
+created_volume=1
+docker run --detach --name "$container" --restart=no \
+  --health-cmd /nekodb-healthcheck --health-interval 2s --health-timeout 3s \
+  --health-start-period 2s --health-retries 20 \
+  --publish 127.0.0.1::8721 \
+  --mount "type=volume,source=${volume},target=/var/lib/nekodb" \
+  --mount "type=bind,source=${temp_dir}/master.key,target=/run/secrets/master,readonly" \
+  --mount "type=bind,source=${temp_dir}/server.crt,target=/run/secrets/server.crt,readonly" \
+  --mount "type=bind,source=${temp_dir}/server.key,target=/run/secrets/server.key,readonly" \
+  --mount "type=bind,source=${temp_dir}/client-ca.crt,target=/run/secrets/client-ca.crt,readonly" \
+  --mount "type=bind,source=${temp_dir}/server-ca.crt,target=/run/secrets/server-ca.crt,readonly" \
+  --mount "type=bind,source=${temp_dir}/health.crt,target=/run/secrets/health.crt,readonly" \
+  --mount "type=bind,source=${temp_dir}/health.key,target=/run/secrets/health.key,readonly" \
+  --mount "type=bind,source=${PWD}/config/principals.docker.example.json,target=/etc/nekodb/principals.json,readonly" \
+  --env NEKODB_LISTEN_ADDRESS=0.0.0.0:8721 \
+  --env NEKODB_ALLOW_NON_LOOPBACK=true \
+  --env NEKODB_DATA_FILE=/var/lib/nekodb/nekodb.wal \
+  --env NEKODB_MASTER_KEY_FILE=/run/secrets/master \
+  --env NEKODB_SERVER_CERT_FILE=/run/secrets/server.crt \
+  --env NEKODB_SERVER_KEY_FILE=/run/secrets/server.key \
+  --env NEKODB_CLIENT_CA_FILE=/run/secrets/client-ca.crt \
+  --env NEKODB_PRINCIPALS_FILE=/etc/nekodb/principals.json \
+  --env NEKODB_HEALTH_ADDRESS=127.0.0.1:8721 \
+  --env NEKODB_HEALTH_SERVER_NAME=nekodb.local \
+  --env NEKODB_HEALTH_CA_FILE=/run/secrets/server-ca.crt \
+  --env NEKODB_HEALTH_CLIENT_CERT_FILE=/run/secrets/health.crt \
+  --env NEKODB_HEALTH_CLIENT_KEY_FILE=/run/secrets/health.key \
+  "$image" >/dev/null
+created_container=1
+
+wait_healthy() {
+  for _ in $(seq 1 40); do
+    health=$(docker inspect --format '{{.State.Health.Status}}' "$container" 2>/dev/null || true)
+    if [ "$health" = healthy ]; then
+      return 0
+    fi
+    state=$(docker inspect --format '{{.State.Status}}' "$container" 2>/dev/null || true)
+    if [ "$state" != running ]; then
+      docker logs "$container" || true
+      return 1
+    fi
+    sleep 2
+  done
+  docker inspect "$container"
+  docker logs "$container" || true
+  return 1
+}
+
+wait_healthy
+published_port=$(docker port "$container" 8721/tcp | sed 's/.*://')
+test -n "$published_port"
+NEKODB_SMOKE_ADDRESS="127.0.0.1:${published_port}" \
+NEKODB_SMOKE_CA_FILE="$temp_dir/server-ca.crt" \
+NEKODB_SMOKE_CLIENT_CERT_FILE="$temp_dir/app.crt" \
+NEKODB_SMOKE_CLIENT_KEY_FILE="$temp_dir/app.key" \
+NEKODB_SMOKE_EXPECT_DUPLICATE=false \
+  go test ./integration/containersmoke -run '^TestContainerRoundTrip$' -count=1
+
+docker restart "$container" >/dev/null
+wait_healthy
+NEKODB_SMOKE_ADDRESS="127.0.0.1:${published_port}" \
+NEKODB_SMOKE_CA_FILE="$temp_dir/server-ca.crt" \
+NEKODB_SMOKE_CLIENT_CERT_FILE="$temp_dir/app.crt" \
+NEKODB_SMOKE_CLIENT_KEY_FILE="$temp_dir/app.key" \
+NEKODB_SMOKE_EXPECT_DUPLICATE=true \
+  go test ./integration/containersmoke -run '^TestContainerRoundTrip$' -count=1
+
+docker stop --time 15 "$container" >/dev/null
+docker rm "$container" >/dev/null
+created_container=0
+
+stats=$(docker run --rm --restart=no \
+  --mount "type=volume,source=${volume},target=/var/lib/nekodb" \
+  --mount "type=bind,source=${temp_dir}/master.key,target=/run/secrets/master,readonly" \
+  --env NEKODB_MASTER_KEY_FILE=/run/secrets/master \
+  --entrypoint /nekodb-admin "$image" \
+  stats --store /var/lib/nekodb/nekodb.wal)
+printf '%s\n' "$stats"
+[[ $stats == *'sequence=1'* && $stats == *'live_keys=1/'* && $stats == *'receipts=1/'* && $stats == *'ready=true'* ]]

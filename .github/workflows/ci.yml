@@ -102,3 +102,16 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: false
           tags: nekodb:ci
+
+  container-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build isolated smoke image
+        run: docker build --tag nekodb:ci-smoke .
+      - name: Start, healthcheck, restart, and reopen persistent store
+        run: bash scripts/container-smoke.sh nekodb:ci-smoke
