@@ -35,6 +35,7 @@ var (
 type CheckpointInfo struct {
 	CheckpointID string
 	DatabaseID   string
+	KeyID        string
 	Sequence     uint64
 	LiveKeys     int
 	Receipts     int
@@ -66,7 +67,7 @@ type checkpointPayload struct {
 // publishes only after reopening and verifying the temporary generation. The
 // active store is never replaced or truncated.
 func (s *Store) CreateCheckpoint(destination string, masterKey []byte) (CheckpointInfo, error) {
-	return s.CreateCheckpointWithKeys(destination, masterKey, masterKey)
+	return s.CreateCheckpointWithKeyIDs(destination, masterKey, masterKey, s.KeyID())
 }
 
 // CreateCheckpointWithKeys verifies the source with sourceMasterKey and
@@ -74,7 +75,18 @@ func (s *Store) CreateCheckpoint(destination string, masterKey []byte) (Checkpoi
 // offline rekeying; the source remains unchanged until an operator separately
 // activates the verified destination.
 func (s *Store) CreateCheckpointWithKeys(destination string, sourceMasterKey, destinationMasterKey []byte) (CheckpointInfo, error) {
+	return s.CreateCheckpointWithKeyIDs(destination, sourceMasterKey, destinationMasterKey, "")
+}
+
+// CreateCheckpointWithKeyIDs verifies the active source and publishes a compact
+// checkpoint encrypted with destinationMasterKey. A non-empty destinationKeyID
+// is authenticated in the checkpoint header and must be present in the keyring
+// used to open that generation.
+func (s *Store) CreateCheckpointWithKeyIDs(destination string, sourceMasterKey, destinationMasterKey []byte, destinationKeyID string) (CheckpointInfo, error) {
 	if s == nil || len(sourceMasterKey) != 32 || len(destinationMasterKey) != 32 {
+		return CheckpointInfo{}, ErrInvalidKey
+	}
+	if destinationKeyID != "" && !validKeyID(destinationKeyID) {
 		return CheckpointInfo{}, ErrInvalidKey
 	}
 	abs, err := filepath.Abs(destination)
@@ -146,15 +158,28 @@ func (s *Store) CreateCheckpointWithKeys(destination string, sourceMasterKey, de
 	if err != nil {
 		return CheckpointInfo{}, fmt.Errorf("encode checkpoint state: %w", err)
 	}
-	aead, err := newCheckpointAEAD(destinationMasterKey, s.dbID[:], checkpointVersion)
+	checkpointFormat := checkpointVersion
+	if destinationKeyID != "" {
+		checkpointFormat = keyIDCheckpointVersion
+	}
+	aead, err := newCheckpointAEAD(destinationMasterKey, s.dbID[:], checkpointFormat)
 	if err != nil {
 		return CheckpointInfo{}, err
 	}
-	if len(plaintext) > maxStoreBytes-headerSize-checkpointPrefixSize-aead.Overhead() {
+	headerLength := headerSize
+	if destinationKeyID != "" {
+		headerLength = keyIDHeaderSize
+	}
+	if len(plaintext) > maxStoreBytes-headerLength-checkpointPrefixSize-aead.Overhead() {
 		return CheckpointInfo{}, ErrLimit
 	}
 
-	header, err := makeStoreHeader(destinationMasterKey, s.dbID, checkpointVersion)
+	var header []byte
+	if destinationKeyID != "" {
+		header, err = makeStoreHeaderWithKeyID(destinationMasterKey, s.dbID, checkpointFormat, destinationKeyID)
+	} else {
+		header, err = makeStoreHeader(destinationMasterKey, s.dbID, checkpointFormat)
+	}
 	if err != nil {
 		return CheckpointInfo{}, err
 	}
@@ -208,7 +233,7 @@ func (s *Store) CreateCheckpointWithKeys(destination string, sourceMasterKey, de
 		return CheckpointInfo{}, ErrCheckpointPublicationUnknown
 	}
 	return CheckpointInfo{
-		CheckpointID: payload.CheckpointID, DatabaseID: payload.DatabaseID, Sequence: payload.Sequence,
+		CheckpointID: payload.CheckpointID, DatabaseID: payload.DatabaseID, KeyID: destinationKeyID, Sequence: payload.Sequence,
 		LiveKeys: len(payload.Values), Receipts: len(payload.Receipts), PayloadBytes: int64(len(plaintext)),
 	}, nil
 }
@@ -340,7 +365,7 @@ func validateCheckpointPayload(payload checkpointPayload, version uint16) error 
 			record.ID <= previousID || record.Receipt.ID != record.ID || record.Receipt.Duplicate ||
 			record.Receipt.Sequence == 0 || record.Receipt.Sequence > payload.Sequence ||
 			!isDigest(record.RequestDigest) || !isDigest(record.Receipt.Digest) ||
-			(version != checkpointVersion && !record.ExpiresAt.IsZero()) ||
+			(version != checkpointVersion && version != keyIDCheckpointVersion && !record.ExpiresAt.IsZero()) ||
 			(!record.ExpiresAt.IsZero() && record.ExpiresAt.Unix() <= 0) {
 			return ErrCheckpointCorrupt
 		}
@@ -431,7 +456,7 @@ func verifyCheckpointAgainst(path string, masterKey []byte, expected checkpointP
 	if err != nil {
 		return ErrCheckpointCorrupt
 	}
-	valid := verified.format == checkpointVersion && verified.sequence == expected.Sequence &&
+	valid := (verified.format == checkpointVersion || verified.format == keyIDCheckpointVersion) && verified.sequence == expected.Sequence &&
 		hex.EncodeToString(verified.dbID[:]) == expected.DatabaseID &&
 		len(verified.values) == len(expected.Values) && len(verified.receipts) == len(expected.Receipts)
 	if valid {

@@ -460,6 +460,7 @@ func run(args []string, out io.Writer) error {
 		source := flags.String("source", "", "closed NekoDB store file encrypted with the current key")
 		destination := flags.String("output", "", "new compact store path encrypted with the replacement key")
 		newKeyPath := flags.String("new-key-file", "", "absolute path to the separately provisioned 32-byte replacement key")
+		newKeyID := flags.String("new-key-id", "", "authenticated identifier for the replacement key (optional for legacy checkpoint output)")
 		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *source == "" || *destination == "" ||
 			!filepath.IsAbs(*newKeyPath) {
 			return errors.New("usage: nekodb-admin rekey --source <closed-store> --output <new-store> --new-key-file <absolute-key-file>")
@@ -486,7 +487,7 @@ func run(args []string, out io.Writer) error {
 		if err != nil {
 			return errors.New("unable to open source store; ensure it is stopped and healthy")
 		}
-		checkpoint, checkpointErr := store.CreateCheckpointWithKeys(destinationPath, key, replacementKey)
+		checkpoint, checkpointErr := store.CreateCheckpointWithKeyIDs(destinationPath, key, replacementKey, *newKeyID)
 		closeErr := store.Close()
 		if checkpointErr != nil {
 			return fmt.Errorf("rekey checkpoint creation failed: %w", checkpointErr)
@@ -504,8 +505,8 @@ func run(args []string, out io.Writer) error {
 			stats.LiveKeys != checkpoint.LiveKeys || stats.Receipts != checkpoint.Receipts {
 			return errors.New("rekey output verification failed")
 		}
-		_, err = fmt.Fprintf(out, "Rekeyed checkpoint verified: id=%s sequence=%d keys=%d receipts=%d bytes=%d; source retained\n",
-			checkpoint.CheckpointID, checkpoint.Sequence, checkpoint.LiveKeys, checkpoint.Receipts, checkpoint.PayloadBytes)
+		_, err = fmt.Fprintf(out, "Rekeyed checkpoint verified: id=%s key_id=%s sequence=%d keys=%d receipts=%d bytes=%d; source retained\n",
+			checkpoint.CheckpointID, checkpoint.KeyID, checkpoint.Sequence, checkpoint.LiveKeys, checkpoint.Receipts, checkpoint.PayloadBytes)
 		return err
 	case "command":
 		flags := flag.NewFlagSet("command", flag.ContinueOnError)

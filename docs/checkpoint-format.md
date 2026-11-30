@@ -71,3 +71,22 @@ source, older snapshots, or journals based solely on successful checkpoint
 creation. No retention or recovery-coverage proof is implemented. Filesystem
 sync and no-replace publication are platform-specific; they do not establish
 survival of all power-loss, controller, or media failures.
+
+## Key-ID formats v4 and v5
+
+New stores created through `storage.OpenWithKeyring` use regular-WAL format v4.
+The authenticated header adds a fixed-width key-ID field with a bounded length
+and zero padding. Checkpoint format v5 uses the same authenticated key-ID
+header and the existing complete compact payload semantics of v3. WAL frame
+authentication includes the full header, so changing the key ID also invalidates
+frame authentication. `OpenWithKeyring` selects exactly the configured key
+named by the header; it never guesses by trying every key. Existing v1-v3 files
+remain readable only with an explicitly configured legacy key ID through that
+API. The direct 32-byte-key API remains compatible with existing callers.
+
+`CreateCheckpoint` and `Compact` preserve the active key ID for v4 stores.
+`CreateCheckpointWithKeyIDs` supports writing a separate generation using a
+new key and key ID while retaining the source. The daemon and administrative
+CLI do not yet load multi-key files or automate key activation; see
+[`keyring.md`](keyring.md). These formats provide authenticated identification
+and library-level key selection, not a complete operational rotation workflow.

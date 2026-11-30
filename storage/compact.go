@@ -48,7 +48,8 @@ func (s *Store) compactWithPublisher(masterKey []byte, publish func(string, stri
 	}
 	defer os.Remove(checkpointPath)
 
-	info, err := s.CreateCheckpoint(checkpointPath, masterKey)
+	keyID := s.KeyID()
+	info, err := s.CreateCheckpointWithKeyIDs(checkpointPath, masterKey, masterKey, keyID)
 	if err != nil {
 		return CheckpointInfo{}, err
 	}
@@ -125,7 +126,8 @@ func (s *Store) compactWithPublisher(masterKey []byte, publish func(string, stri
 func (s *Store) dbIDHex() string { return fmt.Sprintf("%x", s.dbID[:]) }
 
 func sameStoreState(left, right *Store) bool {
-	if left.dbID != right.dbID || left.sequence != right.sequence || right.format != checkpointVersion ||
+	if left.dbID != right.dbID || left.sequence != right.sequence ||
+		(right.format != checkpointVersion && right.format != keyIDCheckpointVersion) ||
 		len(left.values) != len(right.values) || !sameReceiptsAt(left.receipts, right.receipts, time.Now().UTC()) {
 		return false
 	}
@@ -171,7 +173,7 @@ func (s *Store) reopenActiveLocked(masterKey []byte, uncertain bool) error {
 		tracker.fail(ErrTransactionConflict)
 	}
 	s.file = file
-	s.aead, s.header = recovered.aead, recovered.header
+	s.aead, s.header, s.keyID = recovered.aead, recovered.header, recovered.keyID
 	s.values, s.receipts = recovered.values, recovered.receipts
 	s.keyVersions, s.tombstones = recovered.keyVersions, recovered.tombstones
 	s.sequence, s.baseBytes, s.format = recovered.sequence, recovered.baseBytes, recovered.format

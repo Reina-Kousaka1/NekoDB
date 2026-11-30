@@ -20,6 +20,11 @@ separately provisioned 32-byte key. It never changes or replaces the source
 store. The source must be stopped and healthy, and the output path must not
 already exist.
 
+Pass `--new-key-id <id>` to write the replacement as checkpoint format v5 with
+an authenticated key ID. The ID is bounded to 64 ASCII letters, digits, dots,
+underscores, and hyphens. Without this option, rekey retains the legacy v3
+checkpoint format for compatibility with existing automation.
+
 The command reads the current key from `NEKODB_MASTER_KEY_FILE` and the
 replacement from `--new-key-file`. Both are bounded regular-file reads; key
 contents are not accepted on the command line or printed. The keys must differ.
@@ -35,7 +40,8 @@ Example:
 NEKODB_MASTER_KEY_FILE=/secure/nekodb-old.key nekodb-admin rekey \
   --source /var/lib/nekodb/store.wal \
   --output /var/lib/nekodb/store-rekeyed.wal \
-  --new-key-file /secure/nekodb-new.key
+  --new-key-file /secure/nekodb-new.key \
+  --new-key-id rotation-2026-11
 ```
 
 This is an offline re-encrypted **compact generation copy**, not an in-place

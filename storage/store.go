@@ -29,10 +29,15 @@ const (
 	formatVersion           = uint16(1)
 	legacyCheckpointVersion = uint16(2)
 	checkpointVersion       = uint16(3)
+	keyIDFormatVersion      = uint16(4)
+	keyIDCheckpointVersion  = uint16(5)
 	minReceiptTTL           = time.Second
 	maxReceiptTTL           = 365 * 24 * time.Hour
 	headerCoreSize          = 8 + 2 + 16
 	headerSize              = headerCoreSize + sha256.Size
+	maxKeyIDBytes           = 64
+	keyIDHeaderCoreSize     = headerCoreSize + 1 + maxKeyIDBytes
+	keyIDHeaderSize         = keyIDHeaderCoreSize + sha256.Size
 	framePrefixSize         = 4
 	sequenceSize            = 8
 	nonceSize               = 12
@@ -369,6 +374,7 @@ type Store struct {
 	lockFile       *os.File
 	path           string
 	dbID           [16]byte
+	keyID          string
 	aead           cipher.AEAD
 	header         []byte
 	values         map[string][]byte
@@ -541,6 +547,23 @@ func Open(path string, masterKey []byte) (*Store, error) {
 	if len(masterKey) != 32 {
 		return nil, ErrInvalidKey
 	}
+	return openStore(path, masterKey, nil)
+}
+
+// OpenWithKeyring opens a store by the authenticated key ID in its header.
+// Legacy v1-v3 stores require the keyring's explicitly configured legacy key
+// ID; new stores are created with the keyring's active key ID.
+func OpenWithKeyring(path string, keyring *Keyring) (*Store, error) {
+	if keyring == nil {
+		return nil, ErrInvalidKey
+	}
+	return openStore(path, nil, keyring)
+}
+
+func openStore(path string, masterKey []byte, keyring *Keyring) (*Store, error) {
+	if keyring == nil && len(masterKey) != 32 {
+		return nil, ErrInvalidKey
+	}
 	if strings.TrimSpace(path) == "" {
 		return nil, fmt.Errorf("store path is required")
 	}
@@ -580,9 +603,21 @@ func Open(path string, masterKey []byte) (*Store, error) {
 			}
 			s := newStore(file, abs)
 			s.lockFile = lockFile
-			if err := s.recover(masterKey); err != nil {
+			var recoverErr error
+			if keyring != nil {
+				openKey, keyErr := keyring.keyForStore(file)
+				if keyErr != nil {
+					_ = file.Close()
+					return nil, keyErr
+				}
+				recoverErr = s.recover(openKey)
+				clear(openKey)
+			} else {
+				recoverErr = s.recover(masterKey)
+			}
+			if recoverErr != nil {
 				_ = file.Close()
-				return nil, err
+				return nil, recoverErr
 			}
 			keepLock = true
 			return s, nil
@@ -609,7 +644,15 @@ func Open(path string, masterKey []byte) (*Store, error) {
 			cleanupTemp()
 			return nil, fmt.Errorf("generate database identity: %w", err)
 		}
-		if err := s.initialize(masterKey); err != nil {
+		if keyring != nil {
+			s.keyID = keyring.activeID
+			key := keyring.keys[keyring.activeID]
+			err = s.initializeWithKeyID(key[:])
+			clear(key[:])
+		} else {
+			err = s.initialize(masterKey)
+		}
+		if err != nil {
 			cleanupTemp()
 			return nil, err
 		}
@@ -635,6 +678,22 @@ func Open(path string, masterKey []byte) (*Store, error) {
 // older binaries that do not honor the sidecar lock.
 func OpenReadOnly(path string, masterKey []byte) (*Store, error) {
 	if len(masterKey) != 32 {
+		return nil, ErrInvalidKey
+	}
+	return openStoreReadOnly(path, masterKey, nil)
+}
+
+// OpenReadOnlyWithKeyring opens and authenticates an existing store using its
+// header key ID. Legacy formats use the configured legacy key ID.
+func OpenReadOnlyWithKeyring(path string, keyring *Keyring) (*Store, error) {
+	if keyring == nil {
+		return nil, ErrInvalidKey
+	}
+	return openStoreReadOnly(path, nil, keyring)
+}
+
+func openStoreReadOnly(path string, masterKey []byte, keyring *Keyring) (*Store, error) {
+	if keyring == nil && len(masterKey) != 32 {
 		return nil, ErrInvalidKey
 	}
 	if strings.TrimSpace(path) == "" {
@@ -665,10 +724,23 @@ func OpenReadOnly(path string, masterKey []byte) (*Store, error) {
 	s := newStore(file, abs)
 	s.lockFile = lockFile
 	s.readOnly = true
-	if err := s.recover(masterKey); err != nil {
+	var recoverErr error
+	if keyring != nil {
+		openKey, keyErr := keyring.keyForStore(file)
+		if keyErr != nil {
+			_ = file.Close()
+			_ = lockFile.Close()
+			return nil, keyErr
+		}
+		recoverErr = s.recover(openKey)
+		clear(openKey)
+	} else {
+		recoverErr = s.recover(masterKey)
+	}
+	if recoverErr != nil {
 		_ = file.Close()
 		_ = lockFile.Close()
-		return nil, err
+		return nil, recoverErr
 	}
 	return s, nil
 }
@@ -709,6 +781,27 @@ func (s *Store) initialize(masterKey []byte) error {
 	return nil
 }
 
+func (s *Store) initializeWithKeyID(masterKey []byte) error {
+	s.format = keyIDFormatVersion
+	header, err := makeStoreHeaderWithKeyID(masterKey, s.dbID, s.format, s.keyID)
+	if err != nil {
+		return err
+	}
+	s.header = header
+	if err := s.initializeAEAD(masterKey); err != nil {
+		return err
+	}
+	if err := writeAll(s.file, s.header); err != nil {
+		return fmt.Errorf("write store header: %w", err)
+	}
+	if err := s.file.Sync(); err != nil {
+		s.poisoned = true
+		return ErrOutcomeUnknown
+	}
+	s.baseBytes = int64(len(s.header))
+	return nil
+}
+
 func (s *Store) recover(masterKey []byte) error {
 	if _, err := s.file.Seek(0, io.SeekStart); err != nil {
 		return fmt.Errorf("seek store: %w", err)
@@ -720,38 +813,53 @@ func (s *Store) recover(masterKey []byte) error {
 	if stat.Size() < headerSize || stat.Size() > maxStoreBytes {
 		return ErrCorrupt
 	}
-	s.header = make([]byte, headerSize)
-	if _, err := io.ReadFull(s.file, s.header); err != nil {
+	var fixedHeader [10]byte
+	if _, err := io.ReadFull(s.file, fixedHeader[:]); err != nil {
 		return ErrCorrupt
 	}
-	core := s.header[:headerCoreSize]
-	if !bytes.Equal(core[:8], fileMagic[:]) {
+	if !bytes.Equal(fixedHeader[:8], fileMagic[:]) {
 		return ErrCorrupt
 	}
-	s.format = binary.BigEndian.Uint16(core[8:10])
-	if s.format != formatVersion && s.format != legacyCheckpointVersion && s.format != checkpointVersion {
+	s.format = binary.BigEndian.Uint16(fixedHeader[8:10])
+	coreSize := headerCoreSize
+	if s.format == keyIDFormatVersion || s.format == keyIDCheckpointVersion {
+		coreSize = keyIDHeaderCoreSize
+	} else if s.format != formatVersion && s.format != legacyCheckpointVersion && s.format != checkpointVersion {
 		return ErrCorrupt
 	}
+	s.header = make([]byte, coreSize+sha256.Size)
+	copy(s.header, fixedHeader[:])
+	if _, err := io.ReadFull(s.file, s.header[len(fixedHeader):]); err != nil {
+		return ErrCorrupt
+	}
+	core := s.header[:coreSize]
 	copy(s.dbID[:], core[10:])
+	if s.format == keyIDFormatVersion || s.format == keyIDCheckpointVersion {
+		keyID, err := parseKeyIDHeader(core)
+		if err != nil {
+			return err
+		}
+		s.keyID = keyID
+	}
 	headerKey, err := deriveKey(masterKey, s.dbID[:], formatKeyInfo(s.format, "header-auth"), sha256.Size)
 	if err != nil {
 		return err
 	}
 	mac := hmac.New(sha256.New, headerKey)
 	_, _ = mac.Write(core)
-	if !hmac.Equal(mac.Sum(nil), s.header[headerCoreSize:]) {
+	if !hmac.Equal(mac.Sum(nil), s.header[coreSize:]) {
 		return ErrInvalidKey
 	}
 	if err := s.initializeAEAD(masterKey); err != nil {
 		return err
 	}
-	if s.format == legacyCheckpointVersion || s.format == checkpointVersion {
+	if s.format == legacyCheckpointVersion || s.format == checkpointVersion || s.format == keyIDCheckpointVersion {
 		if err := s.recoverCheckpoint(masterKey); err != nil {
 			return err
 		}
 	}
 	s.baseBytes, err = s.file.Seek(0, io.SeekCurrent)
-	if err != nil || s.baseBytes < headerSize || s.baseBytes > stat.Size() {
+	if err != nil || s.baseBytes < int64(len(s.header)) || s.baseBytes > stat.Size() {
 		return ErrCorrupt
 	}
 	for {
@@ -789,7 +897,7 @@ func (s *Store) recover(masterKey []byte) error {
 		if decoder.Decode(&tx) != nil || decoder.Decode(new(any)) != io.EOF || validateTransaction(tx) != nil {
 			return ErrCorrupt
 		}
-		if s.format != checkpointVersion && !tx.ReceiptExpiresAt.IsZero() {
+		if !supportsReceiptTTL(s.format) && !tx.ReceiptExpiresAt.IsZero() {
 			return ErrCorrupt
 		}
 		digest, err := digestMutations(tx.Mutations)
@@ -902,7 +1010,7 @@ func (s *Store) TransactWithReceiptTTL(id, requestDigest string, ttl time.Durati
 	if closed {
 		return Receipt{}, ErrClosed
 	}
-	if format != checkpointVersion {
+	if !supportsReceiptTTL(format) {
 		return Receipt{}, ErrReceiptRetentionRequiresCheckpoint
 	}
 	return s.transact(id, requestDigest, ttl, build)
@@ -1085,7 +1193,7 @@ func (s *Store) commitLocked(id string, owned []Mutation, digest, requestDigest 
 	pendingHistory := s.prepareHistoryLocked(owned, seq)
 	var expiresAt time.Time
 	if receiptTTL > 0 {
-		if s.format != checkpointVersion {
+		if !supportsReceiptTTL(s.format) {
 			return Receipt{}, ErrReceiptRetentionRequiresCheckpoint
 		}
 		expiresAt = time.Now().UTC().Add(receiptTTL)
@@ -1216,7 +1324,7 @@ func (s *Store) Stats() (Stats, error) {
 	if err != nil {
 		return Stats{}, fmt.Errorf("stat NekoDB store: %w", err)
 	}
-	if s.baseBytes < headerSize || s.baseBytes > info.Size() {
+	if s.baseBytes < int64(len(s.header)) || s.baseBytes > info.Size() {
 		return Stats{}, ErrCorrupt
 	}
 	storageBytes := info.Size()
@@ -1234,8 +1342,23 @@ func (s *Store) Stats() (Stats, error) {
 	}, nil
 }
 
+// KeyID returns the authenticated key identifier stored in the database
+// header, or an empty string for legacy formats that did not record one.
+func (s *Store) KeyID() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.keyID
+}
+
 func receiptExpired(prior priorReceipt, now time.Time) bool {
 	return !prior.expiresAt.IsZero() && !now.Before(prior.expiresAt)
+}
+
+func supportsReceiptTTL(format uint16) bool {
+	return format == checkpointVersion || format == keyIDCheckpointVersion
 }
 
 func pruneExpiredReceipts(receipts map[string]priorReceipt, now time.Time) {

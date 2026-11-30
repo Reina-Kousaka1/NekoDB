@@ -890,19 +890,28 @@ func TestOfflineRekeyPublishesNewGenerationAndRetainsSource(t *testing.T) {
 
 	destination := filepath.Join(root, "new-key-store.wal")
 	var output bytes.Buffer
-	if err := run([]string{"rekey", "--source", source, "--output", destination, "--new-key-file", newKeyPath}, &output); err != nil {
+	newKeyID := "rotation-2026-11"
+	if err := run([]string{"rekey", "--source", source, "--output", destination, "--new-key-file", newKeyPath,
+		"--new-key-id", newKeyID}, &output); err != nil {
 		t.Fatalf("rekey output=%q err=%v", output.String(), err)
 	}
 	if !strings.Contains(output.String(), "Rekeyed checkpoint verified:") || !strings.Contains(output.String(), "source retained") {
 		t.Fatalf("rekey result=%q", output.String())
 	}
-	rekeyed, err := storage.Open(destination, newKey)
+	replacementRing, err := storage.NewKeyring(newKeyID, map[string][]byte{newKeyID: newKey}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rekeyed, err := storage.OpenWithKeyring(destination, replacementRing)
 	if err != nil {
 		t.Fatalf("open rekeyed generation: %v", err)
 	}
 	defer rekeyed.Close()
 	if wallet, ok, err := rekeyed.Get("guild/1/user/2/wallet"); err != nil || !ok || string(wallet) != "250" {
 		t.Fatalf("rekeyed wallet=%q exists=%v err=%v", wallet, ok, err)
+	}
+	if rekeyed.KeyID() != newKeyID {
+		t.Fatalf("replacement key ID=%q, want %q", rekeyed.KeyID(), newKeyID)
 	}
 	if history, ok, err := rekeyed.Get("guild/1/user/2/history/1"); err != nil || !ok || string(history) != "synthetic-claim" {
 		t.Fatalf("rekeyed history=%q exists=%v err=%v", history, ok, err)
@@ -934,7 +943,8 @@ func TestOfflineRekeyPublishesNewGenerationAndRetainsSource(t *testing.T) {
 	if err != nil || !bytes.Equal(sourceAfter, sourceBefore) {
 		t.Fatalf("source changed during rekey: readErr=%v", err)
 	}
-	if err := run([]string{"rekey", "--source", source, "--output", destination, "--new-key-file", newKeyPath}, &output); err == nil {
+	if err := run([]string{"rekey", "--source", source, "--output", destination, "--new-key-file", newKeyPath,
+		"--new-key-id", newKeyID}, &output); err == nil {
 		t.Fatal("rekey overwrote an existing generation")
 	}
 }

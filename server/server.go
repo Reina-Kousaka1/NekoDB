@@ -646,7 +646,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				case errors.Is(eventErr, moderation.ErrIdempotency):
 					response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "event identifier was reused with different detection data"
 				case errors.Is(eventErr, storage.ErrReceiptRetentionRequiresCheckpoint):
-					response.Code, response.Message = "UPGRADE_REQUIRED", "AutoMod audit requires the verified checkpoint-v3 storage format"
+					response.Code, response.Message = "UPGRADE_REQUIRED", "AutoMod audit requires checkpoint-v3 or key-ID checkpoint-v5 storage"
 				default:
 					response.Code, response.Message = "UNAVAILABLE", "AutoMod audit could not be recorded"
 				}
