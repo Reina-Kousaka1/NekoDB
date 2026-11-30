@@ -6,10 +6,12 @@ run_id=${GITHUB_RUN_ID:-local-$$}
 run_attempt=${GITHUB_RUN_ATTEMPT:-1}
 container="nekodb-smoke-${run_id}-${run_attempt}"
 volume="nekodb-smoke-${run_id}-${run_attempt}"
+network="nekodb-smoke-${run_id}-${run_attempt}"
 temp_dir=$(mktemp -d)
 chmod 700 "$temp_dir"
 created_container=0
 created_volume=0
+created_network=0
 
 cleanup() {
   if [ "$created_container" -eq 1 ]; then
@@ -17,6 +19,9 @@ cleanup() {
   fi
   if [ "$created_volume" -eq 1 ]; then
     docker volume rm "$volume" >/dev/null 2>&1 || true
+  fi
+  if [ "$created_network" -eq 1 ]; then
+    docker network rm "$network" >/dev/null 2>&1 || true
   fi
   rm -rf "$temp_dir"
 }
@@ -70,14 +75,17 @@ head -c 32 /dev/urandom > "$temp_dir/master.key"
 chmod 644 "$temp_dir/master.key" "$temp_dir/server.key" "$temp_dir/health.key"
 
 if docker volume inspect "$volume" >/dev/null 2>&1 ||
+  docker network inspect "$network" >/dev/null 2>&1 ||
   docker container inspect "$container" >/dev/null 2>&1; then
   echo 'Refusing to reuse pre-existing smoke-test resources.' >&2
   exit 1
 fi
+docker network create --internal "$network" >/dev/null
+created_network=1
 docker volume create "$volume" >/dev/null
 created_volume=1
 docker run --detach --name "$container" --restart=no \
-  --publish 127.0.0.1::8721 \
+  --network "$network" \
   --mount "type=volume,source=${volume},target=/var/lib/nekodb" \
   --mount "type=bind,source=${temp_dir}/master.key,target=/run/secrets/master,readonly" \
   --mount "type=bind,source=${temp_dir}/server.crt,target=/run/secrets/server.crt,readonly" \
@@ -122,23 +130,26 @@ wait_healthy() {
 }
 
 wait_healthy
-published_port=$(docker port "$container" 8721/tcp | sed 's/.*://')
-test -n "$published_port"
-NEKODB_SMOKE_ADDRESS="127.0.0.1:${published_port}" \
-NEKODB_SMOKE_CA_FILE="$temp_dir/server-ca.crt" \
-NEKODB_SMOKE_CLIENT_CERT_FILE="$temp_dir/app.crt" \
-NEKODB_SMOKE_CLIENT_KEY_FILE="$temp_dir/app.key" \
-NEKODB_SMOKE_EXPECT_DUPLICATE=false \
-  go test ./integration/containersmoke -run '^TestContainerRoundTrip$' -count=1
+run_round_trip() {
+  local expected_duplicate=$1
+  docker run --rm --network "$network" \
+    --mount "type=bind,source=${PWD},target=/src,readonly" \
+    --mount "type=bind,source=${temp_dir},target=/run/smoke,readonly" \
+    --workdir /src \
+    --env GOTOOLCHAIN=local \
+    --env NEKODB_SMOKE_ADDRESS="${container}:8721" \
+    --env NEKODB_SMOKE_CA_FILE=/run/smoke/server-ca.crt \
+    --env NEKODB_SMOKE_CLIENT_CERT_FILE=/run/smoke/app.crt \
+    --env NEKODB_SMOKE_CLIENT_KEY_FILE=/run/smoke/app.key \
+    --env NEKODB_SMOKE_EXPECT_DUPLICATE="$expected_duplicate" \
+    golang:1.27.4-bookworm \
+    go test ./integration/containersmoke -run '^TestContainerRoundTrip$' -count=1
+}
+run_round_trip false
 
 docker restart "$container" >/dev/null
 wait_healthy
-NEKODB_SMOKE_ADDRESS="127.0.0.1:${published_port}" \
-NEKODB_SMOKE_CA_FILE="$temp_dir/server-ca.crt" \
-NEKODB_SMOKE_CLIENT_CERT_FILE="$temp_dir/app.crt" \
-NEKODB_SMOKE_CLIENT_KEY_FILE="$temp_dir/app.key" \
-NEKODB_SMOKE_EXPECT_DUPLICATE=true \
-  go test ./integration/containersmoke -run '^TestContainerRoundTrip$' -count=1
+run_round_trip true
 
 docker stop --time 15 "$container" >/dev/null
 docker rm "$container" >/dev/null
