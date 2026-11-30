@@ -60,7 +60,7 @@ corpus through `go test` and does not run a sustained fuzz campaign.
 | `moderation-history` | explicitly granted application namespace, `guild_id`, `limit` from 1 to 20 | Returns the newest confirmed/pending moderation cases for that guild, newest first; this operation is not granted to read-only or controller roles. |
 | `moderation-automod` | explicitly granted application namespace, `guild_id`, action-specific fields | Reads or version-updates one guild's detection-only policy, records one content-free detection, or reads up to 20 recent events. It is not granted to read-only or controller roles. |
 | `command-register` | admin-granted namespace, target application ID, command name, versioned definition JSON | Atomically installs or updates one allowlisted data-only command definition. Definition version and content form its idempotency identity. |
-| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases require `item_id`; wardrobe changes use `slot` and optional `item_id`; refunds require `purchase_reference`; social commands use `social_action` and, for an interaction, `recipient_id`; mutations require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog reads and purchases, inventory and wardrobe reads, wardrobe changes, one-time purchase refunds, moderation-case recording, bounded Modmail lifecycle actions, encrypted Modmail transcript operations, and consent-gated social actions. |
+| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases require `item_id`; wardrobe changes use `slot` and optional `item_id`; refunds require `purchase_reference`; social commands use `social_action` and, for an interaction, `recipient_id`; mutations require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog reads and purchases, inventory and wardrobe reads, wardrobe changes, one-time purchase refunds, moderation-case recording, bounded Modmail lifecycle actions, encrypted Modmail transcript and delivery-outbox operations, and consent-gated social actions. |
 
 `economy.bank.v1` definitions implement `deposit` and `withdraw` through
 `command-execute` using the bounded `bank_action` field and positive integer
@@ -520,6 +520,11 @@ attachment links are metadata only (NekoDB never fetches them). Outbox writes
 use bounded 30-day idempotency receipts and therefore require checkpoint-v3.
 Legacy stores fail closed until upgraded offline.
 
+`get` reads one exact guild/message ID for the owning authenticated application;
+it returns the retained state and receipt without exposing an outbox listing.
+The caller must validate the returned state before deciding whether to repair
+secondary metadata, report uncertainty, or stop.
+
 `claim` uses a fresh opaque `modmail_claim_id` and returns the oldest pending
 message with a two-minute lease. Reusing the same claim ID recovers the same
 claim; callers must generate unique claim IDs and must not run simultaneous
@@ -532,8 +537,8 @@ posted. `prune` removes expired records in bounded pages. These actions do not
 provide exactly-once delivery: the Discord API and NekoDB cannot participate in
 one atomic transaction.
 
-Responses use `command_result.modmail_delivery` for a claimed item and
-`command_result.modmail_affected` for bounded recovery/pruning counts. Do not
+Responses use `command_result.modmail_delivery` for a retained item or claim
+and `command_result.modmail_affected` for bounded recovery/pruning counts. Do not
 expose claimed payloads through public commands or logs. See
 [`modmail-delivery-outbox.md`](modmail-delivery-outbox.md) for the operational
 contract.

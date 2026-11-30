@@ -29,6 +29,8 @@ attachment URLs.
 - `enqueue` persists a new message before an external send. Repeating the same
   source Discord message with the same payload is idempotent; changed content
   under the same guild/message identity is rejected.
+- `get` reads one exact message ID and returns its retained state and receipt
+  only to the owning authenticated application. It is not a listing operation.
 - `claim` leases the oldest pending message for two minutes. Use a cryptographically
   random, unique claim ID per worker attempt. A retry with that same ID returns
   the same in-flight claim. Do not run two Discord sends concurrently for one
