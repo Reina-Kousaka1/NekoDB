@@ -20,17 +20,19 @@ const (
 )
 
 var (
-	ErrCareerNotFound    = errors.New("career is not configured")
-	ErrCareerNotSelected = errors.New("career is not selected")
+	ErrCareerNotFound     = errors.New("career is not configured")
+	ErrCareerNotSelected  = errors.New("career is not selected")
+	ErrCareerActionLocked = errors.New("career action has not been unlocked")
 )
 
 // CareerActionConfig describes one bounded, data-only career practice action.
 type CareerActionConfig struct {
-	Code       string
-	Name       string
-	Experience int64
-	Reward     int64
-	Cooldown   time.Duration
+	Code          string
+	Name          string
+	Experience    int64
+	Reward        int64
+	Cooldown      time.Duration
+	RequiredLevel uint64
 }
 
 // CareerTrackConfig defines one career and its available practice actions.
@@ -63,6 +65,7 @@ type CareerActionProgress struct {
 	Name              string        `json:"name"`
 	Experience        int64         `json:"experience"`
 	Reward            int64         `json:"reward"`
+	RequiredLevel     uint64        `json:"required_level"`
 	Cooldown          time.Duration `json:"cooldown"`
 	CooldownRemaining time.Duration `json:"cooldown_remaining"`
 	Available         bool          `json:"available"`
@@ -128,7 +131,7 @@ func ValidateCareerConfig(config CareerConfig) error {
 		seenTracks[track.Code] = struct{}{}
 		seenActions := make(map[string]struct{}, len(track.Actions))
 		for _, action := range track.Actions {
-			if !safeID.MatchString(action.Code) || !safeCareerName(action.Name) || action.Experience <= 0 || action.Reward < 0 ||
+			if !safeID.MatchString(action.Code) || !safeCareerName(action.Name) || action.Experience <= 0 || action.Reward < 0 || action.RequiredLevel > 1_000_000 ||
 				action.Cooldown < time.Minute || action.Cooldown > maxCooldown {
 				return ErrInvalidRequest
 			}
@@ -184,8 +187,13 @@ func (e *Engine) CareerSnapshot(guildID, userID string, config CareerConfig) (Ca
 			}
 			progress.Experience, progress.Level = record.Experience, ExperienceLevel(record.Experience)
 			for _, action := range track.Actions {
+				requiredLevel := action.RequiredLevel
+				if requiredLevel == 0 {
+					requiredLevel = 1
+				}
 				actionProgress := CareerActionProgress{Code: action.Code, Name: action.Name, Experience: action.Experience,
-					Reward: action.Reward, Cooldown: action.Cooldown, Available: track.Code == profile.SelectedCode}
+					Reward: action.Reward, RequiredLevel: requiredLevel, Cooldown: action.Cooldown,
+					Available: track.Code == profile.SelectedCode && progress.Level >= requiredLevel}
 				if last := record.Practiced[action.Code]; last > 0 {
 					remaining := time.UnixMilli(last).Add(action.Cooldown).Sub(now)
 					if remaining > 0 {
@@ -299,6 +307,13 @@ func (e *Engine) PracticeCareer(guildID, userID, actionCode, requestID string, c
 			if json.Unmarshal(encoded, &progress) != nil || progress.Experience < 0 || len(progress.Practiced) > maxCareerActions {
 				return nil, storage.ErrCorrupt
 			}
+		}
+		requiredLevel := action.RequiredLevel
+		if requiredLevel == 0 {
+			requiredLevel = 1
+		}
+		if ExperienceLevel(progress.Experience) < requiredLevel {
+			return nil, ErrCareerActionLocked
 		}
 		if progress.Practiced == nil {
 			progress.Practiced = make(map[string]int64, len(track.Actions))

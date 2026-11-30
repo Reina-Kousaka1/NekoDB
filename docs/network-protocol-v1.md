@@ -577,6 +577,9 @@ and practice mutations require a stable idempotency key. State is isolated by
 application, namespace, guild, and Discord user. `command-execute` carries
 `career_action` (`profile`, `select`, or `practice`), plus `career_code` or
 `career_activity` as required. Responses use typed career profile and result
-objects; cooldown durations are represented in milliseconds. Career tracks are
-data-only configuration. Unlock trees, cross-server progression, and
-legacy-specific level rewards are not included.
+objects; cooldown durations are represented in milliseconds. An action may
+specify `required_level` (1 through 1,000,000; omitted/zero defaults to 1).
+Profiles return the effective threshold, and attempts below it fail with
+`CAREER_ACTION_LOCKED` without committing. This is a bounded per-action level
+gate, not a prerequisite graph. Cross-server progression, general unlock
+trees, and legacy-specific level rewards are not included.

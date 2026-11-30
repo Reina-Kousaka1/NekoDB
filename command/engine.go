@@ -132,11 +132,12 @@ type CareerTrack struct {
 
 // CareerAction defines the XP, virtual reward, and cooldown for one practice activity.
 type CareerAction struct {
-	Code       string `json:"code"`
-	Name       string `json:"name"`
-	Experience int64  `json:"experience"`
-	Reward     int64  `json:"reward"`
-	CooldownMS int64  `json:"cooldown_ms"`
+	Code          string `json:"code"`
+	Name          string `json:"name"`
+	Experience    int64  `json:"experience"`
+	Reward        int64  `json:"reward"`
+	CooldownMS    int64  `json:"cooldown_ms"`
+	RequiredLevel uint64 `json:"required_level,omitempty"`
 }
 
 // RewardOutcome is one validated, data-only result for a fishing or mining
@@ -391,7 +392,7 @@ func ValidateDefinition(definition Definition) error {
 				Actions: make([]economy.CareerActionConfig, len(track.Actions))}
 			seenActions := make(map[string]struct{}, len(track.Actions))
 			for j, action := range track.Actions {
-				if !productID.MatchString(action.Code) || !validProductName(action.Name) || action.Experience <= 0 || action.Reward < 0 ||
+				if !productID.MatchString(action.Code) || !validProductName(action.Name) || action.Experience <= 0 || action.Reward < 0 || action.RequiredLevel > 1_000_000 ||
 					action.CooldownMS < int64(time.Minute/time.Millisecond) ||
 					action.CooldownMS > int64((365*24*time.Hour)/time.Millisecond) {
 					return ErrInvalid
@@ -401,7 +402,8 @@ func ValidateDefinition(definition Definition) error {
 				}
 				seenActions[action.Code] = struct{}{}
 				config.Tracks[i].Actions[j] = economy.CareerActionConfig{Code: action.Code, Name: action.Name,
-					Experience: action.Experience, Reward: action.Reward, Cooldown: time.Duration(action.CooldownMS) * time.Millisecond}
+					Experience: action.Experience, Reward: action.Reward, Cooldown: time.Duration(action.CooldownMS) * time.Millisecond,
+					RequiredLevel: action.RequiredLevel}
 			}
 		}
 		if economy.ValidateCareerConfig(config) != nil {
@@ -1055,7 +1057,8 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 				Actions: make([]economy.CareerActionConfig, len(track.Actions))}
 			for j, action := range track.Actions {
 				config.Tracks[i].Actions[j] = economy.CareerActionConfig{Code: action.Code, Name: action.Name,
-					Experience: action.Experience, Reward: action.Reward, Cooldown: time.Duration(action.CooldownMS) * time.Millisecond}
+					Experience: action.Experience, Reward: action.Reward, Cooldown: time.Duration(action.CooldownMS) * time.Millisecond,
+					RequiredLevel: action.RequiredLevel}
 			}
 		}
 		switch invocation.CareerAction {

@@ -390,7 +390,10 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	}
 	careerDefinition := v1.CommandDefinition{Name: "career", Version: 1, Kind: "economy.career.v1", Enabled: true,
 		CareerSwitchCooldownMS: int64(24 * time.Hour / time.Millisecond), Careers: []v1.CareerTrack{
-			{Code: "ballet", Name: "Ballet", Actions: []v1.CareerAction{{Code: "class", Name: "Ballet class", Experience: 10, Reward: 20, CooldownMS: 60_000}}},
+			{Code: "ballet", Name: "Ballet", Actions: []v1.CareerAction{
+				{Code: "class", Name: "Ballet class", Experience: 100, Reward: 20, CooldownMS: 60_000},
+				{Code: "showcase", Name: "Royal showcase", Experience: 10, Reward: 5, CooldownMS: 60_000, RequiredLevel: 2},
+			}},
 			{Code: "volleyball", Name: "Volleyball", Actions: []v1.CareerAction{{Code: "court-practice", Name: "Court practice", Experience: 12, Reward: 15, CooldownMS: 60_000}}},
 			{Code: "cheer", Name: "Cheer", Actions: []v1.CareerAction{{Code: "squad-practice", Name: "Squad practice", Experience: 8, Reward: 10, CooldownMS: 60_000}}},
 		}}
@@ -421,16 +424,32 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		careerSelected.CommandResult.Career.CareerCode != "ballet" {
 		t.Fatalf("career selection over mTLS=%+v", careerSelected)
 	}
+	lockedShowcase := careerCall(v1.Request{RequestID: "career-showcase-locked", CareerAction: "practice", CareerActivity: "showcase",
+		IdempotencyKey: "career-showcase-locked"})
+	if lockedShowcase.OK || lockedShowcase.Code != "CAREER_ACTION_LOCKED" {
+		t.Fatalf("locked career action response=%+v", lockedShowcase)
+	}
 	careerPracticeRequest := v1.Request{RequestID: "career-practice", CareerAction: "practice", CareerActivity: "class", IdempotencyKey: "career-practice"}
 	careerPractice := careerCall(careerPracticeRequest)
 	if !careerPractice.OK || careerPractice.CommandResult == nil || careerPractice.CommandResult.Career == nil ||
-		careerPractice.CommandResult.Career.Balance != 20 || careerPractice.CommandResult.Career.ExperienceTotal != 10 {
+		careerPractice.CommandResult.Career.Balance != 20 || careerPractice.CommandResult.Career.ExperienceTotal != 100 {
 		t.Fatalf("career practice over mTLS=%+v", careerPractice)
 	}
 	careerPracticeReplay := careerCall(careerPracticeRequest)
 	if !careerPracticeReplay.OK || careerPracticeReplay.CommandResult == nil || !careerPracticeReplay.CommandResult.Duplicate ||
 		careerPracticeReplay.CommandResult.Career == nil || careerPracticeReplay.CommandResult.Career.Balance != 20 {
 		t.Fatalf("career practice replay over mTLS=%+v", careerPracticeReplay)
+	}
+	careerUnlockedProfile := careerCall(v1.Request{RequestID: "career-profile-unlocked", CareerAction: "profile"})
+	if !careerUnlockedProfile.OK || careerUnlockedProfile.CommandResult.CareerProfile.Careers[0].Level != 2 ||
+		careerUnlockedProfile.CommandResult.CareerProfile.Careers[0].Actions[1].RequiredLevel != 2 ||
+		!careerUnlockedProfile.CommandResult.CareerProfile.Careers[0].Actions[1].Available {
+		t.Fatalf("career unlock profile=%+v", careerUnlockedProfile)
+	}
+	careerShowcase := careerCall(v1.Request{RequestID: "career-showcase-unlocked", CareerAction: "practice", CareerActivity: "showcase",
+		IdempotencyKey: "career-showcase-unlocked"})
+	if !careerShowcase.OK || careerShowcase.CommandResult.Career == nil || careerShowcase.CommandResult.Career.ActionCode != "showcase" {
+		t.Fatalf("unlocked career action=%+v", careerShowcase)
 	}
 	otherGuildCareer := careerCall(v1.Request{RequestID: "career-other-guild", GuildID: "guild-other", CareerAction: "profile"})
 	if !otherGuildCareer.OK || otherGuildCareer.CommandResult == nil || otherGuildCareer.CommandResult.CareerProfile == nil ||

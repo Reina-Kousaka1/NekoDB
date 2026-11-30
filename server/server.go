@@ -749,6 +749,8 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				response.Code, response.Message = "CAREER_NOT_SELECTED", "a career must be selected before practice"
 			case errors.Is(err, economy.ErrCareerNotFound):
 				response.Code, response.Message = "CAREER_NOT_FOUND", "career or activity is not configured"
+			case errors.Is(err, economy.ErrCareerActionLocked):
+				response.Code, response.Message = "CAREER_ACTION_LOCKED", "career action requires a higher career level"
 			case errors.Is(err, economy.ErrInsufficient):
 				response.Code, response.Message = "INSUFFICIENT_FUNDS", "wallet balance is insufficient"
 			case errors.Is(err, economy.ErrItemNotFound):
@@ -1842,7 +1844,8 @@ func commandCareers(values []v1.CareerTrack) []command.CareerTrack {
 		result[i] = command.CareerTrack{Code: track.Code, Name: track.Name, Actions: make([]command.CareerAction, len(track.Actions))}
 		for j, action := range track.Actions {
 			result[i].Actions[j] = command.CareerAction{Code: action.Code, Name: action.Name,
-				Experience: action.Experience, Reward: action.Reward, CooldownMS: action.CooldownMS}
+				Experience: action.Experience, Reward: action.Reward, CooldownMS: action.CooldownMS,
+				RequiredLevel: action.RequiredLevel}
 		}
 	}
 	return result
@@ -1859,7 +1862,8 @@ func careerProfileToProtocol(profile *economy.CareerProfile) *v1.CareerProfile {
 			Level: track.Level, Selected: track.Selected, Actions: make([]v1.CareerActionProgress, len(track.Actions))}
 		for j, action := range track.Actions {
 			result.Careers[i].Actions[j] = v1.CareerActionProgress{Code: action.Code, Name: action.Name,
-				Experience: action.Experience, Reward: action.Reward, CooldownMS: action.Cooldown.Milliseconds(),
+				Experience: action.Experience, Reward: action.Reward, RequiredLevel: action.RequiredLevel,
+				CooldownMS:          action.Cooldown.Milliseconds(),
 				CooldownRemainingMS: action.CooldownRemaining.Milliseconds(), Available: action.Available}
 		}
 	}

@@ -165,4 +165,47 @@ func TestCareerConfigurationRejectsUnsafeAndUnboundedValues(t *testing.T) {
 	if err := ValidateCareerConfig(invalid); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("duplicate career code accepted: %v", err)
 	}
+	invalid = careerTestConfig()
+	invalid.Tracks[0].Actions[0].RequiredLevel = 1_000_001
+	if err := ValidateCareerConfig(invalid); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("unbounded required level accepted: %v", err)
+	}
+}
+
+func TestCareerActionsUnlockAtConfiguredLevel(t *testing.T) {
+	store, err := storage.Open(filepath.Join(t.TempDir(), "career-unlock.wal"), []byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	engine, err := NewScopedWithClock(store, DailyConfig{Reward: 1, Cooldown: time.Minute}, "nekotori\x00economy", func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := CareerConfig{DefinitionVersion: 1, Tracks: []CareerTrackConfig{{Code: "ballet", Name: "Ballet", Actions: []CareerActionConfig{
+		{Code: "class", Name: "Ballet class", Experience: 100, Cooldown: time.Minute},
+		{Code: "showcase", Name: "Royal showcase", Experience: 10, Cooldown: time.Minute, RequiredLevel: 2},
+	}}}}
+	if _, err := engine.SelectCareer("guild-1", "member-1", "ballet", "unlock-select", config); err != nil {
+		t.Fatal(err)
+	}
+	profile, err := engine.CareerSnapshot("guild-1", "member-1", config)
+	if err != nil || profile.Careers[0].Actions[1].Available || profile.Careers[0].Actions[1].RequiredLevel != 2 {
+		t.Fatalf("locked career profile=%+v err=%v", profile, err)
+	}
+	if _, err := engine.PracticeCareer("guild-1", "member-1", "showcase", "locked-practice", config); !errors.Is(err, ErrCareerActionLocked) {
+		t.Fatalf("locked action practice error=%v", err)
+	}
+	if _, err := engine.PracticeCareer("guild-1", "member-1", "class", "unlock-practice", config); err != nil {
+		t.Fatal(err)
+	}
+	profile, err = engine.CareerSnapshot("guild-1", "member-1", config)
+	if err != nil || profile.Careers[0].Level != 2 || !profile.Careers[0].Actions[1].Available {
+		t.Fatalf("unlocked career profile=%+v err=%v", profile, err)
+	}
+	result, err := engine.PracticeCareer("guild-1", "member-1", "showcase", "unlocked-practice", config)
+	if err != nil || result.ActionCode != "showcase" || result.Level != 2 {
+		t.Fatalf("unlocked action result=%+v err=%v", result, err)
+	}
 }
