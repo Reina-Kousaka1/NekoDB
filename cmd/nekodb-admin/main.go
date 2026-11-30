@@ -32,7 +32,7 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if out == nil || len(args) == 0 {
-		return errors.New("usage: nekodb-admin <keygen|keyring-check|keyring-backup-set|keyring-restore|stats|verify-store|reconcile|economy-export|economy-import|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
+		return errors.New("usage: nekodb-admin <keygen|keyring-check|keyring-backup-set|keyring-restore|keyring-rekey|stats|verify-store|reconcile|economy-export|economy-import|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
 	}
 	if args[0] == "keygen" {
 		return runKeygen(args[1:], out)
@@ -45,6 +45,9 @@ func run(args []string, out io.Writer) error {
 	}
 	if args[0] == "keyring-restore" {
 		return runKeyringRestore(args[1:], out)
+	}
+	if args[0] == "keyring-rekey" {
+		return runKeyringRekey(args[1:], out)
 	}
 	key, err := readMasterKey(os.Getenv("NEKODB_MASTER_KEY_FILE"))
 	if err != nil {
@@ -609,7 +612,7 @@ func run(args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "Command definition bundle stored: definitions=%d duplicate=%t\n", len(definitions), duplicate)
 		return err
 	default:
-		return errors.New("usage: nekodb-admin <keygen|keyring-check|keyring-backup-set|keyring-restore|stats|verify-store|reconcile|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
+		return errors.New("usage: nekodb-admin <keygen|keyring-check|keyring-backup-set|keyring-restore|keyring-rekey|stats|verify-store|reconcile|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
 	}
 }
 
@@ -732,6 +735,91 @@ func runKeyringRestore(args []string, out io.Writer) error {
 	}
 	_, err = fmt.Fprintf(out, "Keyring restore verified: backup_id=%s key_id=%s sequence=%d payload_bytes=%d\n",
 		info.BackupID, keyID, info.Sequence, info.PayloadBytes)
+	return err
+}
+
+func runKeyringRekey(args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("keyring-rekey", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	source := flags.String("source", "", "stopped NekoDB store encrypted with a configured keyring key")
+	destination := flags.String("output", "", "new compact store path encrypted with the replacement key")
+	newKeyPath := flags.String("new-key-file", "", "absolute path to the separately provisioned 32-byte replacement key")
+	newKeyID := flags.String("new-key-id", "", "authenticated identifier for the replacement key")
+	if flags.Parse(args) != nil || flags.NArg() != 0 || *source == "" || *destination == "" ||
+		!filepath.IsAbs(*newKeyPath) || *newKeyID == "" {
+		return errors.New("usage: nekodb-admin keyring-rekey --source <stopped-store> --output <new-store> --new-key-file <absolute-key-file> --new-key-id <id>")
+	}
+	if os.Getenv("NEKODB_MASTER_KEY_FILE") != "" {
+		return errors.New("keyring-rekey requires keyring mode and no single-key file")
+	}
+	ring, err := keyconfig.Load(os.Getenv("NEKODB_KEYRING_DIRECTORY"), os.Getenv("NEKODB_ACTIVE_KEY_ID"),
+		os.Getenv("NEKODB_LEGACY_KEY_ID"))
+	if err != nil {
+		return errors.New("NekoDB keyring is missing or invalid")
+	}
+	sourcePath, err := filepath.Abs(*source)
+	if err != nil {
+		return errors.New("invalid source store path")
+	}
+	destinationPath, err := filepath.Abs(*destination)
+	if err != nil || strings.EqualFold(sourcePath, destinationPath) {
+		return errors.New("source and output paths must be different")
+	}
+	info, err := os.Lstat(sourcePath)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("source store is missing or not a regular file")
+	}
+	replacementKey, err := readMasterKey(*newKeyPath)
+	if err != nil {
+		return errors.New("replacement key file is missing or invalid")
+	}
+	defer clear(replacementKey)
+	destinationKey, err := ring.KeyForID(*newKeyID)
+	if err != nil || subtle.ConstantTimeCompare(destinationKey, replacementKey) != 1 {
+		clear(destinationKey)
+		return errors.New("replacement key ID must already map to the supplied key in the configured keyring")
+	}
+	defer clear(destinationKey)
+	store, err := storage.OpenWithKeyring(sourcePath, ring)
+	if err != nil {
+		return errors.New("unable to open source store with the configured keyring; ensure it is stopped and healthy")
+	}
+	sourceKeyID := store.KeyID()
+	if sourceKeyID == "" {
+		sourceKeyID = os.Getenv("NEKODB_LEGACY_KEY_ID")
+	}
+	sourceKey, err := ring.KeyForID(sourceKeyID)
+	if err != nil || subtle.ConstantTimeCompare(sourceKey, replacementKey) == 1 {
+		clear(sourceKey)
+		_ = store.Close()
+		return errors.New("replacement key must be distinct and source key must be present in the configured keyring")
+	}
+	defer clear(sourceKey)
+	sourceIndexes, err := document.VerifyAllIndexes(store)
+	if err != nil {
+		_ = store.Close()
+		return errors.New("source store document indexes failed integrity verification")
+	}
+	checkpoint, checkpointErr := store.CreateCheckpointWithKeyIDs(destinationPath, sourceKey, replacementKey, *newKeyID)
+	closeErr := store.Close()
+	if checkpointErr != nil || closeErr != nil {
+		return errors.New("keyring rekey generation could not be created safely; preserve the source and inspect the output path")
+	}
+	verified, err := storage.OpenWithKeyring(destinationPath, ring)
+	if err != nil {
+		return errors.New("published rekey generation did not reopen with the replacement key; preserve it for inspection")
+	}
+	indexes, indexErr := document.VerifyAllIndexes(verified)
+	stats, statsErr := verified.Stats()
+	verifiedKeyID := verified.KeyID()
+	verifiedCloseErr := verified.Close()
+	if indexErr != nil || statsErr != nil || verifiedCloseErr != nil || verifiedKeyID != *newKeyID ||
+		stats.Sequence != checkpoint.Sequence || stats.LiveKeys != checkpoint.LiveKeys || stats.Receipts != checkpoint.Receipts ||
+		indexes != sourceIndexes {
+		return errors.New("published rekey generation failed final verification; preserve it and the original source")
+	}
+	_, err = fmt.Fprintf(out, "Keyring rekey generation verified: id=%s source_key_id=%s key_id=%s sequence=%d keys=%d receipts=%d bytes=%d; source retained\n",
+		checkpoint.CheckpointID, sourceKeyID, verifiedKeyID, checkpoint.Sequence, checkpoint.LiveKeys, checkpoint.Receipts, checkpoint.PayloadBytes)
 	return err
 }
 

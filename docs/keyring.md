@@ -40,14 +40,14 @@ controlled daemon restart. Keep the directory writable only by the secret
 provisioning mechanism and mount it read-only in containers.
 
 This is not automated key rotation. A rotation remains an offline procedure:
-keep both key files available, create and verify a new checkpoint/backup with
-the replacement key ID, reopen and verify the resulting generation, then
-perform a separately controlled store cutover and restart. The old key must be
-retained until backups and recovery procedures no longer need it. The offline
-admin CLI still takes one explicitly selected key file for backup, restore,
-and rekey operations. `nekodb-admin keyring-check --store <stopped-store>` is
-read-only and verifies a store plus declared document indexes using the
-configured keyring; it reports the authenticated key ID but no key material.
+provision both key files, create and verify a new checkpoint/backup with the
+replacement key ID, reopen and verify the resulting generation, then perform a
+separately controlled store cutover and restart. The old key must be retained
+until backups and recovery procedures no longer need it. The legacy `rekey`
+command still takes one explicitly selected source key file.
+`nekodb-admin keyring-check --store <stopped-store>` is read-only and verifies
+a store plus declared document indexes using the configured keyring; it
+reports the authenticated key ID but no key material.
 `nekodb-admin keyring-backup-set --store <stopped-store> --directory <existing-directory>`
 creates verified, bounded backup generations using the exact key selected by
 the store header. It does not modify the source and requires the store to be
@@ -57,6 +57,14 @@ uses the embedded key ID only to select one configured key, then authenticates
 the complete artifact and publishes through the normal no-replace restore
 path. Legacy artifacts require `NEKODB_LEGACY_KEY_ID`. Key-ID bytes in an
 artifact are untrusted until the backup authentication succeeds.
+`nekodb-admin keyring-rekey --source <stopped-store> --output <new-store-path>
+--new-key-file <absolute-key-file> --new-key-id <id>` selects the source key
+from the authenticated store header and requires the replacement ID to already
+map to the supplied replacement key in the configured keyring. It writes and
+reopens a new compact generation, verifies declared document indexes and
+preserved receipts, and never replaces the source or an existing output. The
+operator must separately switch the active store and key ID; the old key must
+remain available for backups and rollback.
 
 Key IDs do not prevent a complete local rollback of a store and its keyring.
 An independently protected trust anchor is still required for that threat.

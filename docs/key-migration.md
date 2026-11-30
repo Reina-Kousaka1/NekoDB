@@ -61,3 +61,12 @@ If it is lost, the new generation cannot be opened. Filesystem permissions,
 key custody, and the eventual service cutover remain operator responsibilities.
 The operation has synthetic test coverage; it has not been qualified against
 power loss or storage-device failures.
+
+For a source store managed with `NEKODB_KEYRING_DIRECTORY`, use
+`nekodb-admin keyring-rekey` instead. It selects the source key by the
+authenticated store key ID and requires the replacement key file to be
+pre-provisioned in the keyring under `--new-key-id`. The command verifies the
+new compact generation by reopening it through that keyring and checking its
+declared document indexes. It still creates a separate output generation;
+service cutover, active-key selection, rollback, and old-key retirement remain
+explicit offline operator steps.

@@ -490,6 +490,110 @@ func TestKeyringRestoreSelectsEmbeddedKeyAndPreservesIdempotency(t *testing.T) {
 	}
 }
 
+func TestKeyringRekeyUsesAuthenticatedSourceAndConfiguredReplacement(t *testing.T) {
+	root := t.TempDir()
+	keyDirectory := filepath.Join(root, "keys")
+	if err := os.Mkdir(keyDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldKey := []byte("0123456789abcdef0123456789abcdef")
+	activeKey := []byte("abcdef0123456789abcdef0123456789")
+	newKey := []byte("fedcba9876543210fedcba9876543210")
+	for name, key := range map[string][]byte{"old-1.key": oldKey, "active-2.key": activeKey, "new-3.key": newKey} {
+		if err := os.WriteFile(filepath.Join(keyDirectory, name), key, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newKeyPath := filepath.Join(root, "replacement.key")
+	if err := os.WriteFile(newKeyPath, newKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldRing, err := storage.NewKeyring("old-1", map[string][]byte{"old-1": oldKey}, "")
+	if err != nil {
+		t.Fatal("create source keyring:", err)
+	}
+	sourcePath := filepath.Join(root, "source.wal")
+	source, err := storage.OpenWithKeyring(sourcePath, oldRing)
+	if err != nil {
+		t.Fatal("create source store:", err)
+	}
+	requestDigest := strings.Repeat("a", 64)
+	if _, err := source.Transact("daily:guild:user", requestDigest, func(storage.ReadTx) ([]storage.Mutation, error) {
+		return []storage.Mutation{{Key: "wallet/guild/user", Value: []byte("175")}}, nil
+	}); err != nil {
+		t.Fatal("seed source store:", err)
+	}
+	if err := source.Close(); err != nil {
+		t.Fatal("close source store:", err)
+	}
+	originalBytes, err := os.ReadFile(sourcePath)
+	if err != nil {
+		t.Fatal("read original source:", err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", "")
+	t.Setenv("NEKODB_KEYRING_DIRECTORY", keyDirectory)
+	t.Setenv("NEKODB_ACTIVE_KEY_ID", "active-2")
+	t.Setenv("NEKODB_LEGACY_KEY_ID", "")
+	outputPath := filepath.Join(root, "rekeyed.wal")
+	var output bytes.Buffer
+	if err := run([]string{"keyring-rekey", "--source", sourcePath, "--output", outputPath,
+		"--new-key-file", newKeyPath, "--new-key-id", "missing-3"}, &output); err == nil {
+		t.Fatal("keyring-rekey accepted a replacement ID missing from the configured keyring")
+	}
+	if _, err := os.Lstat(outputPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed preflight published output: %v", err)
+	}
+	if err := run([]string{"keyring-rekey", "--source", sourcePath, "--output", outputPath,
+		"--new-key-file", newKeyPath, "--new-key-id", "active-2"}, &output); err == nil {
+		t.Fatal("keyring-rekey accepted a replacement file that differs from its configured ID")
+	}
+	if _, err := os.Lstat(outputPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("mismatched replacement key published output: %v", err)
+	}
+	if err := run([]string{"keyring-rekey", "--source", sourcePath, "--output", outputPath,
+		"--new-key-file", newKeyPath, "--new-key-id", "new-3"}, &output); err != nil {
+		t.Fatal("rekey with configured keyring:", err)
+	}
+	if !strings.Contains(output.String(), "source_key_id=old-1") || !strings.Contains(output.String(), "key_id=new-3") ||
+		strings.Contains(output.String(), string(oldKey)) || strings.Contains(output.String(), string(newKey)) {
+		t.Fatalf("rekey output is missing safe key IDs or exposed key material: %q", output.String())
+	}
+	newRing, err := storage.NewKeyring("new-3", map[string][]byte{"new-3": newKey, "old-1": oldKey}, "")
+	if err != nil {
+		t.Fatal("create replacement keyring:", err)
+	}
+	rekeyed, err := storage.OpenWithKeyring(outputPath, newRing)
+	if err != nil {
+		t.Fatal("open rekeyed store with replacement keyring:", err)
+	}
+	if rekeyed.KeyID() != "new-3" {
+		t.Fatalf("rekeyed key ID = %q", rekeyed.KeyID())
+	}
+	if value, ok, err := rekeyed.Get("wallet/guild/user"); err != nil || !ok || string(value) != "175" {
+		t.Fatalf("rekeyed balance=%q exists=%v err=%v", value, ok, err)
+	}
+	replayed, err := rekeyed.Transact("daily:guild:user", requestDigest, func(storage.ReadTx) ([]storage.Mutation, error) {
+		return []storage.Mutation{{Key: "wallet/guild/user", Value: []byte("350")}}, nil
+	})
+	if err != nil || !replayed.Duplicate || replayed.Sequence != 1 {
+		t.Fatalf("rekeyed idempotency receipt=%+v err=%v", replayed, err)
+	}
+	if err := rekeyed.Close(); err != nil {
+		t.Fatal("close rekeyed store:", err)
+	}
+	unchanged, err := os.ReadFile(sourcePath)
+	if err != nil || !bytes.Equal(unchanged, originalBytes) {
+		t.Fatalf("rekey modified the retained source: err=%v", err)
+	}
+	original, err := storage.Open(sourcePath, oldKey)
+	if err != nil {
+		t.Fatalf("original source no longer opens with old key: %v", err)
+	}
+	if err := original.Close(); err != nil {
+		t.Fatal("close original source after verification:", err)
+	}
+}
+
 func TestKeygenCreatesPrivateKeyWithoutMasterKeyAndNeverReplaces(t *testing.T) {
 	t.Setenv("NEKODB_MASTER_KEY_FILE", "")
 	path := filepath.Join(t.TempDir(), "master.key")

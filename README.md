@@ -125,9 +125,10 @@ directory; the offline admin CLI still accepts one selected key file per
 operation. Its read-only `keyring-check` command verifies a stopped store and
 its declared indexes against the configured keyring without modifying data;
 `keyring-backup-set` creates verified backup generations using the source
-store's authenticated key ID, and `keyring-restore` selects a key from the
+store's authenticated key ID, `keyring-restore` selects a key from the
 embedded store header before authenticating and restoring a standalone
-artifact into a new path.
+artifact into a new path, and `keyring-rekey` verifies an offline compact
+generation under a separately provisioned replacement key.
 Service-managed key activation and automated rotation remain unimplemented.
 See [`docs/keyring.md`](docs/keyring.md).
 

@@ -89,9 +89,9 @@ API. The direct 32-byte-key API remains compatible with existing callers.
 new key and key ID while retaining the source. The daemon loads a bounded
 multi-key directory at startup and selects the key named by the authenticated
 store header; scheduled backups and active compaction use that same key. The
-offline admin CLI provides keyring-aware check, backup-set, and standalone
-restore commands. Other offline operations, including rekey, still use one
-explicitly selected key file. Key activation and coordinated cutover remain
+offline admin CLI provides keyring-aware check, backup-set, standalone restore,
+and compact rekey commands. The legacy offline `rekey` operation still uses
+one explicitly selected key file. Key activation and coordinated cutover remain
 operator-controlled; see [`keyring.md`](keyring.md). These formats provide
 authenticated identification and library-level key selection, not an
 automated or zero-downtime rotation workflow.
