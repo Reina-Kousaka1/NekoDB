@@ -300,7 +300,7 @@ func TestScheduledBackupCreatesIndependentRestorableCompactGeneration(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 	if _, err := store.Commit("scheduled-backup-claim", []storage.Mutation{{Key: "guild/1/user/1/wallet", Value: []byte("125")}}); err != nil {
 		t.Fatal(err)
 	}
@@ -341,9 +341,24 @@ func TestScheduledBackupCreatesIndependentRestorableCompactGeneration(t *testing
 	if err != nil || stats.WALBytes != 0 || stats.Sequence != info.Sequence {
 		t.Fatalf("active store was not compacted after backup: stats=%+v err=%v", stats, err)
 	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close compacted active store: %v", err)
+	}
+	store, err = storage.Open(dataPath, key)
+	if err != nil {
+		t.Fatalf("reopen compacted active store: %v", err)
+	}
+	reopenedStats, err := store.Stats()
+	if err != nil || reopenedStats.WALBytes != 0 || reopenedStats.Sequence != info.Sequence {
+		t.Fatalf("reopened compacted store stats=%+v err=%v", reopenedStats, err)
+	}
+	activeValue, activeFound, err := store.Get("guild/1/user/1/wallet")
+	if err != nil || !activeFound || string(activeValue) != "125" {
+		t.Fatalf("reopened active wallet=%q found=%v err=%v", activeValue, activeFound, err)
+	}
 	replayed, err := store.Commit("scheduled-backup-claim", []storage.Mutation{{Key: "guild/1/user/1/wallet", Value: []byte("125")}})
 	if err != nil || !replayed.Duplicate {
-		t.Fatalf("active compaction lost the idempotency receipt: replay=%+v err=%v", replayed, err)
+		t.Fatalf("active compaction or reopen lost the idempotency receipt: replay=%+v err=%v", replayed, err)
 	}
 }
 
