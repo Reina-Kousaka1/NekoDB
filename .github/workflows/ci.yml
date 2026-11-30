@@ -113,5 +113,7 @@ jobs:
           cache: true
       - name: Build isolated smoke image
         run: docker build --tag nekodb:ci-smoke .
+      - name: Add the exec-form healthcheck used by Compose
+        run: docker build --file scripts/container-smoke.Dockerfile --build-arg BASE_IMAGE=nekodb:ci-smoke --tag nekodb:ci-smoke-runtime .
       - name: Start, healthcheck, restart, and reopen persistent store
-        run: bash scripts/container-smoke.sh nekodb:ci-smoke
+        run: bash scripts/container-smoke.sh nekodb:ci-smoke-runtime

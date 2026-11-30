@@ -77,8 +77,6 @@ fi
 docker volume create "$volume" >/dev/null
 created_volume=1
 docker run --detach --name "$container" --restart=no \
-  --health-cmd /nekodb-healthcheck --health-interval 2s --health-timeout 3s \
-  --health-start-period 2s --health-retries 20 \
   --publish 127.0.0.1::8721 \
   --mount "type=volume,source=${volume},target=/var/lib/nekodb" \
   --mount "type=bind,source=${temp_dir}/master.key,target=/run/secrets/master,readonly" \
