@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -113,6 +114,64 @@ func TestOfflineIndexRebuildPublishesVerifiedGenerationAndRetainsSource(t *testi
 	defer stillCorrupt.Close()
 	if _, err := document.VerifyAllIndexes(stillCorrupt); !errors.Is(err, document.ErrIndexCorrupt) {
 		t.Fatalf("source corruption was modified by offline rebuild: %v", err)
+	}
+}
+
+func TestOfflineIndexRebuildRejectsOversizedCandidateWithoutPublishing(t *testing.T) {
+	root := t.TempDir()
+	key := []byte("0123456789abcdef0123456789abcdef")
+	keyPath := filepath.Join(root, "test.key")
+	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
+	sourcePath := filepath.Join(root, "source.wal")
+	store, err := storage.Open(sourcePath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	products, err := document.Open(store, "products", []document.Index{{Field: "color"}, {Field: "kind"}})
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	stale := make([]storage.Mutation, 0, 260)
+	for i := 0; i < 130; i++ {
+		id := fmt.Sprintf("item-%03d", i)
+		if _, err := products.Put("put-"+id, id, json.RawMessage(`{"color":"blue","kind":"dress"}`)); err != nil {
+			_ = store.Close()
+			t.Fatal(err)
+		}
+		stale = append(stale,
+			storage.Mutation{Key: "_idx/products/color/stale/" + id, Value: []byte(id)},
+			storage.Mutation{Key: "_idx/products/kind/stale/" + id, Value: []byte(id)},
+		)
+	}
+	if _, err := store.Commit("stale-indexes-a", stale[:256]); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if _, err := store.Commit("stale-indexes-b", stale[256:]); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sourceBefore, err := os.ReadFile(sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(root, "rebuilt.wal")
+	if err := run([]string{"rebuild-indexes", "--source", sourcePath, "--output", destination}, &bytes.Buffer{}); err == nil {
+		t.Fatal("oversized index rebuild unexpectedly succeeded")
+	}
+	if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed rebuild published or left a destination: %v", err)
+	}
+	sourceAfter, err := os.ReadFile(sourcePath)
+	if err != nil || !bytes.Equal(sourceBefore, sourceAfter) {
+		t.Fatalf("failed rebuild changed source: readErr=%v", err)
 	}
 }
 
