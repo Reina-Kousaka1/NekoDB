@@ -3,6 +3,7 @@ package document
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -119,6 +120,129 @@ func TestVerifyIndexesRejectsMissingAndStaleEntries(t *testing.T) {
 				t.Fatalf("failed verification wrote to store: before=%+v after=%+v err=%v", before, after, err)
 			}
 		})
+	}
+}
+
+func TestRebuildIndexesOfflineRepairsEveryIndexKindAndSurvivesReopen(t *testing.T) {
+	store, path := openTestStore(t)
+	collection, err := Open(store, "products", []Index{
+		{Field: "color"}, {Field: "score", Range: true}, {Field: "sku", Unique: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []struct{ id, document string }{
+		{"item-a", `{"color":"rose","score":2,"sku":"tea"}`},
+		{"item-b", `{"color":"gold","score":10,"sku":"cake"}`},
+	} {
+		if _, err := collection.Put("put-"+item.id, item.id, json.RawMessage(item.document)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rose, _ := scalarValue("rose")
+	tea, _ := scalarValue("tea")
+	seven, _ := orderedScalar(json.Number("7"))
+	commitIntegrityDamage(t, store, "damage-rebuild", storage.Mutation{Key: indexPrefix("products", "color", rose) + "item-a", Delete: true})
+	commitIntegrityDamage(t, store, "damage-rebuild-unique", storage.Mutation{Key: uniqueKey("products", "sku", tea), Value: []byte("item-b")})
+	commitIntegrityDamage(t, store, "damage-rebuild-range", storage.Mutation{Key: rangeIndexPrefix("products", "score") + seven + "/ghost", Value: []byte("ghost")})
+	commitIntegrityDamage(t, store, "damage-rebuild-unknown", storage.Mutation{Key: "_idx/products/unknown/value/ghost", Value: []byte("ghost")})
+	if _, err := VerifyAllIndexes(store); !errors.Is(err, ErrIndexCorrupt) {
+		t.Fatalf("damaged catalog verification error=%v", err)
+	}
+
+	rebuilt, err := RebuildIndexesOffline(store)
+	if err != nil || rebuilt.Collections != 1 || rebuilt.Documents != 2 || rebuilt.ChangedEntries != 4 {
+		t.Fatalf("rebuild stats=%+v err=%v", rebuilt, err)
+	}
+	verified, err := VerifyAllIndexes(store)
+	if err != nil || verified != (IndexCatalogStats{Collections: 1, Documents: 2, SecondaryEntries: 6, UniqueEntries: 2, RangeEntries: 2}) {
+		t.Fatalf("verified catalog=%+v err=%v", verified, err)
+	}
+	colorMatches, err := collection.Find("color", "rose")
+	if err != nil || len(colorMatches) != 1 || colorMatches[0].ID != "item-a" {
+		t.Fatalf("secondary lookup after rebuild=%+v err=%v", colorMatches, err)
+	}
+	rangeMatches, err := collection.FindRange("score", &RangeBound{Value: json.Number("2"), Inclusive: true}, nil)
+	if err != nil || len(rangeMatches) != 2 || rangeMatches[0].ID != "item-a" {
+		t.Fatalf("range lookup after rebuild=%+v err=%v", rangeMatches, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = storage.Open(path, testDocumentKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if verified, err := VerifyAllIndexes(store); err != nil || verified != (IndexCatalogStats{Collections: 1, Documents: 2, SecondaryEntries: 6, UniqueEntries: 2, RangeEntries: 2}) {
+		t.Fatalf("reopened catalog=%+v err=%v", verified, err)
+	}
+}
+
+func TestRebuildIndexesRejectsInvalidUniqueDocumentsBeforeWriting(t *testing.T) {
+	store, _ := openTestStore(t)
+	collection, err := Open(store, "products", []Index{{Field: "sku", Unique: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []struct{ id, document string }{
+		{"item-a", `{"sku":"tea"}`}, {"item-b", `{"sku":"cake"}`},
+	} {
+		if _, err := collection.Put("put-"+item.id, item.id, json.RawMessage(item.document)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.Commit("invalid-duplicate-documents", []storage.Mutation{
+		{Key: documentKey("products", "item-b"), Value: []byte(`{"sku":"tea"}`)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := store.Stats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RebuildIndexesOffline(store); !errors.Is(err, ErrIndexCorrupt) {
+		t.Fatalf("duplicate unique values rebuild error=%v", err)
+	}
+	after, err := store.Stats()
+	if err != nil || after.Sequence != before.Sequence {
+		t.Fatalf("invalid rebuild wrote before=%+v after=%+v err=%v", before, after, err)
+	}
+}
+
+func TestRebuildIndexesRejectsOversizedCollectionBeforeWriting(t *testing.T) {
+	store, _ := openTestStore(t)
+	collection, err := Open(store, "products", []Index{{Field: "color"}, {Field: "kind"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutations := make([]storage.Mutation, 0, 260)
+	for i := 0; i < 130; i++ {
+		id := fmt.Sprintf("item-%03d", i)
+		if _, err := collection.Put("put-"+id, id, json.RawMessage(`{"color":"blue","kind":"dress"}`)); err != nil {
+			t.Fatal(err)
+		}
+		mutations = append(mutations,
+			storage.Mutation{Key: "_idx/products/color/stale/" + id, Value: []byte(id)},
+			storage.Mutation{Key: "_idx/products/kind/stale/" + id, Value: []byte(id)},
+		)
+	}
+	if _, err := store.Commit("add-stale-indexes-a", mutations[:256]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Commit("add-stale-indexes-b", mutations[256:]); err != nil {
+		t.Fatal(err)
+	}
+	before, err := store.Stats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RebuildIndexesOffline(store); !errors.Is(err, ErrIndexRebuildTooLarge) {
+		t.Fatalf("oversized rebuild error=%v", err)
+	}
+	after, err := store.Stats()
+	if err != nil || after.Sequence != before.Sequence {
+		t.Fatalf("oversized rebuild wrote before=%+v after=%+v err=%v", before, after, err)
 	}
 }
 

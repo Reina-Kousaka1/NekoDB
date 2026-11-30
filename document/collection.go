@@ -90,6 +90,25 @@ type Collection struct {
 // Open creates a collection or verifies that its persisted index schema
 // matches the caller's declaration.
 func Open(store *storage.Store, name string, indexes []Index) (*Collection, error) {
+	collection, err := newCollection(store, name, indexes)
+	if err != nil {
+		return nil, err
+	}
+	encoded, err := json.Marshal(schema{Version: 1, Name: name, Indexes: collection.indexes})
+	if err != nil {
+		return nil, err
+	}
+	_, err = store.Commit(schemaTransactionID(name), []storage.Mutation{{Key: schemaKey(name), Value: encoded}})
+	if errors.Is(err, storage.ErrIdempotencyConflict) {
+		return nil, ErrSchemaMismatch
+	}
+	if err != nil {
+		return nil, err
+	}
+	return collection, nil
+}
+
+func newCollection(store *storage.Store, name string, indexes []Index) (*Collection, error) {
 	if store == nil || !identifierPattern.MatchString(name) || len(indexes) > maxIndexes {
 		return nil, ErrInvalidCollection
 	}
@@ -101,17 +120,6 @@ func Open(store *storage.Store, name string, indexes []Index) (*Collection, erro
 			return nil, ErrInvalidCollection
 		}
 		byField[index.Field] = index
-	}
-	encoded, err := json.Marshal(schema{Version: 1, Name: name, Indexes: owned})
-	if err != nil {
-		return nil, err
-	}
-	_, err = store.Commit(schemaTransactionID(name), []storage.Mutation{{Key: schemaKey(name), Value: encoded}})
-	if errors.Is(err, storage.ErrIdempotencyConflict) {
-		return nil, ErrSchemaMismatch
-	}
-	if err != nil {
-		return nil, err
 	}
 	return &Collection{store: store, name: name, indexes: owned, byField: byField}, nil
 }

@@ -12,9 +12,109 @@ import (
 	"time"
 
 	"github.com/Reina-Kousaka1/NekoDB/command"
+	"github.com/Reina-Kousaka1/NekoDB/document"
 	"github.com/Reina-Kousaka1/NekoDB/economy"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
+
+func TestOfflineIndexRebuildPublishesVerifiedGenerationAndRetainsSource(t *testing.T) {
+	root := t.TempDir()
+	key := []byte("0123456789abcdef0123456789abcdef")
+	keyPath := filepath.Join(root, "test.key")
+	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
+	sourcePath := filepath.Join(root, "source.wal")
+	store, err := storage.Open(sourcePath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := document.Open(store, "profiles", []document.Index{{Field: "guild_id"}, {Field: "discord_id", Unique: true}})
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		body := []byte(`{"guild_id":"guild-1","discord_id":"user-` + string(rune('1'+i)) + `","ribbons":100}`)
+		if _, err := profiles.Put("profile-"+string(rune('1'+i)), "user-"+string(rune('1'+i)), body); err != nil {
+			_ = store.Close()
+			t.Fatal(err)
+		}
+	}
+	var indexKey string
+	if err := store.View(func(tx storage.ReadTx) error {
+		entries, _, _, err := tx.Scan("_idx/profiles/guild_id/", "", 10)
+		if err == nil && len(entries) > 0 {
+			indexKey = entries[0].Key
+		}
+		return err
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if indexKey == "" {
+		_ = store.Close()
+		t.Fatal("fixture did not create a secondary index entry")
+	}
+	if _, err := store.Commit("corrupt-secondary", []storage.Mutation{{Key: indexKey, Delete: true}}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if _, err := document.VerifyAllIndexes(store); !errors.Is(err, document.ErrIndexCorrupt) {
+		_ = store.Close()
+		t.Fatalf("fixture index corruption was not detected: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sourceBefore, err := os.ReadFile(sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(root, "rebuilt.wal")
+	var output bytes.Buffer
+	if err := run([]string{"rebuild-indexes", "--source", sourcePath, "--output", destination}, &output); err != nil {
+		t.Fatalf("index rebuild output=%q err=%v", output.String(), err)
+	}
+	if !strings.Contains(output.String(), "collections=1 documents=3") || !strings.Contains(output.String(), "source_unchanged=true") {
+		t.Fatalf("index rebuild output=%q", output.String())
+	}
+	sourceAfter, err := os.ReadFile(sourcePath)
+	if err != nil || !bytes.Equal(sourceBefore, sourceAfter) {
+		t.Fatalf("source store changed: readErr=%v", err)
+	}
+	rebuilt, err := storage.Open(destination, key)
+	if err != nil {
+		t.Fatalf("open rebuilt generation: %v", err)
+	}
+	defer rebuilt.Close()
+	if _, err := document.VerifyAllIndexes(rebuilt); err != nil {
+		t.Fatalf("published generation indexes failed verification: %v", err)
+	}
+	rebuiltProfiles, err := document.Open(rebuilt, "profiles", []document.Index{{Field: "guild_id"}, {Field: "discord_id", Unique: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	results, err := rebuiltProfiles.Find("guild_id", "guild-1")
+	if err != nil || len(results) != 3 {
+		t.Fatalf("restored indexed query returned %d rows, err=%v", len(results), err)
+	}
+	if err := rebuilt.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"rebuild-indexes", "--source", sourcePath, "--output", destination}, &bytes.Buffer{}); err == nil {
+		t.Fatal("index rebuild overwrote an existing output generation")
+	}
+	stillCorrupt, err := storage.Open(sourcePath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stillCorrupt.Close()
+	if _, err := document.VerifyAllIndexes(stillCorrupt); !errors.Is(err, document.ErrIndexCorrupt) {
+		t.Fatalf("source corruption was modified by offline rebuild: %v", err)
+	}
+}
 
 func TestKeygenCreatesPrivateKeyWithoutMasterKeyAndNeverReplaces(t *testing.T) {
 	t.Setenv("NEKODB_MASTER_KEY_FILE", "")

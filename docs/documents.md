@@ -67,8 +67,24 @@ scores, err := users.FindRange("score",
   view. It reports counters without returning identifiers or values. The check
   is read-only and takes time proportional to the collection and its indexes;
   it diagnoses inconsistencies but does not repair them.
+- `nekodb-admin rebuild-indexes --source <stopped-store> --output <new-generation>`
+  repairs declared indexes without modifying the source. The command creates
+  an isolated encrypted checkpoint, rebuilds indexes there, verifies the
+  candidate, and publishes a second checkpoint only after verification. The
+  destination must be new and its parent must already exist. Keep the service
+  stopped throughout the operation. Retain the original source until the new
+  generation has been independently opened and checked.
+- Rebuilding is atomic per collection and uses the storage transaction bound
+  of 256 mutations. If any one collection needs more index changes, the entire
+  candidate is rejected and no output generation is published; the source is
+  unchanged. The tool validates persisted schemas and document/index values,
+  rejects duplicate values under unique indexes, and verifies all declared
+  indexes before publication. Process termination can leave a uniquely named
+  temporary candidate; inspect and remove only that exact candidate after
+  confirming no process is using it.
 - Collection schema is persisted on first open and must match on subsequent
-  opens. There is not yet a schema migration or index rebuild facility.
+  opens. This rebuild command repairs entries for the declared schema; it is
+  not a schema migration tool.
 - `Apply` atomically mutates several documents in one collection, up to the
   WAL's 256-mutation transaction limit. It validates unique values against the
   final batch state, so unique-value swaps are possible within one commit.

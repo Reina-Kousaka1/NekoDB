@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/Reina-Kousaka1/NekoDB/command"
+	"github.com/Reina-Kousaka1/NekoDB/document"
 	"github.com/Reina-Kousaka1/NekoDB/economy"
 	"github.com/Reina-Kousaka1/NekoDB/internal/securefile"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
@@ -30,7 +31,7 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if out == nil || len(args) == 0 {
-		return errors.New("usage: nekodb-admin <keygen|stats|reconcile|economy-export|economy-import|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|command|command-bundle> [options]")
+		return errors.New("usage: nekodb-admin <keygen|stats|reconcile|economy-export|economy-import|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
 	}
 	if args[0] == "keygen" {
 		return runKeygen(args[1:], out)
@@ -325,6 +326,109 @@ func run(args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "Active store compacted and verified: id=%s sequence=%d keys=%d receipts=%d bytes=%d\n",
 			checkpoint.CheckpointID, checkpoint.Sequence, checkpoint.LiveKeys, checkpoint.Receipts, checkpoint.PayloadBytes)
 		return err
+	case "rebuild-indexes":
+		flags := flag.NewFlagSet("rebuild-indexes", flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
+		source := flags.String("source", "", "closed NekoDB store with declared document collections")
+		destination := flags.String("output", "", "new verified store generation path")
+		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *source == "" || *destination == "" {
+			return errors.New("usage: nekodb-admin rebuild-indexes --source <stopped-store> --output <new-generation>")
+		}
+		sourcePath, err := filepath.Abs(*source)
+		if err != nil {
+			return errors.New("invalid source store path")
+		}
+		destinationPath, err := filepath.Abs(*destination)
+		if err != nil || strings.EqualFold(sourcePath, destinationPath) {
+			return errors.New("source and output paths must be different")
+		}
+		sourceInfo, err := os.Lstat(sourcePath)
+		if err != nil || !sourceInfo.Mode().IsRegular() || sourceInfo.Mode()&os.ModeSymlink != 0 {
+			return errors.New("index rebuild source must be an existing regular store file")
+		}
+		parent := filepath.Dir(destinationPath)
+		parentInfo, err := os.Lstat(parent)
+		if err != nil || !parentInfo.IsDir() || parentInfo.Mode()&os.ModeSymlink != 0 {
+			return errors.New("index rebuild output parent must be an existing non-symlink directory")
+		}
+		if _, err := os.Lstat(destinationPath); err == nil || !errors.Is(err, os.ErrNotExist) {
+			return errors.New("index rebuild output must be a new path")
+		}
+		reservation, err := os.CreateTemp(parent, ".nekodb-index-rebuild-*.wal")
+		if err != nil {
+			return errors.New("unable to reserve an isolated index rebuild workspace")
+		}
+		candidatePath := reservation.Name()
+		if err := reservation.Close(); err != nil {
+			_ = os.Remove(candidatePath)
+			return errors.New("unable to close the isolated index rebuild workspace")
+		}
+		if err := os.Remove(candidatePath); err != nil {
+			return errors.New("unable to prepare the isolated index rebuild workspace")
+		}
+		defer func() {
+			_ = os.Remove(candidatePath)
+			_ = os.Remove(candidatePath + ".lock")
+		}()
+
+		original, err := storage.Open(sourcePath, key)
+		if err != nil {
+			return errors.New("unable to open stopped source store for index rebuild")
+		}
+		seed, checkpointErr := original.CreateCheckpoint(candidatePath, key)
+		closeErr := original.Close()
+		if checkpointErr != nil || closeErr != nil {
+			return errors.New("unable to create a verified isolated source generation")
+		}
+
+		candidate, err := storage.Open(candidatePath, key)
+		if err != nil {
+			return errors.New("isolated index rebuild generation did not reopen")
+		}
+		seedStats, statsErr := candidate.Stats()
+		if statsErr != nil || seedStats.Sequence != seed.Sequence || seedStats.LiveKeys != seed.LiveKeys || seedStats.Receipts != seed.Receipts {
+			_ = candidate.Close()
+			return errors.New("isolated source generation failed its initial verification")
+		}
+		rebuilt, rebuildErr := document.RebuildIndexesOffline(candidate)
+		candidateCloseErr := candidate.Close()
+		if rebuildErr != nil || candidateCloseErr != nil {
+			return errors.New("index rebuild failed; the source remains unchanged and no output was published")
+		}
+
+		candidate, err = storage.Open(candidatePath, key)
+		if err != nil {
+			return errors.New("rebuilt candidate did not reopen")
+		}
+		catalog, verifyErr := document.VerifyAllIndexes(candidate)
+		if verifyErr != nil || catalog.Collections != rebuilt.Collections || catalog.Documents != rebuilt.Documents {
+			_ = candidate.Close()
+			return errors.New("rebuilt candidate failed complete index verification")
+		}
+		published, publishErr := candidate.CreateCheckpoint(destinationPath, key)
+		candidateCloseErr = candidate.Close()
+		if publishErr != nil || candidateCloseErr != nil {
+			return errors.New("verified index generation could not be published; inspect the new output path before retrying")
+		}
+		verified, err := storage.Open(destinationPath, key)
+		if err != nil {
+			return errors.New("published index generation did not reopen")
+		}
+		finalCatalog, verifyErr := document.VerifyAllIndexes(verified)
+		finalStats, statsErr := verified.Stats()
+		finalCloseErr := verified.Close()
+		if verifyErr != nil || statsErr != nil || finalCloseErr != nil ||
+			finalCatalog.Collections != catalog.Collections || finalCatalog.Documents != catalog.Documents ||
+			finalCatalog.SecondaryEntries != catalog.SecondaryEntries || finalCatalog.UniqueEntries != catalog.UniqueEntries ||
+			finalCatalog.RangeEntries != catalog.RangeEntries || finalStats.Sequence != published.Sequence ||
+			finalStats.LiveKeys != published.LiveKeys || finalStats.Receipts != published.Receipts {
+			return errors.New("published index generation failed final verification; preserve it for inspection")
+		}
+		_, err = fmt.Fprintf(out, "Index rebuild generation verified: id=%s sequence=%d collections=%d documents=%d changed_entries=%d index_entries=%d bytes=%d source_unchanged=true\n",
+			published.CheckpointID, published.Sequence, rebuilt.Collections, rebuilt.Documents,
+			rebuilt.ChangedEntries, finalCatalog.SecondaryEntries+finalCatalog.UniqueEntries+finalCatalog.RangeEntries,
+			published.PayloadBytes)
+		return err
 	case "rekey":
 		flags := flag.NewFlagSet("rekey", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
@@ -469,7 +573,7 @@ func run(args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "Command definition bundle stored: definitions=%d duplicate=%t\n", len(definitions), duplicate)
 		return err
 	default:
-		return errors.New("usage: nekodb-admin <keygen|stats|reconcile|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|command|command-bundle> [options]")
+		return errors.New("usage: nekodb-admin <keygen|stats|reconcile|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
 	}
 }
 
