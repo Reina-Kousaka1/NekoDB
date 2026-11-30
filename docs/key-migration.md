@@ -1,5 +1,20 @@
 # Offline rekey checkpoint
 
+Generate a fresh master key with the operating system random source:
+
+```sh
+nekodb-admin keygen --output /secure/nekodb-new.key
+```
+
+`keygen` requires an absolute destination whose parent directory already
+exists. It writes exactly 32 random bytes to a temporary file, syncs it, and
+publishes it without replacing an existing path. Unix publication also syncs
+the parent directory; Windows uses a write-through move. On Windows, protect
+the parent directory with an ACL restricted to the service/operator account,
+because inherited ACLs are outside the CLI's control. The command never prints
+the key. If it reports an uncertain publication result, inspect the destination
+before retrying; do not overwrite it.
+
 `nekodb-admin rekey` creates a new compact store generation encrypted with a
 separately provisioned 32-byte key. It never changes or replaces the source
 store. The source must be stopped and healthy, and the output path must not

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -29,7 +30,10 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if out == nil || len(args) == 0 {
-		return errors.New("usage: nekodb-admin <stats|reconcile|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|command> [options]")
+		return errors.New("usage: nekodb-admin <keygen|stats|reconcile|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|command> [options]")
+	}
+	if args[0] == "keygen" {
+		return runKeygen(args[1:], out)
 	}
 	key, err := readMasterKey(os.Getenv("NEKODB_MASTER_KEY_FILE"))
 	if err != nil {
@@ -378,8 +382,33 @@ func run(args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "Command definition stored: name=%s version=%s duplicate=%t\n", definition.Name, strconv.FormatUint(definition.Version, 10), duplicate)
 		return err
 	default:
-		return errors.New("usage: nekodb-admin <stats|reconcile|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|command> [options]")
+		return errors.New("usage: nekodb-admin <keygen|stats|reconcile|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|command> [options]")
 	}
+}
+
+func runKeygen(args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("keygen", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	output := flags.String("output", "", "absolute path for a new 32-byte master key file")
+	if flags.Parse(args) != nil || flags.NArg() != 0 || !filepath.IsAbs(*output) {
+		return errors.New("usage: nekodb-admin keygen --output <absolute-new-key-file>")
+	}
+	key := make([]byte, 32)
+	defer clear(key)
+	if _, err := rand.Read(key); err != nil {
+		return errors.New("unable to generate a master key from the operating system random source")
+	}
+	if err := securefile.WritePrivateNew(*output, key); err != nil {
+		if errors.Is(err, securefile.ErrPublicationUnknown) {
+			return errors.New("master key publication durability is unknown; inspect the destination before retrying")
+		}
+		if errors.Is(err, securefile.ErrDestinationExists) {
+			return errors.New("master key destination already exists; it was not changed")
+		}
+		return errors.New("unable to create a private master key file")
+	}
+	_, err := fmt.Fprintln(out, "Generated a new 32-byte master key file; store it securely outside the repository.")
+	return err
 }
 
 func readTransformations(path string) ([]command.TransformationVariant, error) {

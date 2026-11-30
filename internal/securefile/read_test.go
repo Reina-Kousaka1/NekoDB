@@ -4,6 +4,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -43,5 +46,90 @@ func TestReadBoundedRejectsSymlink(t *testing.T) {
 	}
 	if data, err := os.ReadFile(target); err != nil || string(data) != "synthetic" {
 		t.Fatalf("symlink target changed: data=%q err=%v", data, err)
+	}
+}
+
+func TestWritePrivateNewPublishesWithoutReplacing(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "new.key")
+	want := []byte("synthetic-key-material")
+	if err := WritePrivateNew(path, want); err != nil {
+		t.Fatalf("write new private file: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("private file mode=%v, want 0600", info.Mode().Perm())
+		}
+	}
+	got, err := ReadBounded(path, int64(len(want)))
+	if err != nil || string(got) != string(want) {
+		t.Fatalf("read published file=%q err=%v", got, err)
+	}
+	if err := WritePrivateNew(path, []byte("replacement")); !errors.Is(err, ErrDestinationExists) {
+		t.Fatalf("second write err=%v, want ErrDestinationExists", err)
+	}
+	got, err = ReadBounded(path, int64(len(want)))
+	if err != nil || string(got) != string(want) {
+		t.Fatalf("existing file changed after rejected replacement: data=%q err=%v", got, err)
+	}
+}
+
+func TestWritePrivateNewRejectsInvalidDestinations(t *testing.T) {
+	dir := t.TempDir()
+	if err := WritePrivateNew(filepath.Join(dir, "missing", "key"), []byte("value")); !errors.Is(err, ErrInvalidFile) {
+		t.Fatalf("missing parent err=%v, want ErrInvalidFile", err)
+	}
+	if err := WritePrivateNew(filepath.Join(dir, "empty"), nil); !errors.Is(err, ErrInvalidFile) {
+		t.Fatalf("empty data err=%v, want ErrInvalidFile", err)
+	}
+	target := filepath.Join(dir, "target")
+	if err := os.WriteFile(target, []byte("untouched"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	if err := WritePrivateNew(link, []byte("replacement")); !errors.Is(err, ErrDestinationExists) {
+		t.Fatalf("symlink destination err=%v, want ErrDestinationExists", err)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || string(got) != "untouched" {
+		t.Fatalf("symlink target changed: data=%q err=%v", got, err)
+	}
+}
+
+func TestWritePrivateNewConcurrentPublishHasSingleWinner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shared.key")
+	const writers = 12
+	var successes atomic.Int32
+	var conflicts atomic.Int32
+	var wait sync.WaitGroup
+	for i := 0; i < writers; i++ {
+		wait.Add(1)
+		go func(value byte) {
+			defer wait.Done()
+			err := WritePrivateNew(path, []byte{value, value + 1, value + 2})
+			switch {
+			case err == nil:
+				successes.Add(1)
+			case errors.Is(err, ErrDestinationExists):
+				conflicts.Add(1)
+			default:
+				t.Errorf("concurrent private publish failed unexpectedly: %v", err)
+			}
+		}(byte(i + 1))
+	}
+	wait.Wait()
+	if successes.Load() != 1 || conflicts.Load() != writers-1 {
+		t.Fatalf("publish successes=%d conflicts=%d, want one winner", successes.Load(), conflicts.Load())
+	}
+	data, err := ReadBounded(path, 3)
+	if err != nil || len(data) != 3 || data[1] != data[0]+1 || data[2] != data[0]+2 {
+		t.Fatalf("published content=%v err=%v; expected one complete writer's value", data, err)
 	}
 }

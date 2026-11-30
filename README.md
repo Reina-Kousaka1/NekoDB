@@ -79,10 +79,12 @@ the stable sidecar lock. Active compaction preserves idempotency receipts but
 does not prune them or archive the superseded raw WAL. See
 [`docs/checkpoint-format.md`](docs/checkpoint-format.md).
 
-The offline `rekey` command can create a verified compact generation under a
-different key while retaining the source store. It does not switch the running
-service or securely erase the old generation, and it does not preserve raw WAL
-frames. Review [`docs/key-migration.md`](docs/key-migration.md) before using it.
+`nekodb-admin keygen` creates a new OS-random 32-byte key file without
+overwriting an existing destination or printing key material. The offline
+`rekey` command can create a verified compact generation under a different key
+while retaining the source store. It does not switch the running service or
+securely erase the old generation, and it does not preserve raw WAL frames.
+Review [`docs/key-migration.md`](docs/key-migration.md) before using it.
 
 `nekodb-admin backup --compact` creates an independently restorable compact
 backup. `nekodb-admin backup` without that flag retains the full encrypted WAL.

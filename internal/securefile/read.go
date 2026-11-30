@@ -11,6 +11,14 @@ import (
 // the caller's configured size limit.
 var ErrInvalidFile = errors.New("file is not a bounded regular file")
 
+// ErrDestinationExists indicates that a private file already occupies the
+// requested destination. Existing files are never replaced.
+var ErrDestinationExists = errors.New("destination already exists")
+
+// ErrPublicationUnknown indicates that a private file may have been published
+// but its directory durability could not be confirmed.
+var ErrPublicationUnknown = errors.New("private file publication durability is unknown")
+
 // ReadBounded reads at most maxBytes from a regular file. It rejects symbolic
 // links, non-regular files, and content that exceeds the caller's limit.
 func ReadBounded(path string, maxBytes int64) ([]byte, error) {

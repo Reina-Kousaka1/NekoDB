@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13,6 +14,36 @@ import (
 	"github.com/Reina-Kousaka1/NekoDB/economy"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
+
+func TestKeygenCreatesPrivateKeyWithoutMasterKeyAndNeverReplaces(t *testing.T) {
+	t.Setenv("NEKODB_MASTER_KEY_FILE", "")
+	path := filepath.Join(t.TempDir(), "master.key")
+	var output bytes.Buffer
+	if err := run([]string{"keygen", "--output", path}, &output); err != nil {
+		t.Fatalf("generate master key without existing key: %v", err)
+	}
+	key, err := os.ReadFile(path)
+	if err != nil || len(key) != 32 {
+		t.Fatalf("generated key length=%d err=%v", len(key), err)
+	}
+	if bytes.Contains(output.Bytes(), key) || bytes.Contains(output.Bytes(), []byte(hex.EncodeToString(key))) {
+		t.Fatal("keygen included key bytes in its success output")
+	}
+	if err := run([]string{"keygen", "--output", path}, &output); err == nil {
+		t.Fatal("keygen replaced an existing key file")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(after, key) {
+		t.Fatalf("existing key changed after rejected replacement: err=%v", err)
+	}
+}
+
+func TestKeygenRequiresAbsoluteDestination(t *testing.T) {
+	var output bytes.Buffer
+	if err := run([]string{"keygen", "--output", "relative.key"}, &output); err == nil {
+		t.Fatal("keygen accepted a relative destination")
+	}
+}
 
 func TestOfflineEconomyReconciliationCommand(t *testing.T) {
 	root := t.TempDir()
