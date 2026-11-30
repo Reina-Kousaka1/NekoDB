@@ -412,6 +412,84 @@ func TestKeyringBackupSetUsesTheStoreKeyID(t *testing.T) {
 	}
 }
 
+func TestKeyringRestoreSelectsEmbeddedKeyAndPreservesIdempotency(t *testing.T) {
+	root := t.TempDir()
+	keyDirectory := filepath.Join(root, "keys")
+	if err := os.Mkdir(keyDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldKey := []byte("0123456789abcdef0123456789abcdef")
+	activeKey := []byte("abcdef0123456789abcdef0123456789")
+	for name, key := range map[string][]byte{"old-1.key": oldKey, "active-2.key": activeKey} {
+		if err := os.WriteFile(filepath.Join(keyDirectory, name), key, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldRing, err := storage.NewKeyring("old-1", map[string][]byte{"old-1": oldKey}, "")
+	if err != nil {
+		t.Fatal("create source keyring:", err)
+	}
+	sourcePath := filepath.Join(root, "source.wal")
+	store, err := storage.OpenWithKeyring(sourcePath, oldRing)
+	if err != nil {
+		t.Fatal("create source store:", err)
+	}
+	storeOpen := true
+	t.Cleanup(func() {
+		if storeOpen {
+			_ = store.Close()
+		}
+	})
+	requestDigest := strings.Repeat("0", 64)
+	if _, err := store.Transact("daily:g1:u1", requestDigest, func(storage.ReadTx) ([]storage.Mutation, error) {
+		return []storage.Mutation{{Key: "wallet/g1/u1", Value: []byte("100")},
+			{Key: "history/daily:g1:u1", Value: []byte("100")}}, nil
+	}); err != nil {
+		t.Fatal("write source transaction:", err)
+	}
+	backupPath := filepath.Join(root, "standalone.nekobak")
+	if _, err := store.CreateCompactBackup(backupPath, oldKey); err != nil {
+		t.Fatal("create standalone backup:", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal("close source store:", err)
+	}
+	storeOpen = false
+	t.Setenv("NEKODB_MASTER_KEY_FILE", "")
+	t.Setenv("NEKODB_KEYRING_DIRECTORY", keyDirectory)
+	t.Setenv("NEKODB_ACTIVE_KEY_ID", "active-2")
+	t.Setenv("NEKODB_LEGACY_KEY_ID", "")
+	restoredPath := filepath.Join(root, "restored.wal")
+	var output bytes.Buffer
+	if err := run([]string{"keyring-restore", "--backup", backupPath, "--target", restoredPath}, &output); err != nil {
+		t.Fatal("restore using keyring:", err)
+	}
+	if !strings.Contains(output.String(), "key_id=old-1") || strings.Contains(output.String(), string(oldKey)) {
+		t.Fatalf("restore output does not identify selected key safely: %q", output.String())
+	}
+	ring, err := storage.NewKeyring("active-2", map[string][]byte{"old-1": oldKey, "active-2": activeKey}, "")
+	if err != nil {
+		t.Fatal("create restore verification keyring:", err)
+	}
+	restored, err := storage.OpenWithKeyring(restoredPath, ring)
+	if err != nil {
+		t.Fatal("reopen restored store:", err)
+	}
+	defer restored.Close()
+	if restored.KeyID() != "old-1" {
+		t.Fatalf("restored key ID = %q", restored.KeyID())
+	}
+	if balance, ok, err := restored.Get("wallet/g1/u1"); err != nil || !ok || string(balance) != "100" {
+		t.Fatalf("restored balance=%q exists=%v err=%v", balance, ok, err)
+	}
+	replay, err := restored.Transact("daily:g1:u1", requestDigest, func(storage.ReadTx) ([]storage.Mutation, error) {
+		return []storage.Mutation{{Key: "wallet/g1/u1", Value: []byte("200")}}, nil
+	})
+	if err != nil || !replay.Duplicate || replay.Sequence != 1 {
+		t.Fatalf("restored idempotency receipt=%+v err=%v", replay, err)
+	}
+}
+
 func TestKeygenCreatesPrivateKeyWithoutMasterKeyAndNeverReplaces(t *testing.T) {
 	t.Setenv("NEKODB_MASTER_KEY_FILE", "")
 	path := filepath.Join(t.TempDir(), "master.key")

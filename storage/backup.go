@@ -37,6 +37,49 @@ type BackupInfo struct {
 	PayloadBytes int64
 }
 
+// BackupKeyID extracts the embedded store key ID from a bounded backup
+// artifact. The returned ID is an unauthenticated selection hint only; callers
+// must still authenticate the complete artifact with the selected key through
+// VerifyBackup or RestoreBackup. Legacy payloads return an empty ID.
+func BackupKeyID(path string) (string, error) {
+	file, err := openReadOnlyRegularFile(path)
+	if err != nil {
+		return "", ErrBackupCorrupt
+	}
+	defer file.Close()
+	stat, err := file.Stat()
+	if err != nil || stat.Size() < int64(backupCoreSize+backupTrailerSize+headerSize) ||
+		stat.Size() > int64(backupCoreSize+backupTrailerSize+maxStoreBytes) {
+		return "", ErrBackupCorrupt
+	}
+	manifest := make([]byte, backupCoreSize)
+	if _, err := file.ReadAt(manifest, 0); err != nil || string(manifest[:8]) != string(backupMagic[:]) ||
+		binary.BigEndian.Uint16(manifest[8:10]) != backupVersion {
+		return "", ErrBackupCorrupt
+	}
+	payloadBytes := binary.BigEndian.Uint64(manifest[10+backupIDSize+16+8:])
+	if payloadBytes < headerSize || payloadBytes > maxStoreBytes ||
+		uint64(stat.Size()) != uint64(backupCoreSize+backupTrailerSize)+payloadBytes {
+		return "", ErrBackupCorrupt
+	}
+	var fixed [10]byte
+	if _, err := file.ReadAt(fixed[:], backupCoreSize); err != nil || string(fixed[:8]) != string(fileMagic[:]) {
+		return "", ErrBackupCorrupt
+	}
+	version := binary.BigEndian.Uint16(fixed[8:])
+	if version == keyIDFormatVersion || version == keyIDCheckpointVersion {
+		core := make([]byte, keyIDHeaderCoreSize)
+		if _, err := file.ReadAt(core, backupCoreSize); err != nil {
+			return "", ErrBackupCorrupt
+		}
+		return parseKeyIDHeader(core)
+	}
+	if version == formatVersion || version == legacyCheckpointVersion || version == checkpointVersion {
+		return "", nil
+	}
+	return "", ErrBackupCorrupt
+}
+
 // CreateBackup copies the complete encrypted WAL into a versioned, authenticated
 // artifact. The source is held under a read lock for a consistent commit point.
 // Publication never replaces an existing destination.

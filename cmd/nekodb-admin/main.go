@@ -32,7 +32,7 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if out == nil || len(args) == 0 {
-		return errors.New("usage: nekodb-admin <keygen|keyring-check|keyring-backup-set|stats|verify-store|reconcile|economy-export|economy-import|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
+		return errors.New("usage: nekodb-admin <keygen|keyring-check|keyring-backup-set|keyring-restore|stats|verify-store|reconcile|economy-export|economy-import|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
 	}
 	if args[0] == "keygen" {
 		return runKeygen(args[1:], out)
@@ -42,6 +42,9 @@ func run(args []string, out io.Writer) error {
 	}
 	if args[0] == "keyring-backup-set" {
 		return runKeyringBackupSet(args[1:], out)
+	}
+	if args[0] == "keyring-restore" {
+		return runKeyringRestore(args[1:], out)
 	}
 	key, err := readMasterKey(os.Getenv("NEKODB_MASTER_KEY_FILE"))
 	if err != nil {
@@ -606,7 +609,7 @@ func run(args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "Command definition bundle stored: definitions=%d duplicate=%t\n", len(definitions), duplicate)
 		return err
 	default:
-		return errors.New("usage: nekodb-admin <keygen|keyring-check|keyring-backup-set|stats|verify-store|reconcile|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
+		return errors.New("usage: nekodb-admin <keygen|keyring-check|keyring-backup-set|keyring-restore|stats|verify-store|reconcile|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
 	}
 }
 
@@ -692,6 +695,43 @@ func runKeyringBackupSet(args []string, out io.Writer) error {
 	}
 	_, err = fmt.Fprintf(out, "Keyring backup generation verified: backup_id=%s key_id=%s sequence=%d generations=%d retained_bytes=%d removed=%d\n",
 		result.Created.BackupID, keyID, result.Created.Sequence, result.GenerationCount, result.TotalBytes, result.Removed)
+	return err
+}
+
+func runKeyringRestore(args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("keyring-restore", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	backupPath := flags.String("backup", "", "authenticated standalone NekoDB backup")
+	target := flags.String("target", "", "new restore store path; it must not already exist")
+	if flags.Parse(args) != nil || flags.NArg() != 0 || *backupPath == "" || *target == "" {
+		return errors.New("usage: nekodb-admin keyring-restore --backup <artifact> --target <new-store-path>")
+	}
+	if os.Getenv("NEKODB_MASTER_KEY_FILE") != "" {
+		return errors.New("keyring-restore requires keyring mode and no single-key file")
+	}
+	ring, err := keyconfig.Load(os.Getenv("NEKODB_KEYRING_DIRECTORY"), os.Getenv("NEKODB_ACTIVE_KEY_ID"),
+		os.Getenv("NEKODB_LEGACY_KEY_ID"))
+	if err != nil {
+		return errors.New("NekoDB keyring is missing or invalid")
+	}
+	keyID, err := storage.BackupKeyID(*backupPath)
+	if err != nil {
+		return errors.New("backup format or embedded store header is invalid")
+	}
+	if keyID == "" {
+		keyID = os.Getenv("NEKODB_LEGACY_KEY_ID")
+	}
+	key, err := ring.KeyForID(keyID)
+	if err != nil {
+		return errors.New("backup key ID is not present in the configured keyring")
+	}
+	defer clear(key)
+	info, err := storage.RestoreBackup(*backupPath, *target, key)
+	if err != nil {
+		return errors.New("authenticated backup verification or restore failed; inspect the target before retrying")
+	}
+	_, err = fmt.Fprintf(out, "Keyring restore verified: backup_id=%s key_id=%s sequence=%d payload_bytes=%d\n",
+		info.BackupID, keyID, info.Sequence, info.PayloadBytes)
 	return err
 }
 

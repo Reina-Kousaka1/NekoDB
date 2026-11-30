@@ -52,6 +52,11 @@ configured keyring; it reports the authenticated key ID but no key material.
 creates verified, bounded backup generations using the exact key selected by
 the store header. It does not modify the source and requires the store to be
 stopped so it can take the normal exclusive store lock.
+`nekodb-admin keyring-restore --backup <artifact> --target <new-store-path>`
+uses the embedded key ID only to select one configured key, then authenticates
+the complete artifact and publishes through the normal no-replace restore
+path. Legacy artifacts require `NEKODB_LEGACY_KEY_ID`. Key-ID bytes in an
+artifact are untrusted until the backup authentication succeeds.
 
 Key IDs do not prevent a complete local rollback of a store and its keyring.
 An independently protected trust anchor is still required for that threat.

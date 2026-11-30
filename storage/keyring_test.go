@@ -194,6 +194,21 @@ func TestKeyIDCompactBackupRestoresAndReopensWithKeyring(t *testing.T) {
 	if _, err := store.CreateCompactBackup(backupPath, key); err != nil {
 		t.Fatal(err)
 	}
+	backupKeyID, err := BackupKeyID(backupPath)
+	if err != nil || backupKeyID != "backup-key-1" {
+		t.Fatalf("backup key ID=%q err=%v", backupKeyID, err)
+	}
+	truncatedPath := filepath.Join(dir, "truncated.backup")
+	backupBytes, err := os.ReadFile(backupPath)
+	if err != nil {
+		t.Fatal("read test backup:", err)
+	}
+	if err := os.WriteFile(truncatedPath, backupBytes[:backupCoreSize+backupTrailerSize], 0o600); err != nil {
+		t.Fatal("write truncated test backup:", err)
+	}
+	if _, err := BackupKeyID(truncatedPath); !errors.Is(err, ErrBackupCorrupt) {
+		t.Fatalf("BackupKeyID accepted truncated artifact: %v", err)
+	}
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
