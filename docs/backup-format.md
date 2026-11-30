@@ -156,7 +156,8 @@ for external retention and off-device copies.
   its complete payload can be opened and replayed as a store.
 - The separate managed backup-set feature supports verified generations and
   bounded retention; it does not implement WAL pruning, rollback detection with
-  an external trust anchor, key rotation, or a scheduled backup service.
+  an external trust anchor, or key rotation. The daemon's optional scheduled
+  worker is documented separately in `scheduled-backups.md`.
 - Process termination and corrupt-input behavior have automated coverage;
   actual power interruption and storage-device failure have not been tested.
 

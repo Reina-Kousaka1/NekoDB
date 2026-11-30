@@ -44,12 +44,32 @@ func runContext(logger *slog.Logger, ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	backupConfig, err := loadBackupSchedule(dataPath, os.Getenv("NEKODB_MASTER_KEY_FILE"))
+	if err != nil {
+		clear(masterKey)
+		return err
+	}
 	store, err := storage.Open(dataPath, masterKey)
 	clear(masterKey)
 	if err != nil {
 		return errors.New("unable to open NekoDB storage")
 	}
 	defer store.Close()
+	backupContext, stopBackups := context.WithCancel(ctx)
+	backupDone := make(chan struct{})
+	if backupConfig.directory == "" {
+		close(backupDone)
+	} else {
+		go func() {
+			defer close(backupDone)
+			runBackupSchedule(backupContext, backupConfig.interval, logger,
+				createScheduledBackup(store, backupConfig, logger))
+		}()
+	}
+	defer func() {
+		stopBackups()
+		<-backupDone
+	}()
 
 	service, err := server.New(cfg, store)
 	if err != nil {

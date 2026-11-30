@@ -89,9 +89,13 @@ backup. `nekodb-admin backup` without that flag retains the full encrypted WAL.
 `nekodb-admin backup-set` creates compact backup generations, verifies the new
 artifact and all managed generations before retention cleanup, retains at
 least two generations, and fails closed on damaged or unfinished files. The
-source service must be stopped when using the offline CLI. This does not
-schedule backups or protect against loss of the backup device; see
-[`docs/backup-generations.md`](docs/backup-generations.md).
+source service must be stopped when using the offline CLI. The daemon can also
+create compact backup generations periodically when an existing
+`NEKODB_BACKUP_DIRECTORY` is configured; this is disabled by default and
+creates the first generation after the configured interval. See
+[`docs/scheduled-backups.md`](docs/scheduled-backups.md) and
+[`docs/backup-generations.md`](docs/backup-generations.md). Backups do not
+protect against loss of their own device.
 
 `nekodb-admin reconcile` checks one guild wallet's stored balances against its
 complete durable ledger without modifying data. It fails closed if the ledger

@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -226,4 +227,149 @@ func TestLoadPrincipalsStrictAndBounded(t *testing.T) {
 			t.Fatal("oversized policy file was accepted")
 		}
 	})
+}
+
+func TestLoadBackupScheduleIsOptInAndBounded(t *testing.T) {
+	root := t.TempDir()
+	backupDirectory := filepath.Join(root, "independent-backups")
+	if err := os.Mkdir(backupDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dataPath := filepath.Join(root, "data", "store.wal")
+	keyPath := filepath.Join(root, "master.key")
+	t.Setenv("NEKODB_BACKUP_DIRECTORY", "")
+	t.Setenv("NEKODB_BACKUP_INTERVAL", "")
+	t.Setenv("NEKODB_BACKUP_RETAIN", "")
+	if cfg, err := loadBackupSchedule(dataPath, keyPath); err != nil || cfg.directory != "" {
+		t.Fatalf("disabled schedule=%+v err=%v", cfg, err)
+	}
+	t.Setenv("NEKODB_BACKUP_INTERVAL", "24h")
+	if _, err := loadBackupSchedule(dataPath, keyPath); err == nil {
+		t.Fatal("orphan backup interval was accepted")
+	}
+	t.Setenv("NEKODB_BACKUP_DIRECTORY", backupDirectory)
+	t.Setenv("NEKODB_BACKUP_INTERVAL", "")
+	t.Setenv("NEKODB_BACKUP_RETAIN", "")
+	cfg, err := loadBackupSchedule(dataPath, keyPath)
+	if err != nil || cfg.interval != 24*time.Hour || cfg.retain != 2 || cfg.directory != backupDirectory {
+		t.Fatalf("default schedule=%+v err=%v", cfg, err)
+	}
+	t.Setenv("NEKODB_BACKUP_INTERVAL", "2h")
+	t.Setenv("NEKODB_BACKUP_RETAIN", "4")
+	cfg, err = loadBackupSchedule(dataPath, keyPath)
+	if err != nil || cfg.interval != 2*time.Hour || cfg.retain != 4 {
+		t.Fatalf("configured schedule=%+v err=%v", cfg, err)
+	}
+	t.Setenv("NEKODB_BACKUP_INTERVAL", "30m")
+	if _, err := loadBackupSchedule(dataPath, keyPath); err == nil {
+		t.Fatal("too-frequent backup schedule was accepted")
+	}
+	t.Setenv("NEKODB_BACKUP_INTERVAL", "2h")
+	t.Setenv("NEKODB_BACKUP_RETAIN", "1")
+	if _, err := loadBackupSchedule(dataPath, keyPath); err == nil {
+		t.Fatal("retention below the two-generation minimum was accepted")
+	}
+}
+
+func TestScheduledBackupCreatesIndependentRestorableCompactGeneration(t *testing.T) {
+	root := t.TempDir()
+	dataPath := filepath.Join(root, "active", "store.wal")
+	backupDirectory := filepath.Join(root, "backup")
+	if err := os.Mkdir(backupDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	key := []byte("0123456789abcdef0123456789abcdef")
+	keyPath := filepath.Join(root, "master.key")
+	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := storage.Open(dataPath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.Commit("scheduled-backup-claim", []storage.Mutation{{Key: "guild/1/user/1/wallet", Value: []byte("125")}}); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	create := createScheduledBackup(store, backupScheduleConfig{directory: backupDirectory, keyFile: keyPath, retain: 2}, logger)
+	if err := create(); err != nil {
+		t.Fatalf("scheduled backup creation: %v", err)
+	}
+	artifacts, err := filepath.Glob(filepath.Join(backupDirectory, "nekodb-gen-*.nekobak"))
+	if err != nil || len(artifacts) != 1 {
+		t.Fatalf("backup artifacts=%v err=%v", artifacts, err)
+	}
+	info, err := storage.VerifyBackup(artifacts[0], key)
+	if err != nil || info.Sequence != 1 {
+		t.Fatalf("backup verification=%+v err=%v", info, err)
+	}
+	restoreDirectory := filepath.Join(root, "restored")
+	if err := os.Mkdir(restoreDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	restoredPath := filepath.Join(restoreDirectory, "store.wal")
+	if _, err := storage.RestoreBackup(artifacts[0], restoredPath, key); err != nil {
+		t.Fatalf("standalone backup restore: %v", err)
+	}
+	restored, err := storage.Open(restoredPath, key)
+	if err != nil {
+		t.Fatalf("reopen restored generation: %v", err)
+	}
+	value, found, err := restored.Get("guild/1/user/1/wallet")
+	if err != nil || !found || string(value) != "125" {
+		t.Fatalf("restored wallet=%q found=%v err=%v", value, found, err)
+	}
+	if err := restored.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBackupScheduleNeverRunsOverlappingGenerationsAndStops(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	var calls, active, maximum atomic.Int32
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	done := make(chan struct{})
+	create := func() error {
+		call := calls.Add(1)
+		inFlight := active.Add(1)
+		for current := maximum.Load(); inFlight > current && !maximum.CompareAndSwap(current, inFlight); current = maximum.Load() {
+		}
+		if call == 1 {
+			close(firstStarted)
+			<-releaseFirst
+		}
+		active.Add(-1)
+		return nil
+	}
+	go func() {
+		defer close(done)
+		runBackupSchedule(ctx, 10*time.Millisecond, logger, create)
+	}()
+	select {
+	case <-firstStarted:
+	case <-time.After(time.Second):
+		t.Fatal("scheduled backup did not start")
+	}
+	time.Sleep(35 * time.Millisecond)
+	if calls.Load() != 1 {
+		t.Fatalf("overlapping backup calls started while first was blocked: %d", calls.Load())
+	}
+	close(releaseFirst)
+	deadline := time.Now().Add(time.Second)
+	for calls.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("backup scheduler did not stop after cancellation")
+	}
+	if maximum.Load() != 1 {
+		t.Fatalf("maximum concurrent scheduled backups=%d, want 1", maximum.Load())
+	}
 }

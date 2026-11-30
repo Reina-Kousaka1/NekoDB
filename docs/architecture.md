@@ -254,9 +254,10 @@ fuzzing or recovery qualification under hardware failures.
 There is a multi-architecture Dockerfile, local Neko-Tori Compose stack, and
 CI image build, but no published package or local Docker runtime verification.
 There is no certificate provisioning or live rotation, MVCC, WAL or receipt
-pruning, external rollback trust anchor, or scheduled backup service.
-Backup generation retention is available only as an
-explicit operator action. The implemented economy is a bounded set of documented, compiled
+pruning, or external rollback trust anchor. The daemon has an opt-in scheduled
+compact-backup worker; it is disabled unless an existing backup directory is
+configured. Backup generation retention remains bounded and verified. The
+implemented economy is a bounded set of documented, compiled
 operations; arbitrary user-defined rules and additional economy features are
 not implemented. Moderation case storage records an already-authorized outcome,
 but Discord authorization/actions and automated case reconciliation are not
