@@ -129,7 +129,7 @@ reads remain bounded and scoped by application identity, namespace, and guild.
 
 Not implemented yet: MVCC,
 WAL and receipt pruning,
-daemon-triggered certificate reload and automated key rotation,
+automated key rotation,
 Discord moderation actions, Discord-side moderation permission checks,
 automated case reconciliation, business command kinds beyond the current
 economy and case-recording allowlist, and production deployment. NekoDB records
