@@ -938,7 +938,8 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			for i, product := range result.Catalog {
 				response.CommandResult.Catalog[i] = v1.CatalogProduct{ID: product.ID, Name: product.Name, Price: product.Price,
 					StockLimit: product.StockLimit, RemainingStock: product.RemainingStock,
-					CollectionID: product.CollectionID, Category: product.Category, NailDesign: product.NailDesign}
+					CollectionID: product.CollectionID, Category: product.Category, NailDesign: product.NailDesign,
+					PreviewURL: product.PreviewURL}
 			}
 		}
 		if result.Inventory != nil {
@@ -2012,7 +2013,8 @@ func commandProducts(products []v1.CatalogProduct) []command.Product {
 			pricing = &economy.PriceRule{Step: product.Pricing.Step, Floor: product.Pricing.Floor, Ceiling: product.Pricing.Ceiling}
 		}
 		result[i] = command.Product{ID: product.ID, Name: product.Name, Price: product.Price, Pricing: pricing, StockLimit: product.StockLimit,
-			CollectionID: product.CollectionID, Slot: product.Slot, Category: product.Category, NailDesign: product.NailDesign}
+			CollectionID: product.CollectionID, Slot: product.Slot, Category: product.Category, NailDesign: product.NailDesign,
+			PreviewURL: product.PreviewURL}
 	}
 	return result
 }
