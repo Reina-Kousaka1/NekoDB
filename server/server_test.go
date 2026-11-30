@@ -1004,6 +1004,181 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	}
 }
 
+func TestReloadTLSPublishesVerifiedIdentityAndKeepsOldStateOnFailure(t *testing.T) {
+	certs := makeCertificates(t, "nekotori")
+	rotatedCert, rotatedKey := issueLeaf(t, certs.dir, "server-rotated", certs.caCertificate, certs.caKey, certs.now, func(c *x509.Certificate) {
+		c.DNSNames = []string{"nekodb.test"}
+		c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+	})
+	store, err := storage.Open(filepath.Join(t.TempDir(), "store.wal"), make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	cfg := DefaultConfig()
+	cfg.Address = "127.0.0.1:0"
+	cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile = certs.serverCert, certs.serverKey, certs.caFile
+	cfg.Principals["nekotori"] = Principal{Role: RoleApplication, Operations: []string{"health"}}
+	server, err := New(cfg, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", cfg.Address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- server.Serve(listener) }()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := server.Shutdown(ctx); err != nil {
+			t.Errorf("graceful shutdown: %v", err)
+		}
+		if err := <-serveDone; err != nil {
+			t.Errorf("serve: %v", err)
+		}
+	})
+
+	serverLeaf := func() *x509.Certificate {
+		t.Helper()
+		clientCertificate, err := tls.LoadX509KeyPair(certs.clientCert, certs.clientKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots := x509.NewCertPool()
+		caPEM, err := os.ReadFile(certs.caFile)
+		if err != nil || !roots.AppendCertsFromPEM(caPEM) {
+			t.Fatalf("load server verification root: %v", err)
+		}
+		conn, err := tls.Dial("tcp", listener.Addr().String(), &tls.Config{MinVersion: tls.VersionTLS13,
+			RootCAs: roots, Certificates: []tls.Certificate{clientCertificate}, ServerName: "nekodb.test",
+			NextProtos: []string{"nekodb/1"}})
+		if err != nil {
+			t.Fatalf("mTLS handshake: %v", err)
+		}
+		defer conn.Close()
+		peer := conn.ConnectionState().PeerCertificates
+		if len(peer) == 0 {
+			t.Fatal("server did not present a certificate")
+		}
+		return peer[0]
+	}
+	healthWorks := func(clientCertFile, clientKeyFile, trustedCAFile string) bool {
+		t.Helper()
+		clientCertificate, err := tls.LoadX509KeyPair(clientCertFile, clientKeyFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		caPEM, err := os.ReadFile(trustedCAFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(caPEM) {
+			t.Fatal("test client CA file contains no valid certificates")
+		}
+		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", listener.Addr().String(), &tls.Config{
+			MinVersion: tls.VersionTLS13, RootCAs: roots, Certificates: []tls.Certificate{clientCertificate},
+			ServerName: "nekodb.test", NextProtos: []string{"nekodb/1"}})
+		if err != nil {
+			return false
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(time.Second))
+		if err := v1.WriteRequest(conn, v1.Request{Version: v1.Version, RequestID: "rotation-health", Operation: "health"}); err != nil {
+			return false
+		}
+		_, err = v1.ReadResponse(conn)
+		return err == nil
+	}
+
+	initial := serverLeaf()
+	if err := server.ReloadTLS(rotatedCert, rotatedKey, certs.caFile, nil); err != nil {
+		t.Fatalf("reload valid TLS identity: %v", err)
+	}
+	rotated := serverLeaf()
+	if initial.SerialNumber.Cmp(rotated.SerialNumber) == 0 {
+		t.Fatal("new TLS handshake received the pre-rotation server certificate")
+	}
+	if err := server.ReloadTLS(certs.serverCert, certs.clientKey, certs.caFile, nil); err == nil {
+		t.Fatal("mismatched server key was accepted")
+	}
+	afterFailure := serverLeaf()
+	if afterFailure.SerialNumber.Cmp(rotated.SerialNumber) != 0 {
+		t.Fatal("failed TLS reload replaced the active server certificate")
+	}
+	leafAsCAFile := filepath.Join(certs.dir, "invalid-client-ca.pem")
+	leafPEM, err := os.ReadFile(certs.serverCert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(leafAsCAFile, leafPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.ReloadTLS(rotatedCert, rotatedKey, leafAsCAFile, nil); err == nil {
+		t.Fatal("non-CA certificate was accepted as a client trust root")
+	}
+	afterCAFailure := serverLeaf()
+	if afterCAFailure.SerialNumber.Cmp(rotated.SerialNumber) != 0 {
+		t.Fatal("failed CA reload replaced the active TLS generation")
+	}
+
+	rotatedClientCA := makeCertificates(t, "unused")
+	rotatedClientCert, rotatedClientKey := issueLeaf(t, rotatedClientCA.dir, "rotated-client", rotatedClientCA.caCertificate,
+		rotatedClientCA.caKey, rotatedClientCA.now, func(c *x509.Certificate) {
+			identity, err := URIForApplication("nekotori")
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.URIs = []*url.URL{identity}
+			c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+		})
+	oldCA, err := os.ReadFile(certs.caFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newCA, err := os.ReadFile(rotatedClientCA.caFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caOverlapFile := filepath.Join(certs.dir, "client-ca-overlap.pem")
+	if err := os.WriteFile(caOverlapFile, append(oldCA, newCA...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.ReloadTLS(rotatedCert, rotatedKey, caOverlapFile, nil); err != nil {
+		t.Fatalf("reload overlapping client CA bundle: %v", err)
+	}
+	if !healthWorks(certs.clientCert, certs.clientKey, certs.caFile) || !healthWorks(rotatedClientCert, rotatedClientKey, certs.caFile) {
+		t.Fatal("overlapping client CA bundle did not accept both certificate generations")
+	}
+	if err := server.ReloadTLS(rotatedCert, rotatedKey, rotatedClientCA.caFile, nil); err != nil {
+		t.Fatalf("remove old client CA after overlap: %v", err)
+	}
+	if healthWorks(certs.clientCert, certs.clientKey, certs.caFile) {
+		t.Fatal("client certificate from retired CA still received a protocol response")
+	}
+	if !healthWorks(rotatedClientCert, rotatedClientKey, certs.caFile) {
+		t.Fatal("client certificate from replacement CA was rejected")
+	}
+
+	rotatedClientLeaf, err := tls.LoadX509KeyPair(rotatedClientCert, rotatedClientKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotatedClientParsed, err := x509.ParseCertificate(rotatedClientLeaf.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.ReloadTLS(rotatedCert, rotatedKey, rotatedClientCA.caFile,
+		[]string{rotatedClientParsed.SerialNumber.Text(16)}); err != nil {
+		t.Fatalf("reload revocation policy: %v", err)
+	}
+	if healthWorks(rotatedClientCert, rotatedClientKey, certs.caFile) {
+		t.Fatal("revoked client certificate received a protocol response")
+	}
+}
+
 func TestServerRefusesUnscopedLegacyEconomyState(t *testing.T) {
 	store, err := storage.Open(filepath.Join(t.TempDir(), "legacy.wal"), make([]byte, 32))
 	if err != nil {
@@ -1053,7 +1228,7 @@ func TestRevokedClientSerialIsRejectedByTLSVerifier(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := tls.ConnectionState{NegotiatedProtocol: "nekodb/1", PeerCertificates: []*x509.Certificate{leaf}}
-	if err := server.tlsConfig.VerifyConnection(state); err == nil {
+	if err := tlsConfigForState(server.tlsState.Load()).VerifyConnection(state); err == nil {
 		t.Fatal("revoked client certificate passed verifier")
 	}
 }

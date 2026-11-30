@@ -315,12 +315,29 @@ a bounded token bucket and connection cap.
 ## Certificate lifecycle and remaining boundaries
 
 Client certificate serial numbers can be placed on the configured revocation
-list. CA bundles can contain multiple trusted roots for a planned overlap, but
-there is no live configuration reload or automated certificate rotation yet.
-Certificate changes currently require constructing a new server/client
-configuration and controlled process replacement. Revocation updates likewise
-require rebuilding the server. Do not use this prototype as a claim of
-zero-downtime rotation.
+list. An embedding process can call `Server.ReloadTLS` with a complete server
+certificate/key pair, client CA bundle, and replacement serial list. The method
+validates the complete replacement before atomically publishing it; an invalid
+pair, CA bundle, or serial list leaves the prior policy active. New TLS
+handshakes use one immutable configuration generation, so they cannot observe
+a mixed certificate/CA/revocation state. Existing TLS connections are not
+interrupted, and revocation is enforced at handshake time; operators must
+gracefully retire old connections if immediate revocation of an already
+established session is required.
+Certificate, private-key, and CA files are opened as bounded regular files
+without following final-component symlinks or Windows reparse points. Their
+respective PEM limits are 64 KiB, 64 KiB, and 1 MiB.
+
+For CA rollover, first load an overlap bundle containing old and new roots,
+issue and deploy replacement client certificates, then load a bundle containing
+only the new root and revoke any remaining old client serials. Server
+certificate rollover can use the same staged-file approach. The daemon command
+does not yet expose an operating-system signal or administrative endpoint for
+invoking `ReloadTLS`; an embedding application must call the method, while the
+standalone daemon still requires controlled restart to apply changed TLS files.
+The Go client also loads its client certificate at construction; replace the
+client instance under application-level coordination to rotate that identity.
+This library capability is not a zero-downtime or production-readiness claim.
 
 The server library, daemon entry point, and multi-architecture container build
 definition exist, but there is no TLS certificate provisioning tool, persistent
