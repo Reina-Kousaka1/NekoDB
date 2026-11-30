@@ -2,11 +2,13 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -23,6 +25,7 @@ import (
 
 const (
 	maxServerCAPEM          = 1 << 20
+	maxServerCARoots        = 128
 	maxClientCertificatePEM = 64 << 10
 	maxClientPrivateKeyPEM  = 64 << 10
 )
@@ -114,9 +117,9 @@ func loadTLSConfig(serverName, caFile, clientCertFile, clientKeyFile string) (*t
 		return nil, errors.New("unable to load NekoDB server CA")
 	}
 	roots := x509.NewCertPool()
-	validRoots := roots.AppendCertsFromPEM(caPEM)
+	validRoots, rootsErr := appendValidatedRoots(roots, caPEM)
 	clear(caPEM)
-	if !validRoots {
+	if rootsErr != nil || !validRoots {
 		return nil, errors.New("NekoDB server CA contains no valid certificates")
 	}
 	certificatePEM, err := securefile.ReadBounded(clientCertFile, maxClientCertificatePEM)
@@ -135,13 +138,40 @@ func loadTLSConfig(serverName, caFile, clientCertFile, clientKeyFile string) (*t
 		return nil, errors.New("unable to load NekoDB client certificate")
 	}
 	leaf, err := x509.ParseCertificate(certificate.Certificate[0])
-	if err != nil || !time.Now().Before(leaf.NotAfter) || time.Now().Before(leaf.NotBefore) || !allowsClientAuth(leaf.ExtKeyUsage) || !hasApplicationIdentity(leaf) {
+	now := time.Now()
+	if err != nil || !now.Before(leaf.NotAfter) || now.Before(leaf.NotBefore) || !allowsClientAuth(leaf.ExtKeyUsage) || !hasApplicationIdentity(leaf) {
 		return nil, errors.New("NekoDB client certificate is not currently valid for an application identity")
 	}
 	certificate.Leaf = leaf
 	return &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
 		ServerName: serverName, RootCAs: roots, Certificates: []tls.Certificate{certificate},
 		NextProtos: []string{"nekodb/1"}}, nil
+}
+
+func appendValidatedRoots(pool *x509.CertPool, data []byte) (bool, error) {
+	remaining := data
+	count := 0
+	for {
+		remaining = bytes.TrimSpace(remaining)
+		if len(remaining) == 0 {
+			break
+		}
+		if count >= maxServerCARoots || !bytes.HasPrefix(remaining, []byte("-----BEGIN CERTIFICATE-----")) {
+			return false, errors.New("invalid server CA PEM bundle")
+		}
+		block, rest := pem.Decode(remaining)
+		if block == nil || block.Type != "CERTIFICATE" || len(block.Headers) != 0 {
+			return false, errors.New("invalid server CA PEM bundle")
+		}
+		root, err := x509.ParseCertificate(block.Bytes)
+		if err != nil || !root.IsCA || !root.BasicConstraintsValid || root.KeyUsage&x509.KeyUsageCertSign == 0 {
+			return false, errors.New("server trust bundle contains a non-CA certificate")
+		}
+		pool.AddCert(root)
+		count++
+		remaining = rest
+	}
+	return count > 0, nil
 }
 
 func allowsClientAuth(usages []x509.ExtKeyUsage) bool {

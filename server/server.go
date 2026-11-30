@@ -53,6 +53,7 @@ const (
 	maxServerCertificatePEM = 64 << 10
 	maxServerPrivateKeyPEM  = 64 << 10
 	maxClientCAPEM          = 1 << 20
+	maxRevokedClientSerials = 10000
 )
 
 type Principal struct {
@@ -219,6 +220,9 @@ func (s *Server) ReloadTLS(serverCertFile, serverKeyFile, clientCAFile string, r
 }
 
 func loadTLSState(serverCertFile, serverKeyFile, clientCAFile string, revokedClientSerials []string) (*tlsState, error) {
+	if len(revokedClientSerials) > maxRevokedClientSerials {
+		return nil, errors.New("NekoDB client certificate revocation list exceeds its limit")
+	}
 	certificatePEM, err := securefile.ReadBounded(serverCertFile, maxServerCertificatePEM)
 	if err != nil {
 		return nil, errors.New("unable to load NekoDB server certificate")
@@ -235,7 +239,8 @@ func loadTLSState(serverCertFile, serverKeyFile, clientCAFile string, revokedCli
 		return nil, errors.New("unable to load NekoDB server certificate")
 	}
 	leaf, err := x509.ParseCertificate(certificate.Certificate[0])
-	if err != nil || !time.Now().Before(leaf.NotAfter) || time.Now().Before(leaf.NotBefore) || !allowsServerAuth(leaf.ExtKeyUsage) {
+	now := time.Now()
+	if err != nil || !now.Before(leaf.NotAfter) || now.Before(leaf.NotBefore) || !allowsServerAuth(leaf.ExtKeyUsage) {
 		return nil, errors.New("NekoDB server certificate is not currently valid for server authentication")
 	}
 	certificate.Leaf = leaf

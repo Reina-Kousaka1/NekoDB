@@ -327,6 +327,9 @@ established session is required.
 Certificate, private-key, and CA files are opened as bounded regular files
 without following final-component symlinks or Windows reparse points. Their
 respective PEM limits are 64 KiB, 64 KiB, and 1 MiB.
+Client CA bundles are limited to 128 CA roots, and the client certificate is
+checked for current validity, client-auth EKU, and a valid application URI SAN
+before it is installed. Server revocation lists are capped at 10,000 serials.
 
 For CA rollover, first load an overlap bundle containing old and new roots,
 issue and deploy replacement client certificates, then load a bundle containing

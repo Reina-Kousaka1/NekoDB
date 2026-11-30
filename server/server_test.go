@@ -1052,6 +1052,12 @@ func TestReloadTLSPublishesVerifiedIdentityAndKeepsOldStateOnFailure(t *testing.
 	if err := requestHealth("client-before-rotation"); err != nil {
 		t.Fatalf("initial official client request: %v", err)
 	}
+	if err := database.ReloadTLS(certs.serverCert, certs.clientCert, certs.clientKey); err == nil {
+		t.Fatal("non-CA server trust file was accepted by the client")
+	}
+	if err := requestHealth("client-after-rejected-rotation"); err != nil {
+		t.Fatalf("failed client reload replaced the active TLS identity: %v", err)
+	}
 
 	serverLeaf := func() *x509.Certificate {
 		t.Helper()
