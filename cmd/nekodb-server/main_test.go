@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Reina-Kousaka1/NekoDB/client"
+	"github.com/Reina-Kousaka1/NekoDB/internal/keyconfig"
 	protocol "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 	"github.com/Reina-Kousaka1/NekoDB/server"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
@@ -40,9 +41,12 @@ func TestConfiguredDaemonLifecycleUsesAuthenticatedProtocol(t *testing.T) {
 		cert.URIs = []*url.URL{identity}
 		cert.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
 	})
-	keyPath := filepath.Join(dir, "master.key")
+	keyringDirectory := filepath.Join(dir, "keyring")
+	if err := os.Mkdir(keyringDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	masterKey := make([]byte, 32)
-	if err := os.WriteFile(keyPath, masterKey, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(keyringDirectory, "runtime-1.key"), masterKey, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	policyPath := filepath.Join(dir, "principals.json")
@@ -65,7 +69,9 @@ func TestConfiguredDaemonLifecycleUsesAuthenticatedProtocol(t *testing.T) {
 	}
 	for name, value := range map[string]string{
 		"NEKODB_LISTEN_ADDRESS": address, "NEKODB_ALLOW_NON_LOOPBACK": "false",
-		"NEKODB_DATA_FILE": dataPath, "NEKODB_MASTER_KEY_FILE": keyPath,
+		"NEKODB_DATA_FILE": dataPath, "NEKODB_MASTER_KEY_FILE": "",
+		"NEKODB_KEYRING_DIRECTORY": keyringDirectory, "NEKODB_ACTIVE_KEY_ID": "runtime-1",
+		"NEKODB_LEGACY_KEY_ID":    "",
 		"NEKODB_SERVER_CERT_FILE": serverCert, "NEKODB_SERVER_KEY_FILE": serverKey,
 		"NEKODB_CLIENT_CA_FILE": caPath, "NEKODB_PRINCIPALS_FILE": policyPath,
 		"NEKODB_MAX_CONNECTIONS": "8", "NEKODB_REQUESTS_PER_MINUTE": "60",
@@ -208,15 +214,75 @@ func TestConfiguredDaemonLifecycleUsesAuthenticatedProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 	stopped = true
-	store, err := storage.Open(dataPath, masterKey)
+	keyring, err := keyconfig.Load(keyringDirectory, "runtime-1", "")
+	if err != nil {
+		t.Fatal("load runtime keyring after daemon shutdown:", err)
+	}
+	store, err := storage.OpenWithKeyring(dataPath, keyring)
 	if err != nil {
 		t.Fatalf("daemon did not leave a reopenable store: %v", err)
 	}
 	defer store.Close()
+	if store.KeyID() != "runtime-1" {
+		t.Fatalf("daemon-created store key ID = %q", store.KeyID())
+	}
 	stats, err := store.Stats()
 	if err != nil || !stats.Ready {
 		t.Fatalf("reopened daemon store stats=%+v err=%v", stats, err)
 	}
+}
+
+func TestStorageKeyMaterialSelectsAuthenticatedKeyForBackup(t *testing.T) {
+	directory := t.TempDir()
+	oldKey := make([]byte, 32)
+	oldKey[0] = 7
+	newKey := make([]byte, 32)
+	newKey[0] = 9
+	for name, key := range map[string][]byte{"old.key": oldKey, "new.key": newKey} {
+		if err := os.WriteFile(filepath.Join(directory, name), key, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacyRing, err := storage.NewKeyring("old", map[string][]byte{"old": oldKey}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(directory, "store.wal")
+	created, err := storage.OpenWithKeyring(path, legacyRing)
+	if err != nil {
+		t.Fatal("create source store:", err)
+	}
+	if err := created.Close(); err != nil {
+		t.Fatal("close source store:", err)
+	}
+	materialRing, err := keyconfig.Load(directory, "new", "")
+	if err != nil {
+		t.Fatal("load rotated keyring:", err)
+	}
+	opened, err := storage.OpenWithKeyring(path, materialRing)
+	if err != nil {
+		t.Fatal("open store with retained old key:", err)
+	}
+	defer opened.Close()
+	selected, err := (storageKeyMaterial{keyring: materialRing}).keyForStore(opened)
+	if err != nil {
+		t.Fatal("select backup key:", err)
+	}
+	defer clear(selected)
+	if !equalKey(selected, oldKey) {
+		t.Fatal("backup key did not match the authenticated store key ID")
+	}
+}
+
+func equalKey(left, right []byte) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	var difference byte
+	for index := range left {
+		difference |= left[index] ^ right[index]
+	}
+	return difference == 0
 }
 
 func protocolHealthRequest() protocol.Request {

@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Reina-Kousaka1/NekoDB/internal/keyconfig"
 	"github.com/Reina-Kousaka1/NekoDB/internal/securefile"
 	"github.com/Reina-Kousaka1/NekoDB/server"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
@@ -50,19 +51,27 @@ func runContextWithTLSReload(logger *slog.Logger, ctx context.Context, reloadSig
 	if logger == nil || ctx == nil {
 		return errors.New("NekoDB logger and process context are required")
 	}
-	cfg, dataPath, masterKey, err := loadConfig()
+	cfg, dataPath, keyMaterial, err := loadConfig()
 	if err != nil {
 		return err
 	}
-	backupConfig, err := loadBackupSchedule(dataPath, os.Getenv("NEKODB_MASTER_KEY_FILE"))
+	defer clear(keyMaterial.masterKey)
+	backupConfig, err := loadBackupSchedule(dataPath, keyMaterial.keyFile)
 	if err != nil {
-		clear(masterKey)
 		return err
 	}
-	store, err := storage.Open(dataPath, masterKey)
-	clear(masterKey)
+	store, err := keyMaterial.open(dataPath)
 	if err != nil {
 		return errors.New("unable to open NekoDB storage")
+	}
+	if backupConfig.directory != "" && keyMaterial.keyring != nil {
+		backupKey, keyErr := keyMaterial.keyForStore(store)
+		if keyErr != nil {
+			_ = store.Close()
+			return errors.New("unable to select the authenticated store key for scheduled backups")
+		}
+		backupConfig.masterKey = backupKey
+		defer clear(backupConfig.masterKey)
 	}
 	if backupConfig.compactThreshold > 0 {
 		stats, statsErr := store.Stats()
@@ -134,14 +143,39 @@ shutdown:
 	return nil
 }
 
-func loadConfig() (server.Config, string, []byte, error) {
+type storageKeyMaterial struct {
+	masterKey []byte
+	keyring   *storage.Keyring
+	keyFile   string
+	legacyID  string
+}
+
+func (m storageKeyMaterial) open(path string) (*storage.Store, error) {
+	if m.keyring != nil {
+		return storage.OpenWithKeyring(path, m.keyring)
+	}
+	return storage.Open(path, m.masterKey)
+}
+
+func (m storageKeyMaterial) keyForStore(store *storage.Store) ([]byte, error) {
+	if m.keyring == nil || store == nil {
+		return nil, storage.ErrInvalidKey
+	}
+	id := store.KeyID()
+	if id == "" {
+		id = m.legacyID
+	}
+	return m.keyring.KeyForID(id)
+}
+
+func loadConfig() (server.Config, string, storageKeyMaterial, error) {
 	cfg := server.DefaultConfig()
 	if value := os.Getenv("NEKODB_LISTEN_ADDRESS"); value != "" {
 		cfg.Address = value
 	}
 	allowRemote := os.Getenv("NEKODB_ALLOW_NON_LOOPBACK")
 	if allowRemote != "" && allowRemote != "true" && allowRemote != "false" {
-		return cfg, "", nil, errors.New("invalid non-loopback binding configuration")
+		return cfg, "", storageKeyMaterial{}, errors.New("invalid non-loopback binding configuration")
 	}
 	cfg.AllowNonLoopback = allowRemote == "true"
 	cfg.ServerCertFile = os.Getenv("NEKODB_SERVER_CERT_FILE")
@@ -149,65 +183,82 @@ func loadConfig() (server.Config, string, []byte, error) {
 	cfg.ClientCAFile = os.Getenv("NEKODB_CLIENT_CA_FILE")
 	for _, path := range []string{cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile} {
 		if !filepath.IsAbs(path) {
-			return cfg, "", nil, errors.New("TLS certificate paths must be absolute")
+			return cfg, "", storageKeyMaterial{}, errors.New("TLS certificate paths must be absolute")
 		}
 	}
 	if value := os.Getenv("NEKODB_MAX_CONNECTIONS"); value != "" {
 		parsed, err := strconv.Atoi(value)
 		if err != nil {
-			return cfg, "", nil, errors.New("invalid connection limit")
+			return cfg, "", storageKeyMaterial{}, errors.New("invalid connection limit")
 		}
 		cfg.MaxConnections = parsed
 	}
 	if value := os.Getenv("NEKODB_REQUESTS_PER_MINUTE"); value != "" {
 		parsed, err := strconv.Atoi(value)
 		if err != nil {
-			return cfg, "", nil, errors.New("invalid request rate limit")
+			return cfg, "", storageKeyMaterial{}, errors.New("invalid request rate limit")
 		}
 		cfg.RequestsPerMinute = parsed
 	}
 	if value := os.Getenv("NEKODB_DAILY_REWARD"); value != "" {
 		parsed, err := strconv.ParseInt(value, 10, 64)
 		if err != nil || parsed <= 0 {
-			return cfg, "", nil, errors.New("invalid daily reward configuration")
+			return cfg, "", storageKeyMaterial{}, errors.New("invalid daily reward configuration")
 		}
 		cfg.DailyReward = parsed
 	}
 	if value := os.Getenv("NEKODB_DAILY_COOLDOWN"); value != "" {
 		parsed, err := time.ParseDuration(value)
 		if err != nil || parsed < time.Millisecond || parsed > 365*24*time.Hour {
-			return cfg, "", nil, errors.New("invalid daily cooldown configuration")
+			return cfg, "", storageKeyMaterial{}, errors.New("invalid daily cooldown configuration")
 		}
 		cfg.DailyCooldown = parsed
 	}
 	revokedSerials, err := loadRevokedClientSerials()
 	if err != nil {
-		return cfg, "", nil, err
+		return cfg, "", storageKeyMaterial{}, err
 	}
 	cfg.RevokedClientSerials = revokedSerials
 	policyPath := os.Getenv("NEKODB_PRINCIPALS_FILE")
 	if !filepath.IsAbs(policyPath) {
-		return cfg, "", nil, errors.New("principal policy path must be absolute")
+		return cfg, "", storageKeyMaterial{}, errors.New("principal policy path must be absolute")
 	}
 	principals, err := loadPrincipals(policyPath)
 	if err != nil {
-		return cfg, "", nil, err
+		return cfg, "", storageKeyMaterial{}, err
 	}
 	cfg.Principals = principals
 	dataPath := os.Getenv("NEKODB_DATA_FILE")
 	if !filepath.IsAbs(dataPath) {
-		return cfg, "", nil, errors.New("database data path must be absolute")
+		return cfg, "", storageKeyMaterial{}, errors.New("database data path must be absolute")
 	}
 	keyPath := os.Getenv("NEKODB_MASTER_KEY_FILE")
+	keyringDirectory := os.Getenv("NEKODB_KEYRING_DIRECTORY")
+	activeKeyID := os.Getenv("NEKODB_ACTIVE_KEY_ID")
+	legacyKeyID := os.Getenv("NEKODB_LEGACY_KEY_ID")
+	if keyringDirectory != "" {
+		if keyPath != "" || !filepath.IsAbs(keyringDirectory) || activeKeyID == "" ||
+			strings.TrimSpace(activeKeyID) != activeKeyID || strings.TrimSpace(legacyKeyID) != legacyKeyID {
+			return cfg, "", storageKeyMaterial{}, errors.New("keyring mode requires an absolute keyring directory, an active key ID, and no single-key file")
+		}
+		keyring, keyErr := keyconfig.Load(keyringDirectory, activeKeyID, legacyKeyID)
+		if keyErr != nil {
+			return cfg, "", storageKeyMaterial{}, errors.New("NekoDB keyring is missing or invalid")
+		}
+		return cfg, dataPath, storageKeyMaterial{keyring: keyring, legacyID: legacyKeyID}, nil
+	}
+	if activeKeyID != "" || legacyKeyID != "" {
+		return cfg, "", storageKeyMaterial{}, errors.New("key IDs require NEKODB_KEYRING_DIRECTORY")
+	}
 	if !filepath.IsAbs(keyPath) {
-		return cfg, "", nil, errors.New("master key file path must be absolute")
+		return cfg, "", storageKeyMaterial{}, errors.New("master key file path must be absolute")
 	}
 	masterKey, err := securefile.ReadBounded(keyPath, 32)
 	if err != nil || len(masterKey) != 32 {
 		clear(masterKey)
-		return cfg, "", nil, errors.New("master key file is missing or invalid")
+		return cfg, "", storageKeyMaterial{}, errors.New("master key file is missing or invalid")
 	}
-	return cfg, dataPath, masterKey, nil
+	return cfg, dataPath, storageKeyMaterial{masterKey: masterKey, keyFile: keyPath}, nil
 }
 
 func loadRevokedClientSerials() ([]string, error) {

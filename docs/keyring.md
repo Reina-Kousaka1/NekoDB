@@ -20,13 +20,31 @@ under a separately supplied key and ID; it does not replace the source. Keep
 both key generations available until the destination has been opened and
 verified by the intended runtime.
 
-This is a storage-library capability, not yet a complete service-managed key
-rotation. The daemon and admin CLI still use `NEKODB_MASTER_KEY_FILE`; they do
-not load a multi-key directory or perform automated key activation. Operators
-must not point a daemon at a v4 store unless its configured key is the key
-identified in that store. A future service integration must load keys from
-protected files, bind configured IDs to them, preserve backup/recovery access,
-and test restart behavior before operational use.
+The daemon can load a bounded keyring from an existing protected directory:
+
+```text
+NEKODB_MASTER_KEY_FILE=
+NEKODB_KEYRING_DIRECTORY=/run/secrets/nekodb-keyring
+NEKODB_ACTIVE_KEY_ID=nekodb-2026-01
+NEKODB_LEGACY_KEY_ID=nekodb-2025-12
+```
+
+The directory contains files named `<key-id>.key`, each exactly 32 bytes.
+The active ID must have a matching key file. `NEKODB_LEGACY_KEY_ID` is
+optional and is used only for pre-v4 stores without an authenticated key ID.
+The daemon chooses the key named by the opened store header, fails closed if
+that key is absent, and uses the same selected key for scheduled backup and
+active-store compaction. It does not log IDs from key filenames or key bytes.
+The directory is read once at startup; changing its contents requires a
+controlled daemon restart. Keep the directory writable only by the secret
+provisioning mechanism and mount it read-only in containers.
+
+This is not automated key rotation. A rotation remains an offline procedure:
+keep both key files available, create and verify a new checkpoint/backup with
+the replacement key ID, reopen and verify the resulting generation, then
+perform a separately controlled store cutover and restart. The old key must be
+retained until backups and recovery procedures no longer need it. The admin
+CLI still takes one explicitly selected key file per operation.
 
 Key IDs do not prevent a complete local rollback of a store and its keyring.
 An independently protected trust anchor is still required for that threat.

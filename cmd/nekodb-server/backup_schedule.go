@@ -27,6 +27,7 @@ const (
 type backupScheduleConfig struct {
 	directory        string
 	keyFile          string
+	masterKey        []byte
 	interval         time.Duration
 	retain           int
 	compactThreshold int64
@@ -44,7 +45,7 @@ func loadBackupSchedule(dataPath, keyFile string) (backupScheduleConfig, error) 
 		}
 		return cfg, nil
 	}
-	if !filepath.IsAbs(directory) || !filepath.IsAbs(dataPath) || !filepath.IsAbs(keyFile) {
+	if !filepath.IsAbs(directory) || !filepath.IsAbs(dataPath) || (keyFile != "" && !filepath.IsAbs(keyFile)) {
 		return cfg, errors.New("scheduled backup paths must be absolute")
 	}
 	info, err := os.Lstat(directory)
@@ -110,8 +111,15 @@ func validateCompactThreshold(threshold int64, stats storage.Stats) error {
 
 func createScheduledBackup(store *storage.Store, cfg backupScheduleConfig, logger *slog.Logger) func() error {
 	return func() error {
-		masterKey, err := securefile.ReadBounded(cfg.keyFile, 32)
-		if err != nil || len(masterKey) != 32 {
+		masterKey := append([]byte(nil), cfg.masterKey...)
+		if len(masterKey) == 0 {
+			var err error
+			masterKey, err = securefile.ReadBounded(cfg.keyFile, 32)
+			if err != nil || len(masterKey) != 32 {
+				clear(masterKey)
+				return errors.New("configured backup key is unavailable")
+			}
+		} else if len(masterKey) != 32 {
 			clear(masterKey)
 			return errors.New("configured backup key is unavailable")
 		}

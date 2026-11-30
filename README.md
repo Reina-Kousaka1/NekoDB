@@ -120,9 +120,10 @@ overwriting an existing destination or printing key material. The offline
 while retaining the source store. It does not switch the running service or
 securely erase the old generation, and it does not preserve raw WAL frames.
 Review [`docs/key-migration.md`](docs/key-migration.md) before using it. The
-storage library also has authenticated key-ID headers and an in-memory keyring
-API; service and admin keyring-file integration remains pending. See
-[`docs/keyring.md`](docs/keyring.md).
+daemon can load authenticated storage keys from a bounded, read-only keyring
+directory; the offline admin CLI still accepts one selected key file per
+operation. Service-managed key activation and automated rotation remain
+unimplemented. See [`docs/keyring.md`](docs/keyring.md).
 
 `nekodb-admin backup --compact` creates an independently restorable compact
 backup. `nekodb-admin backup` without that flag retains the full encrypted WAL.
