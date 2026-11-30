@@ -490,7 +490,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
 	}
-	if req.Operation != "command-execute" && req.ModerationCaseNumber != 0 {
+	if req.Operation != "command-execute" && (req.ModerationCaseNumber != 0 || req.CareerAction != "" || req.CareerCode != "" || req.CareerActivity != "") {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
 	}
@@ -699,6 +699,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			DailyReward: definition.DailyReward, RewardAmount: definition.RewardAmount, CooldownMS: definition.CooldownMS,
 			Products: commandProducts(definition.Products), CalendarCommand: definition.CalendarCommand, Calendar: commandCalendar(definition.Calendar),
 			Transformations: commandTransformations(definition.Transformations), ResponseVariants: commandPersonaResponseVariants(definition.ResponseVariants),
+			CareerSwitchCooldownMS: definition.CareerSwitchCooldownMS, Careers: commandCareers(definition.Careers),
 			TranscriptRetentionMS: definition.TranscriptRetentionMS,
 			SocialCooldownMS:      definition.SocialCooldownMS,
 		})
@@ -723,7 +724,8 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		result, err := s.commands.Execute(command.Invocation{ApplicationID: appID, Namespace: req.Namespace,
 			Name: req.Command, GuildID: req.GuildID, UserID: req.UserID, RecipientID: req.RecipientID, ItemID: req.ItemID,
 			Slot: req.Slot, PresetAction: req.PresetAction, PresetName: req.PresetName, TransformationAction: req.TransformationAction,
-			SocialAction:      req.SocialAction,
+			SocialAction: req.SocialAction,
+			CareerAction: req.CareerAction, CareerCode: req.CareerCode, CareerActivity: req.CareerActivity,
 			PurchaseReference: req.PurchaseReference,
 			BankAction:        req.BankAction, Amount: req.Amount, ModerationAction: req.ModerationAction, ModerationPhase: req.ModerationPhase,
 			ModerationOutcome: req.ModerationOutcome, ModerationCaseNumber: req.ModerationCaseNumber, TargetID: req.TargetID,
@@ -743,6 +745,10 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				response.Code, response.Message = "DISABLED", "command is disabled"
 			case errors.Is(err, economy.ErrCooldown):
 				response.Code, response.Message = "COOLDOWN", "economy reward is on cooldown"
+			case errors.Is(err, economy.ErrCareerNotSelected):
+				response.Code, response.Message = "CAREER_NOT_SELECTED", "a career must be selected before practice"
+			case errors.Is(err, economy.ErrCareerNotFound):
+				response.Code, response.Message = "CAREER_NOT_FOUND", "career or activity is not configured"
 			case errors.Is(err, economy.ErrInsufficient):
 				response.Code, response.Message = "INSUFFICIENT_FUNDS", "wallet balance is insufficient"
 			case errors.Is(err, economy.ErrItemNotFound):
@@ -814,6 +820,16 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			response.CommandResult.SocialAction = &v1.SocialActionResult{GuildID: result.SocialAction.GuildID,
 				ActorID: result.SocialAction.ActorID, RecipientID: result.SocialAction.RecipientID,
 				Action: result.SocialAction.Action, OccurredAt: result.SocialAction.OccurredAt}
+		}
+		if result.CareerProfile != nil {
+			response.CommandResult.CareerProfile = careerProfileToProtocol(result.CareerProfile)
+		}
+		if result.Career != nil {
+			item := result.Career
+			response.CommandResult.Career = &v1.CareerResult{GuildID: item.GuildID, UserID: item.UserID,
+				CareerCode: item.CareerCode, CareerName: item.CareerName, ActionCode: item.ActionCode, ActionName: item.ActionName,
+				ExperienceAwarded: item.ExperienceAwarded, ExperienceTotal: item.ExperienceTotal, Level: item.Level,
+				Reward: item.Reward, Balance: item.Balance, CompletedAt: item.CompletedAt, DefinitionVersion: item.DefinitionVersion}
 		}
 		if result.ActiveCollection != nil {
 			active := result.ActiveCollection
@@ -1773,7 +1789,7 @@ func validEconomyTransferRequest(req v1.Request) bool {
 
 func validCommandRegistration(req v1.Request) bool {
 	return appIDPattern.MatchString(req.TargetApplicationID) && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) &&
-		req.TransformationAction == "" && req.SocialAction == "" &&
+		req.TransformationAction == "" && req.SocialAction == "" && req.CareerAction == "" && req.CareerCode == "" && req.CareerActivity == "" &&
 		req.ItemID == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && req.Key == "" && req.GuildID == "" && req.UserID == "" && req.RecipientID == "" && req.Amount == 0 &&
 		req.ModerationAction == "" && req.TargetID == "" && req.Reason == "" && req.DurationMS == 0 && req.PurgeLimit == 0 &&
 		req.ModerationPhase == "" && req.ModerationOutcome == "" && req.ModmailDelivery == nil && req.ModmailClaimID == "" &&
@@ -1795,7 +1811,7 @@ func validCommandExecution(req v1.Request) bool {
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
 		validModerationPhase && validModerationOutcome && validModerationCaseNumber && len(req.BankAction) <= 8 && len(req.ModerationAction) <= 32 && len(req.TargetID) <= 64 &&
 		len(req.Reason) <= 512 && req.DurationMS >= 0 && req.DurationMS <= int64((28*24*time.Hour)/time.Millisecond) && req.PurgeLimit >= 0 && req.PurgeLimit <= 100 &&
-		validSocialAction &&
+		validSocialAction && len(req.CareerAction) <= 16 && len(req.CareerCode) <= 24 && len(req.CareerActivity) <= 24 &&
 		(req.ModmailAction == "" || req.ModmailAction == "get" || req.ModmailAction == "receive" || req.ModmailAction == "assign" ||
 			req.ModmailAction == "release" || req.ModmailAction == "close" || req.ModmailAction == "reopen" || req.ModmailAction == "append" ||
 			req.ModmailAction == "read" || req.ModmailAction == "prune" || req.ModmailAction == "enqueue" || req.ModmailAction == "claim" ||
@@ -1813,6 +1829,39 @@ func commandTransformations(values []v1.TransformationVariant) []command.Transfo
 	result := make([]command.TransformationVariant, len(values))
 	for i, value := range values {
 		result[i] = command.TransformationVariant{ID: value.ID, Name: value.Name, Ears: value.Ears, Tail: value.Tail, Outfit: value.Outfit}
+	}
+	return result
+}
+
+func commandCareers(values []v1.CareerTrack) []command.CareerTrack {
+	if len(values) == 0 {
+		return nil
+	}
+	result := make([]command.CareerTrack, len(values))
+	for i, track := range values {
+		result[i] = command.CareerTrack{Code: track.Code, Name: track.Name, Actions: make([]command.CareerAction, len(track.Actions))}
+		for j, action := range track.Actions {
+			result[i].Actions[j] = command.CareerAction{Code: action.Code, Name: action.Name,
+				Experience: action.Experience, Reward: action.Reward, CooldownMS: action.CooldownMS}
+		}
+	}
+	return result
+}
+
+func careerProfileToProtocol(profile *economy.CareerProfile) *v1.CareerProfile {
+	if profile == nil {
+		return nil
+	}
+	result := &v1.CareerProfile{GuildID: profile.GuildID, UserID: profile.UserID, SelectedCode: profile.SelectedCode,
+		SelectedAt: profile.SelectedAt, SwitchReadyAt: profile.SwitchReadyAt, Careers: make([]v1.CareerProgress, len(profile.Careers))}
+	for i, track := range profile.Careers {
+		result.Careers[i] = v1.CareerProgress{Code: track.Code, Name: track.Name, Experience: track.Experience,
+			Level: track.Level, Selected: track.Selected, Actions: make([]v1.CareerActionProgress, len(track.Actions))}
+		for j, action := range track.Actions {
+			result.Careers[i].Actions[j] = v1.CareerActionProgress{Code: action.Code, Name: action.Name,
+				Experience: action.Experience, Reward: action.Reward, CooldownMS: action.Cooldown.Milliseconds(),
+				CooldownRemainingMS: action.CooldownRemaining.Milliseconds(), Available: action.Available}
+		}
 	}
 	return result
 }

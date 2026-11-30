@@ -562,3 +562,21 @@ and `command_result.modmail_affected` for bounded recovery/pruning counts. Do no
 expose claimed payloads through public commands or logs. See
 [`modmail-delivery-outbox.md`](modmail-delivery-outbox.md) for the operational
 contract.
+
+## Career progression
+
+The `economy.career.v1` command defines at most three guild-scoped career
+tracks, with at most eight practice actions per track. Each action configures
+positive career XP, a non-negative Royal Ribbons reward, and an independent
+cooldown of 1 minute to 365 days. Selection switching has a separate bounded
+cooldown. Career XP uses the documented level formula from global XP, but
+career totals remain separate from global profile XP. A practice operation
+atomically records career XP, the wallet credit, the wallet ledger entry when
+the reward is non-zero, the cooldown, and its idempotency receipt. Selection
+and practice mutations require a stable idempotency key. State is isolated by
+application, namespace, guild, and Discord user. `command-execute` carries
+`career_action` (`profile`, `select`, or `practice`), plus `career_code` or
+`career_activity` as required. Responses use typed career profile and result
+objects; cooldown durations are represented in milliseconds. Career tracks are
+data-only configuration. Unlock trees, cross-server progression, and
+legacy-specific level rewards are not included.

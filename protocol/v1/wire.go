@@ -70,6 +70,9 @@ type Request struct {
 	ModmailChannelID        string                  `json:"modmail_channel_id,omitempty"`
 	ModmailChannelMessageID string                  `json:"modmail_channel_message_id,omitempty"`
 	SocialAction            string                  `json:"social_action,omitempty"`
+	CareerAction            string                  `json:"career_action,omitempty"`
+	CareerCode              string                  `json:"career_code,omitempty"`
+	CareerActivity          string                  `json:"career_activity,omitempty"`
 	TargetID                string                  `json:"target_id,omitempty"`
 	Reason                  string                  `json:"reason,omitempty"`
 	DurationMS              int64                   `json:"duration_ms,omitempty"`
@@ -154,20 +157,38 @@ type SortedSetEntry struct {
 // CommandDefinition is the bounded, data-only command schema accepted by the
 // native command engine. Its Kind must match a compiled operation.
 type CommandDefinition struct {
-	Name                  string                   `json:"name"`
-	Version               uint64                   `json:"version"`
-	Kind                  string                   `json:"kind"`
-	Enabled               bool                     `json:"enabled"`
-	DailyReward           int64                    `json:"daily_reward,omitempty"`
-	RewardAmount          int64                    `json:"reward_amount,omitempty"`
-	CooldownMS            int64                    `json:"cooldown_ms,omitempty"`
-	Products              []CatalogProduct         `json:"products,omitempty"`
-	CalendarCommand       string                   `json:"calendar_command,omitempty"`
-	Calendar              *FashionCalendar         `json:"calendar,omitempty"`
-	Transformations       []TransformationVariant  `json:"transformations,omitempty"`
-	ResponseVariants      []PersonaResponseVariant `json:"response_variants,omitempty"`
-	TranscriptRetentionMS int64                    `json:"transcript_retention_ms,omitempty"`
-	SocialCooldownMS      int64                    `json:"social_cooldown_ms,omitempty"`
+	Name                   string                   `json:"name"`
+	Version                uint64                   `json:"version"`
+	Kind                   string                   `json:"kind"`
+	Enabled                bool                     `json:"enabled"`
+	DailyReward            int64                    `json:"daily_reward,omitempty"`
+	RewardAmount           int64                    `json:"reward_amount,omitempty"`
+	CooldownMS             int64                    `json:"cooldown_ms,omitempty"`
+	Products               []CatalogProduct         `json:"products,omitempty"`
+	CalendarCommand        string                   `json:"calendar_command,omitempty"`
+	Calendar               *FashionCalendar         `json:"calendar,omitempty"`
+	Transformations        []TransformationVariant  `json:"transformations,omitempty"`
+	ResponseVariants       []PersonaResponseVariant `json:"response_variants,omitempty"`
+	TranscriptRetentionMS  int64                    `json:"transcript_retention_ms,omitempty"`
+	SocialCooldownMS       int64                    `json:"social_cooldown_ms,omitempty"`
+	CareerSwitchCooldownMS int64                    `json:"career_switch_cooldown_ms,omitempty"`
+	Careers                []CareerTrack            `json:"careers,omitempty"`
+}
+
+// CareerTrack is a bounded career path accepted by the typed command engine.
+type CareerTrack struct {
+	Code    string         `json:"code"`
+	Name    string         `json:"name"`
+	Actions []CareerAction `json:"actions"`
+}
+
+// CareerAction defines one configured career activity.
+type CareerAction struct {
+	Code       string `json:"code"`
+	Name       string `json:"name"`
+	Experience int64  `json:"experience"`
+	Reward     int64  `json:"reward"`
+	CooldownMS int64  `json:"cooldown_ms"`
 }
 
 type TransformationVariant struct {
@@ -313,7 +334,57 @@ type CommandResult struct {
 	ModmailAffected      int                    `json:"modmail_affected,omitempty"`
 	SocialConsent        *SocialConsentResult   `json:"social_consent,omitempty"`
 	SocialAction         *SocialActionResult    `json:"social_action,omitempty"`
+	CareerProfile        *CareerProfile         `json:"career_profile,omitempty"`
+	Career               *CareerResult          `json:"career,omitempty"`
 	PersonaResponse      string                 `json:"persona_response,omitempty"`
+}
+
+// CareerProfile is a consistent guild-scoped view of configured career progress.
+type CareerProfile struct {
+	GuildID       string           `json:"guild_id"`
+	UserID        string           `json:"user_id"`
+	SelectedCode  string           `json:"selected_code,omitempty"`
+	SelectedAt    time.Time        `json:"selected_at,omitempty"`
+	SwitchReadyAt time.Time        `json:"switch_ready_at,omitempty"`
+	Careers       []CareerProgress `json:"careers"`
+}
+
+// CareerProgress reports one career and its available activities.
+type CareerProgress struct {
+	Code       string                 `json:"code"`
+	Name       string                 `json:"name"`
+	Experience int64                  `json:"experience"`
+	Level      uint64                 `json:"level"`
+	Selected   bool                   `json:"selected"`
+	Actions    []CareerActionProgress `json:"actions"`
+}
+
+// CareerActionProgress reports an activity's configured reward and cooldown.
+type CareerActionProgress struct {
+	Code                string `json:"code"`
+	Name                string `json:"name"`
+	Experience          int64  `json:"experience"`
+	Reward              int64  `json:"reward"`
+	CooldownMS          int64  `json:"cooldown_ms"`
+	CooldownRemainingMS int64  `json:"cooldown_remaining_ms,omitempty"`
+	Available           bool   `json:"available"`
+}
+
+// CareerResult is the committed result of selecting a career or practicing.
+type CareerResult struct {
+	GuildID           string    `json:"guild_id"`
+	UserID            string    `json:"user_id"`
+	CareerCode        string    `json:"career_code"`
+	CareerName        string    `json:"career_name"`
+	ActionCode        string    `json:"action_code,omitempty"`
+	ActionName        string    `json:"action_name,omitempty"`
+	ExperienceAwarded int64     `json:"experience_awarded,omitempty"`
+	ExperienceTotal   int64     `json:"experience_total,omitempty"`
+	Level             uint64    `json:"level"`
+	Reward            int64     `json:"reward,omitempty"`
+	Balance           int64     `json:"balance,omitempty"`
+	CompletedAt       time.Time `json:"completed_at"`
+	DefinitionVersion uint64    `json:"definition_version"`
 }
 
 type SocialConsentResult struct {
@@ -692,7 +763,7 @@ func ValidateRequest(req Request) error {
 		len(req.ModerationAction) > 32 || len(req.ModerationPhase) > 16 || len(req.ModerationOutcome) > 16 || len(req.AutoModAction) > 24 || len(req.ModmailAction) > 24 ||
 		len(req.ModmailMessageID) > maxIDBytes || len(req.ModmailDirection) > 16 || len(req.ModmailContent) > 12<<10 || len(req.ModmailCursor) > maxKeyBytes ||
 		len(req.ModmailClaimID) > 64 || len(req.ModmailChannelID) > maxIDBytes || len(req.ModmailChannelMessageID) > maxIDBytes ||
-		len(req.SocialAction) > 16 ||
+		len(req.SocialAction) > 16 || len(req.CareerAction) > 16 || len(req.CareerCode) > 24 || len(req.CareerActivity) > 24 ||
 		len(req.TargetID) > maxNameBytes || len(req.Reason) > 512 || req.DurationMS < 0 ||
 		req.PurgeLimit < 0 || req.PurgeLimit > 100 ||
 		len(req.Value) > maxValueBytes || len(req.IdempotencyKey) > maxIDBytes {

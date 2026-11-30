@@ -1,0 +1,168 @@
+package economy
+
+import (
+	"errors"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Reina-Kousaka1/NekoDB/storage"
+)
+
+func careerTestConfig() CareerConfig {
+	return CareerConfig{DefinitionVersion: 1, SwitchCooldown: 24 * time.Hour, Tracks: []CareerTrackConfig{
+		{Code: "ballet", Name: "Ballet", Actions: []CareerActionConfig{{Code: "class", Name: "Ballet class", Experience: 10, Reward: 20, Cooldown: time.Hour}}},
+		{Code: "volleyball", Name: "Volleyball", Actions: []CareerActionConfig{{Code: "practice", Name: "Court practice", Experience: 12, Reward: 15, Cooldown: time.Hour}}},
+		{Code: "cheer", Name: "Cheer", Actions: []CareerActionConfig{{Code: "practice", Name: "Squad practice", Experience: 8, Reward: 10, Cooldown: time.Hour}}},
+	}}
+}
+
+func TestCareerSelectionPracticeReplayGuildIsolationAndRestore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "career.wal")
+	key := []byte("0123456789abcdef0123456789abcdef")
+	store, err := storage.Open(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	engine, err := NewScopedWithClock(store, DailyConfig{Reward: 1, Cooldown: time.Minute}, "nekotori\x00economy", clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := careerTestConfig()
+	selected, err := engine.SelectCareer("guild-1", "member-1", "ballet", "select-1", cfg)
+	if err != nil || selected.CareerCode != "ballet" || selected.DefinitionVersion != 1 {
+		t.Fatalf("select career=%+v err=%v", selected, err)
+	}
+	replayedSelection, err := engine.SelectCareer("guild-1", "member-1", "ballet", "select-1", cfg)
+	if err != nil || !replayedSelection.Duplicate || replayedSelection.CompletedAt != selected.CompletedAt {
+		t.Fatalf("selection replay=%+v err=%v", replayedSelection, err)
+	}
+	first, err := engine.PracticeCareer("guild-1", "member-1", "class", "practice-1", cfg)
+	if err != nil || first.ExperienceTotal != 10 || first.Reward != 20 || first.Balance != 20 || first.Level != 1 {
+		t.Fatalf("practice result=%+v err=%v", first, err)
+	}
+	replay, err := engine.PracticeCareer("guild-1", "member-1", "class", "practice-1", cfg)
+	if err != nil || !replay.Duplicate || replay.Balance != first.Balance || replay.ExperienceTotal != first.ExperienceTotal {
+		t.Fatalf("practice replay=%+v err=%v", replay, err)
+	}
+	if _, err := engine.PracticeCareer("guild-1", "member-1", "class", "practice-2", cfg); !errors.Is(err, ErrCooldown) {
+		t.Fatalf("practice cooldown=%v", err)
+	}
+	if _, err := engine.SelectCareer("guild-1", "member-1", "cheer", "select-2", cfg); !errors.Is(err, ErrCooldown) {
+		t.Fatalf("career switch cooldown=%v", err)
+	}
+	profile, err := engine.CareerSnapshot("guild-1", "member-1", cfg)
+	if err != nil || profile.SelectedCode != "ballet" || len(profile.Careers) != 3 || profile.Careers[0].Experience != 10 ||
+		profile.Careers[0].Actions[0].CooldownRemaining.Round(time.Second) != time.Hour {
+		t.Fatalf("career profile=%+v err=%v", profile, err)
+	}
+	otherGuild, err := engine.CareerSnapshot("guild-2", "member-1", cfg)
+	if err != nil || otherGuild.SelectedCode != "" || otherGuild.Careers[0].Experience != 0 {
+		t.Fatalf("cross-guild profile=%+v err=%v", otherGuild, err)
+	}
+	if report, err := engine.ReconcileWallet("guild-1", "member-1"); err != nil || !report.Consistent || report.LedgerEntries != 1 {
+		t.Fatalf("career wallet ledger=%+v err=%v", report, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = storage.Open(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	engine, err = NewScopedWithClock(store, DailyConfig{Reward: 1, Cooldown: time.Minute}, "nekotori\x00economy", clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := engine.CareerSnapshot("guild-1", "member-1", cfg)
+	if err != nil || restored.SelectedCode != "ballet" || restored.Careers[0].Experience != 10 ||
+		restored.Careers[0].Actions[0].CooldownRemaining != profile.Careers[0].Actions[0].CooldownRemaining {
+		t.Fatalf("restored career state=%+v err=%v", restored, err)
+	}
+	now = now.Add(24 * time.Hour)
+	switched, err := engine.SelectCareer("guild-1", "member-1", "volleyball", "select-3", cfg)
+	if err != nil || switched.CareerCode != "volleyball" {
+		t.Fatalf("career switch after cooldown=%+v err=%v", switched, err)
+	}
+}
+
+func TestConcurrentCareerPracticeWithSameIdempotencyKeyCreditsOnce(t *testing.T) {
+	store, err := storage.Open(filepath.Join(t.TempDir(), "career-concurrent.wal"), []byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	engine, err := NewScopedWithClock(store, DailyConfig{Reward: 1, Cooldown: time.Minute}, "nekotori\x00economy", func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := careerTestConfig()
+	if _, err := engine.SelectCareer("guild-1", "member-1", "ballet", "select-concurrent", cfg); err != nil {
+		t.Fatal(err)
+	}
+	const attempts = 16
+	results := make(chan CareerResult, attempts)
+	errs := make(chan error, attempts)
+	var wait sync.WaitGroup
+	for i := 0; i < attempts; i++ {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			result, practiceErr := engine.PracticeCareer("guild-1", "member-1", "class", "same-practice", cfg)
+			results <- result
+			errs <- practiceErr
+		}()
+	}
+	wait.Wait()
+	close(results)
+	close(errs)
+	newClaims := 0
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent career practice: %v", err)
+		}
+	}
+	for result := range results {
+		if result.Reward != 20 || result.ExperienceTotal != 10 || result.Balance != 20 {
+			t.Fatalf("concurrent result=%+v", result)
+		}
+		if !result.Duplicate {
+			newClaims++
+		}
+	}
+	if newClaims != 1 {
+		t.Fatalf("new career claims=%d, want exactly one", newClaims)
+	}
+	profile, err := engine.CareerSnapshot("guild-1", "member-1", cfg)
+	if err != nil || profile.Careers[0].Experience != 10 {
+		t.Fatalf("concurrent profile=%+v err=%v", profile, err)
+	}
+}
+
+func TestCareerConfigurationRejectsUnsafeAndUnboundedValues(t *testing.T) {
+	config := careerTestConfig()
+	if err := ValidateCareerConfig(config); err != nil {
+		t.Fatalf("valid config rejected: %v", err)
+	}
+	invalid := careerTestConfig()
+	invalid.Tracks[0].Name = "@everyone"
+	if err := ValidateCareerConfig(invalid); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("unsafe career mention accepted: %v", err)
+	}
+	invalid = careerTestConfig()
+	invalid.Tracks[0].Actions[0].Cooldown = 30 * time.Second
+	if err := ValidateCareerConfig(invalid); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("unbounded practice rate accepted: %v", err)
+	}
+	invalid = careerTestConfig()
+	invalid.Tracks[1].Code = invalid.Tracks[0].Code
+	if err := ValidateCareerConfig(invalid); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("duplicate career code accepted: %v", err)
+	}
+}

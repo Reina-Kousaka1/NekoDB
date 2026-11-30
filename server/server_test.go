@@ -388,6 +388,55 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 			t.Fatalf("register %s: %v", definition.Name, err)
 		}
 	}
+	careerDefinition := v1.CommandDefinition{Name: "career", Version: 1, Kind: "economy.career.v1", Enabled: true,
+		CareerSwitchCooldownMS: int64(24 * time.Hour / time.Millisecond), Careers: []v1.CareerTrack{
+			{Code: "ballet", Name: "Ballet", Actions: []v1.CareerAction{{Code: "class", Name: "Ballet class", Experience: 10, Reward: 20, CooldownMS: 60_000}}},
+			{Code: "volleyball", Name: "Volleyball", Actions: []v1.CareerAction{{Code: "court-practice", Name: "Court practice", Experience: 12, Reward: 15, CooldownMS: 60_000}}},
+			{Code: "cheer", Name: "Cheer", Actions: []v1.CareerAction{{Code: "squad-practice", Name: "Squad practice", Experience: 8, Reward: 10, CooldownMS: 60_000}}},
+		}}
+	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", careerDefinition); err != nil {
+		t.Fatalf("register career command over mTLS: %v", err)
+	}
+	careerCall := func(request v1.Request) v1.Response {
+		request.Version, request.Operation, request.Command, request.Namespace = v1.Version, "command-execute", "career", "test"
+		if request.GuildID == "" {
+			request.GuildID = "guild-career"
+		}
+		if request.UserID == "" {
+			request.UserID = "user-career"
+		}
+		response, callErr := db.Do(ctx, request)
+		if callErr != nil {
+			t.Fatalf("career protocol request failed: %v", callErr)
+		}
+		return response
+	}
+	careerProfile := careerCall(v1.Request{RequestID: "career-profile", CareerAction: "profile"})
+	if !careerProfile.OK || careerProfile.CommandResult == nil || careerProfile.CommandResult.CareerProfile == nil ||
+		len(careerProfile.CommandResult.CareerProfile.Careers) != 3 {
+		t.Fatalf("career profile over mTLS=%+v", careerProfile)
+	}
+	careerSelected := careerCall(v1.Request{RequestID: "career-select", CareerAction: "select", CareerCode: "ballet", IdempotencyKey: "career-select"})
+	if !careerSelected.OK || careerSelected.CommandResult == nil || careerSelected.CommandResult.Career == nil ||
+		careerSelected.CommandResult.Career.CareerCode != "ballet" {
+		t.Fatalf("career selection over mTLS=%+v", careerSelected)
+	}
+	careerPracticeRequest := v1.Request{RequestID: "career-practice", CareerAction: "practice", CareerActivity: "class", IdempotencyKey: "career-practice"}
+	careerPractice := careerCall(careerPracticeRequest)
+	if !careerPractice.OK || careerPractice.CommandResult == nil || careerPractice.CommandResult.Career == nil ||
+		careerPractice.CommandResult.Career.Balance != 20 || careerPractice.CommandResult.Career.ExperienceTotal != 10 {
+		t.Fatalf("career practice over mTLS=%+v", careerPractice)
+	}
+	careerPracticeReplay := careerCall(careerPracticeRequest)
+	if !careerPracticeReplay.OK || careerPracticeReplay.CommandResult == nil || !careerPracticeReplay.CommandResult.Duplicate ||
+		careerPracticeReplay.CommandResult.Career == nil || careerPracticeReplay.CommandResult.Career.Balance != 20 {
+		t.Fatalf("career practice replay over mTLS=%+v", careerPracticeReplay)
+	}
+	otherGuildCareer := careerCall(v1.Request{RequestID: "career-other-guild", GuildID: "guild-other", CareerAction: "profile"})
+	if !otherGuildCareer.OK || otherGuildCareer.CommandResult == nil || otherGuildCareer.CommandResult.CareerProfile == nil ||
+		otherGuildCareer.CommandResult.CareerProfile.SelectedCode != "" {
+		t.Fatalf("career state leaked across guilds: %+v", otherGuildCareer)
+	}
 	personaRequest := v1.Request{Version: v1.Version, RequestID: "persona-message-100", Operation: "command-execute",
 		Command: "persona-mention", Namespace: "test", GuildID: "guild-command", UserID: "user-command", ResponseContext: "mention"}
 	personaResponse, err := db.Do(ctx, personaRequest)

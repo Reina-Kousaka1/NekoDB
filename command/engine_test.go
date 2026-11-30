@@ -47,6 +47,9 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 			Products: []Product{{ID: "moon-bow", Name: "Moon Bow", Slot: "head"}}},
 		{Name: "refund", Version: 1, Kind: KindRefund, Enabled: true},
 		{Name: "experience", Version: 1, Kind: KindExperience, Enabled: true, RewardAmount: 10, CooldownMS: 60000},
+		{Name: "career", Version: 1, Kind: KindCareer, Enabled: true, CareerSwitchCooldownMS: 86400000,
+			Careers: []CareerTrack{{Code: "ballet", Name: "Ballet", Actions: []CareerAction{{Code: "class", Name: "Ballet class",
+				Experience: 10, Reward: 20, CooldownMS: 3600000}}}}},
 		{Name: "pay", Version: 1, Kind: KindTransfer, Enabled: true},
 		{Name: "bank", Version: 1, Kind: KindBank, Enabled: true},
 		{Name: "moderation-case", Version: 1, Kind: KindModerationCase, Enabled: true},
@@ -83,6 +86,8 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 			RewardOutcomes: []RewardOutcome{{ID: "unexpected", Name: "Unexpected", Amount: 1, Weight: 1}}},
 		{Name: "experience", Version: 1, Kind: KindExperience, Enabled: true, RewardAmount: 0, CooldownMS: 60000},
 		{Name: "experience", Version: 1, Kind: KindExperience, Enabled: true, RewardAmount: 10, CooldownMS: 59999},
+		{Name: "career", Version: 1, Kind: KindCareer, Enabled: true, CareerSwitchCooldownMS: 60000,
+			Careers: []CareerTrack{{Code: "ballet", Name: "@everyone", Actions: []CareerAction{{Code: "class", Name: "Class", Experience: 10, Reward: 1, CooldownMS: 60000}}}}},
 		{Name: "social", Version: 1, Kind: KindSocial, Enabled: true},
 		{Name: "social", Version: 1, Kind: KindSocial, Enabled: true, SocialCooldownMS: int64(25 * time.Hour / time.Millisecond)},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "limited", Name: "Limited Item", Price: 1, StockLimit: -1}}},
@@ -889,6 +894,72 @@ func TestConfiguredExperienceCommandAwardsIdempotentlyAndReportsProfile(t *testi
 		GuildID: "guild", UserID: "member"})
 	if err != nil || profile.Profile == nil || profile.Profile.Experience != 10 || profile.Profile.Level != 1 {
 		t.Fatalf("XP profile command=%+v err=%v", profile, err)
+	}
+}
+
+func TestConfiguredCareerCommandIsGuildScopedAtomicAndIdempotent(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "career-command.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	engine.now = func() time.Time { return now }
+	definition := Definition{Name: "career", Version: 1, Kind: KindCareer, Enabled: true,
+		CareerSwitchCooldownMS: int64(24 * time.Hour / time.Millisecond),
+		Careers: []CareerTrack{
+			{Code: "ballet", Name: "Ballet", Actions: []CareerAction{{Code: "class", Name: "Ballet class",
+				Experience: 10, Reward: 20, CooldownMS: int64(time.Hour / time.Millisecond)}}},
+			{Code: "volleyball", Name: "Volleyball", Actions: []CareerAction{{Code: "practice", Name: "Court practice",
+				Experience: 12, Reward: 15, CooldownMS: int64(time.Hour / time.Millisecond)}}},
+			{Code: "cheer", Name: "Cheer", Actions: []CareerAction{{Code: "practice", Name: "Squad practice",
+				Experience: 8, Reward: 10, CooldownMS: int64(time.Hour / time.Millisecond)}}},
+		}}
+	if _, err := engine.PutDefinition("nekotori", "economy", definition); err != nil {
+		t.Fatal(err)
+	}
+	base := Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "career", GuildID: "guild-1", UserID: "member-1"}
+	profileInvocation := base
+	profileInvocation.CareerAction = "profile"
+	profile, err := engine.Execute(profileInvocation)
+	if err != nil || profile.CareerProfile == nil || len(profile.CareerProfile.Careers) != 3 || profile.CareerProfile.SelectedCode != "" {
+		t.Fatalf("initial career profile=%+v err=%v", profile, err)
+	}
+	selectInvocation := base
+	selectInvocation.CareerAction, selectInvocation.CareerCode, selectInvocation.IdempotencyKey = "select", "ballet", "career-select-1"
+	selected, err := engine.Execute(selectInvocation)
+	if err != nil || selected.Career == nil || selected.Career.CareerCode != "ballet" {
+		t.Fatalf("career selection=%+v err=%v", selected, err)
+	}
+	selectedAgain, err := engine.Execute(selectInvocation)
+	if err != nil || !selectedAgain.Duplicate || selectedAgain.Career == nil {
+		t.Fatalf("career selection replay=%+v err=%v", selectedAgain, err)
+	}
+	practiceInvocation := base
+	practiceInvocation.CareerAction, practiceInvocation.CareerActivity, practiceInvocation.IdempotencyKey = "practice", "class", "career-practice-1"
+	practice, err := engine.Execute(practiceInvocation)
+	if err != nil || practice.Career == nil || practice.Career.ExperienceTotal != 10 || practice.Career.Balance != 20 {
+		t.Fatalf("career practice=%+v err=%v", practice, err)
+	}
+	practiceReplay, err := engine.Execute(practiceInvocation)
+	if err != nil || !practiceReplay.Duplicate || practiceReplay.Career == nil || practiceReplay.Career.Balance != 20 {
+		t.Fatalf("career practice replay=%+v err=%v", practiceReplay, err)
+	}
+	practiceInvocation.IdempotencyKey = "career-practice-2"
+	if _, err := engine.Execute(practiceInvocation); !errors.Is(err, economy.ErrCooldown) {
+		t.Fatalf("career practice cooldown=%v", err)
+	}
+	otherGuild := base
+	otherGuild.GuildID, otherGuild.CareerAction = "guild-2", "profile"
+	otherProfile, err := engine.Execute(otherGuild)
+	if err != nil || otherProfile.CareerProfile == nil || otherProfile.CareerProfile.SelectedCode != "" ||
+		otherProfile.CareerProfile.Careers[0].Experience != 0 {
+		t.Fatalf("cross-guild career profile=%+v err=%v", otherProfile, err)
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "career", GuildID: "guild-1",
+		UserID: "member-2", CareerAction: "practice", CareerActivity: "class", IdempotencyKey: "wrong-track"}); !errors.Is(err, economy.ErrCareerNotSelected) {
+		t.Fatalf("practice without selected career=%v", err)
 	}
 }
 
