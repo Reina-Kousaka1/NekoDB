@@ -67,6 +67,12 @@ scores, err := users.FindRange("score",
   view. It reports counters without returning identifiers or values. The check
   is read-only and takes time proportional to the collection and its indexes;
   it diagnoses inconsistencies but does not repair them.
+- `nekodb-admin verify-store --store <stopped-store>` performs authenticated
+  full WAL recovery, checks that reserved document and index keys belong to a
+  declared collection, and runs `VerifyAllIndexes` without writing. It returns
+  aggregate counts, not document values or IDs. It does not reconcile Economy
+  ledgers; use the bounded `reconcile` command for each wallet that needs an
+  economy audit.
 - `nekodb-admin rebuild-indexes --source <stopped-store> --output <new-generation>`
   repairs declared indexes without modifying the source. The command creates
   an isolated encrypted checkpoint, rebuilds indexes there, verifies the

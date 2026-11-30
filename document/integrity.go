@@ -102,6 +102,9 @@ func VerifyAllIndexes(store *storage.Store) (IndexCatalogStats, error) {
 	if err != nil {
 		return IndexCatalogStats{}, err
 	}
+	if err := verifyCollectionKeyOwnership(store, schemas); err != nil {
+		return IndexCatalogStats{}, err
+	}
 	var total IndexCatalogStats
 	for _, definition := range schemas {
 		collection, err := newCollection(store, definition.Name, definition.Indexes)
@@ -119,6 +122,40 @@ func VerifyAllIndexes(store *storage.Store) (IndexCatalogStats, error) {
 		total.RangeEntries += stats.RangeEntries
 	}
 	return total, nil
+}
+
+func verifyCollectionKeyOwnership(store *storage.Store, schemas []schema) error {
+	known := make(map[string]struct{}, len(schemas))
+	for _, definition := range schemas {
+		known[definition.Name] = struct{}{}
+	}
+	return store.View(func(tx storage.ReadTx) error {
+		for _, prefix := range []string{"_doc/", "_idx/", "_uniq/", "_rng/"} {
+			if err := scanAll(tx, prefix, func(entry storage.Entry) error {
+				remainder := strings.TrimPrefix(entry.Key, prefix)
+				name, _, found := strings.Cut(remainder, "/")
+				if !found || !identifierPattern.MatchString(name) {
+					return ErrIndexCorrupt
+				}
+				if _, exists := known[name]; !exists {
+					return ErrSchemaMismatch
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		return scanAll(tx, collectionSchemaPrefix, func(entry storage.Entry) error {
+			name := strings.TrimPrefix(entry.Key, collectionSchemaPrefix)
+			if !identifierPattern.MatchString(name) || entry.Key != schemaKey(name) {
+				return ErrSchemaMismatch
+			}
+			if _, exists := known[name]; !exists {
+				return ErrSchemaMismatch
+			}
+			return nil
+		})
+	})
 }
 
 func buildIndexRebuildPlans(store *storage.Store) ([]indexRebuildPlan, error) {

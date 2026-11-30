@@ -75,7 +75,8 @@ guild-scoped detection policies and content-free audit events; it never
 performs moderation actions. Detection receipts expire after 30 days and
 require a verified checkpoint-v3 store.
 
-The offline `nekodb-admin` utility provides bounded store statistics,
+The offline `nekodb-admin` utility provides bounded store statistics and
+read-only store/index integrity verification,
 authenticated backup creation, artifact verification, restore to a new store
 path, full-store economy export/import, per-wallet economy reconciliation, and
 versioned built-in command-definition registration while the database is
@@ -83,6 +84,10 @@ stopped.
 `nekodb-admin stats --store <wal>` reports sequence, live keys,
 receipts, WAL bytes, their fixed storage limits, and readiness without printing
 keys, values, or filesystem paths. The command requires the store to be stopped.
+`nekodb-admin verify-store --store <wal>` performs authenticated WAL recovery
+and verifies declared collection schemas and their document, secondary, unique,
+and range indexes without modifying the store. Economy ledgers still require
+the separate wallet reconciliation command.
 `nekodb-admin rebuild-indexes --source <stopped-store> --output <new-generation>` repairs declared document indexes on an isolated checkpoint, verifies the complete result, and publishes only a new generation; it never rewrites the source. Rebuilds that exceed the per-collection 256-mutation atomic limit fail without publishing. See [`docs/documents.md`](docs/documents.md).
 The authenticated protocol also provides an explicitly granted `metrics`
 operation for aggregate process, request, command, connection, and memory

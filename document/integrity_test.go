@@ -123,6 +123,26 @@ func TestVerifyIndexesRejectsMissingAndStaleEntries(t *testing.T) {
 	}
 }
 
+func TestVerifyAllIndexesRejectsDataWithoutADeclaredCollection(t *testing.T) {
+	store, _ := openTestStore(t)
+	if _, err := store.Commit("orphan-document", []storage.Mutation{{
+		Key: "_doc/orphan/item-1", Value: []byte(`{"guild_id":"guild-1"}`),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := store.Stats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyAllIndexes(store); !errors.Is(err, ErrSchemaMismatch) {
+		t.Fatalf("orphan document verification error=%v", err)
+	}
+	after, err := store.Stats()
+	if err != nil || after.Sequence != before.Sequence {
+		t.Fatalf("read-only integrity verification changed store before=%+v after=%+v err=%v", before, after, err)
+	}
+}
+
 func TestRebuildIndexesOfflineRepairsEveryIndexKindAndSurvivesReopen(t *testing.T) {
 	store, path := openTestStore(t)
 	collection, err := Open(store, "products", []Index{

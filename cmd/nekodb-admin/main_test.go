@@ -175,6 +175,87 @@ func TestOfflineIndexRebuildRejectsOversizedCandidateWithoutPublishing(t *testin
 	}
 }
 
+func TestOfflineStoreVerificationChecksIndexesWithoutMutation(t *testing.T) {
+	root := t.TempDir()
+	key := []byte("0123456789abcdef0123456789abcdef")
+	keyPath := filepath.Join(root, "test.key")
+	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
+	storePath := filepath.Join(root, "store.wal")
+	store, err := storage.Open(storePath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := document.Open(store, "profiles", []document.Index{{Field: "guild_id"}})
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if _, err := profiles.Put("profile-write", "user-1", json.RawMessage(`{"guild_id":"guild-1"}`)); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := run([]string{"verify-store", "--store", storePath}, &output); err != nil {
+		t.Fatalf("valid store verification output=%q err=%v", output.String(), err)
+	}
+	if !strings.Contains(output.String(), "collections=1 documents=1") {
+		t.Fatalf("verification output=%q", output.String())
+	}
+	after, err := os.ReadFile(storePath)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("read-only verification changed the store: readErr=%v", err)
+	}
+
+	store, err = storage.Open(storePath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var indexKey string
+	if err := store.View(func(tx storage.ReadTx) error {
+		entries, _, _, err := tx.Scan("_idx/profiles/guild_id/", "", 10)
+		if err == nil && len(entries) != 0 {
+			indexKey = entries[0].Key
+		}
+		return err
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if indexKey == "" {
+		_ = store.Close()
+		t.Fatal("fixture index entry missing")
+	}
+	if _, err := store.Commit("damage-index", []storage.Mutation{{Key: indexKey, Delete: true}}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	damagedBefore, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output.Reset()
+	if err := run([]string{"verify-store", "--store", storePath}, &output); err == nil {
+		t.Fatal("store integrity verifier accepted a damaged index")
+	}
+	damagedAfter, err := os.ReadFile(storePath)
+	if err != nil || !bytes.Equal(damagedBefore, damagedAfter) {
+		t.Fatalf("failed read-only verification changed the store: readErr=%v", err)
+	}
+}
+
 func TestKeygenCreatesPrivateKeyWithoutMasterKeyAndNeverReplaces(t *testing.T) {
 	t.Setenv("NEKODB_MASTER_KEY_FILE", "")
 	path := filepath.Join(t.TempDir(), "master.key")

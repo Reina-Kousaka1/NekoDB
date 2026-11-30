@@ -31,7 +31,7 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if out == nil || len(args) == 0 {
-		return errors.New("usage: nekodb-admin <keygen|stats|reconcile|economy-export|economy-import|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
+		return errors.New("usage: nekodb-admin <keygen|stats|verify-store|reconcile|economy-export|economy-import|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
 	}
 	if args[0] == "keygen" {
 		return runKeygen(args[1:], out)
@@ -66,6 +66,31 @@ func run(args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "Store stats: sequence=%d live_keys=%d/%d receipts=%d/%d base_bytes=%d wal_bytes=%d storage_bytes=%d/%d ready=%t\n",
 			stats.Sequence, stats.LiveKeys, stats.MaxLiveKeys, stats.Receipts, stats.MaxReceipts,
 			stats.BaseBytes, stats.WALBytes, stats.StorageBytes, stats.MaxStorageBytes, stats.Ready)
+		return err
+	case "verify-store":
+		flags := flag.NewFlagSet("verify-store", flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
+		storePath := flags.String("store", "", "existing stopped NekoDB store file")
+		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *storePath == "" {
+			return errors.New("usage: nekodb-admin verify-store --store <stopped-store>")
+		}
+		info, err := os.Lstat(*storePath)
+		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("integrity target must be an existing regular store file")
+		}
+		store, err := storage.Open(*storePath, key)
+		if err != nil {
+			return errors.New("store recovery or authenticated integrity verification failed")
+		}
+		indexes, verifyErr := document.VerifyAllIndexes(store)
+		stats, statsErr := store.Stats()
+		closeErr := store.Close()
+		if verifyErr != nil || statsErr != nil || closeErr != nil {
+			return errors.New("store or declared document indexes failed integrity verification")
+		}
+		_, err = fmt.Fprintf(out, "Store integrity verified: sequence=%d keys=%d receipts=%d collections=%d documents=%d secondary_indexes=%d unique_indexes=%d range_indexes=%d storage_bytes=%d\n",
+			stats.Sequence, stats.LiveKeys, stats.Receipts, indexes.Collections, indexes.Documents,
+			indexes.SecondaryEntries, indexes.UniqueEntries, indexes.RangeEntries, stats.StorageBytes)
 		return err
 	case "reconcile":
 		flags := flag.NewFlagSet("reconcile", flag.ContinueOnError)
@@ -573,7 +598,7 @@ func run(args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "Command definition bundle stored: definitions=%d duplicate=%t\n", len(definitions), duplicate)
 		return err
 	default:
-		return errors.New("usage: nekodb-admin <keygen|stats|reconcile|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
+		return errors.New("usage: nekodb-admin <keygen|stats|verify-store|reconcile|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
 	}
 }
 
