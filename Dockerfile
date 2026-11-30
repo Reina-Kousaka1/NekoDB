@@ -12,13 +12,14 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/nekodb-server ./cmd/nekodb-server \
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/nekodb-healthcheck ./cmd/nekodb-healthcheck \
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/nekodb-admin ./cmd/nekodb-admin
-RUN mkdir -p /out/var/lib/nekodb
+RUN mkdir -p /out/var/lib/nekodb /out/var/backups/nekodb
 
 FROM ${RUNTIME_IMAGE}
 COPY --from=build --chown=65532:65532 /out/nekodb-server /nekodb-server
 COPY --from=build --chown=65532:65532 /out/nekodb-healthcheck /nekodb-healthcheck
 COPY --from=build --chown=65532:65532 /out/nekodb-admin /nekodb-admin
 COPY --from=build --chown=65532:65532 /out/var/lib/nekodb /var/lib/nekodb
+COPY --from=build --chown=65532:65532 /out/var/backups/nekodb /var/backups/nekodb
 COPY --chown=65532:65532 config/principals.docker.example.json /etc/nekodb/principals.json
 WORKDIR /
 USER 65532:65532
