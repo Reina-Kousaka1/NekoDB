@@ -44,6 +44,11 @@ func TestModmailOutboxCommandIsTypedGuildScopedAndIdempotent(t *testing.T) {
 	if err != nil || !replay.Duplicate {
 		t.Fatalf("replayed enqueue duplicate=%t err=%v", replay.Duplicate, err)
 	}
+	read, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "dm", Name: definition.Name,
+		GuildID: "100", UserID: "300", ModmailAction: "get", ModmailMessageID: "200"})
+	if err != nil || read.ModmailDelivery == nil || read.ModmailDelivery.State != "pending" || read.ModmailDelivery.Message.Content != message.Content {
+		t.Fatalf("read pending delivery=%+v err=%v", read.ModmailDelivery, err)
+	}
 	claim, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "dm", Name: definition.Name,
 		GuildID: "100", UserID: "900", ModmailAction: "claim", ModmailClaimID: "claim-1"})
 	if err != nil || claim.ModmailDelivery == nil || claim.ModmailDelivery.Message.Content != message.Content {
@@ -59,6 +64,12 @@ func TestModmailOutboxCommandIsTypedGuildScopedAndIdempotent(t *testing.T) {
 		ModmailChannelID: "400", ModmailChannelMessageID: "500"})
 	if err != nil || complete.ModmailDelivery != nil {
 		t.Fatalf("complete result=%+v err=%v", complete.ModmailDelivery, err)
+	}
+	read, err = engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "dm", Name: definition.Name,
+		GuildID: "100", UserID: "300", ModmailAction: "get", ModmailMessageID: "200"})
+	if err != nil || read.ModmailDelivery == nil || read.ModmailDelivery.State != "delivered" || read.ModmailDelivery.Message.Content != "" ||
+		read.ModmailDelivery.ChannelMessageID != "500" {
+		t.Fatalf("read delivered receipt=%+v err=%v", read.ModmailDelivery, err)
 	}
 	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "dm", Name: definition.Name,
 		GuildID: "100", UserID: "900", ModmailAction: "claim", ModmailClaimID: "claim-2"}); err != nil {

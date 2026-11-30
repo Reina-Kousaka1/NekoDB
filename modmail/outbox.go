@@ -151,6 +151,24 @@ func (o *Outbox) Enqueue(message DeliveryMessage) (bool, error) {
 	return duplicate || receipt.Duplicate, err
 }
 
+// Get returns one retained delivery item to the owning application. The
+// payload, when present, is read only from the authenticated encrypted store.
+func (o *Outbox) Get(guildID, messageID string) (DeliveryItem, bool, error) {
+	if o == nil || o.store == nil || !validID(guildID) || !validID(messageID) {
+		return DeliveryItem{}, false, ErrInvalidRequest
+	}
+	data, found, err := o.store.Get(o.itemKey(guildID, messageID))
+	if err != nil || !found {
+		return DeliveryItem{}, found, err
+	}
+	var item DeliveryItem
+	if json.Unmarshal(data, &item) != nil || item.Message.GuildID != guildID || item.Message.MessageID != messageID ||
+		!validDeliveryItem(item) {
+		return DeliveryItem{}, false, storage.ErrCorrupt
+	}
+	return item, true, nil
+}
+
 // ClaimNext leases the oldest pending item. A retry with the same claimID
 // returns the same in-flight item. Expired claims are never requeued implicitly.
 func (o *Outbox) ClaimNext(guildID, claimID string) (DeliveryItem, bool, error) {
@@ -480,6 +498,35 @@ func validDeliveryMessage(message DeliveryMessage) bool {
 		}
 	}
 	return true
+}
+
+func validDeliveryItem(item DeliveryItem) bool {
+	digestBytes, digestErr := hex.DecodeString(item.ContentDigest)
+	if !validID(item.Message.GuildID) || !validID(item.Message.MessageID) || !validID(item.Message.MemberID) ||
+		strings.TrimSpace(item.Message.Username) == "" || len(item.Message.Username) > MaxDeliveryUsername ||
+		!utf8.ValidString(item.Message.Username) || item.Message.Timestamp.IsZero() || digestErr != nil || len(digestBytes) != sha256.Size ||
+		!item.EnqueuedAt.After(time.Time{}) || !item.ExpiresAt.After(item.EnqueuedAt) {
+		return false
+	}
+	switch item.State {
+	case "pending":
+		return validDeliveryMessage(item.Message) && item.ClaimID == "" && item.ClaimUntil.IsZero() &&
+			item.ChannelID == "" && item.ChannelMessageID == "" && item.DeliveredAt.IsZero()
+	case "claimed":
+		return validDeliveryMessage(item.Message) && validOutboxToken(item.ClaimID) && item.ClaimUntil.After(item.EnqueuedAt) &&
+			item.ChannelID == "" && item.ChannelMessageID == "" && item.DeliveredAt.IsZero()
+	case "unknown":
+		return validDeliveryMessage(item.Message) && item.ClaimID == "" && item.ClaimUntil.IsZero() &&
+			item.ChannelID == "" && item.ChannelMessageID == "" && item.DeliveredAt.IsZero()
+	case "delivered":
+		return item.Message.Content == "" && len(item.Message.Attachments) == 0 && item.ClaimID == "" && item.ClaimUntil.IsZero() &&
+			validID(item.ChannelID) && validID(item.ChannelMessageID) && !item.DeliveredAt.Before(item.EnqueuedAt)
+	case "expired":
+		return item.Message.Content == "" && len(item.Message.Attachments) == 0 && item.ClaimID == "" && item.ClaimUntil.IsZero() &&
+			item.ChannelID == "" && item.ChannelMessageID == "" && item.DeliveredAt.IsZero()
+	default:
+		return false
+	}
 }
 
 func validOutboxToken(value string) bool {

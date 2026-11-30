@@ -1052,6 +1052,18 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 			return Result{}, err
 		}
 		switch invocation.ModmailAction {
+		case "get":
+			if invocation.ModmailDelivery != nil || invocation.ModmailMessageID == "" || invocation.ModmailClaimID != "" ||
+				invocation.ModmailChannelID != "" || invocation.ModmailChannelMessageID != "" || invocation.TranscriptLimit != 0 || invocation.IdempotencyKey != "" {
+				return Result{}, ErrInvalid
+			}
+			item, found, getErr := outbox.Get(invocation.GuildID, invocation.ModmailMessageID)
+			if getErr != nil {
+				return Result{}, getErr
+			}
+			if found {
+				result.ModmailDelivery = &item
+			}
 		case "enqueue":
 			if invocation.ModmailDelivery == nil || invocation.ModmailDelivery.GuildID != invocation.GuildID ||
 				invocation.ModmailDelivery.MemberID != invocation.UserID || invocation.ModmailMessageID != "" || invocation.ModmailClaimID != "" ||
