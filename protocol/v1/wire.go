@@ -89,6 +89,7 @@ type Response struct {
 	Duplicate         bool                `json:"duplicate,omitempty"`
 	Receipt           *Receipt            `json:"receipt,omitempty"`
 	Stats             *StorageStats       `json:"stats,omitempty"`
+	Metrics           *RuntimeMetrics     `json:"metrics,omitempty"`
 	Daily             *DailyResult        `json:"daily,omitempty"`
 	Balance           *int64              `json:"balance,omitempty"`
 	Transfer          *TransferResult     `json:"transfer,omitempty"`
@@ -637,6 +638,27 @@ type StorageStats struct {
 	MaxReceipts int    `json:"max_receipts"`
 	MaxWALBytes int64  `json:"max_wal_bytes"`
 	Ready       bool   `json:"ready"`
+}
+
+// RuntimeMetrics contains process-wide aggregate counters and memory values.
+// It deliberately excludes client identities, namespaces, keys, and payloads.
+type RuntimeMetrics struct {
+	CollectedAt               time.Time `json:"collected_at"`
+	UptimeMilliseconds        int64     `json:"uptime_ms"`
+	ConnectionsTotal          uint64    `json:"connections_total"`
+	ActiveConnections         int       `json:"active_connections"`
+	MaxConnections            int       `json:"max_connections"`
+	RequestsTotal             uint64    `json:"requests_total"`
+	RequestsFailed            uint64    `json:"requests_failed"`
+	RequestDurationNanosTotal uint64    `json:"request_duration_ns_total"`
+	CommandExecutionsTotal    uint64    `json:"command_executions_total"`
+	CommandExecutionsFailed   uint64    `json:"command_executions_failed"`
+	CommandDurationNanosTotal uint64    `json:"command_duration_ns_total"`
+	TransactionsCommitted     uint64    `json:"transactions_committed"`
+	HeapAllocBytes            uint64    `json:"heap_alloc_bytes"`
+	HeapSysBytes              uint64    `json:"heap_sys_bytes"`
+	Goroutines                int       `json:"goroutines"`
+	GarbageCollections        uint32    `json:"garbage_collections"`
 }
 
 type Receipt struct {

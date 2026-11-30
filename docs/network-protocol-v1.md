@@ -39,6 +39,7 @@ corpus through `go test` and does not run a sustained fuzz campaign.
 | `health` | none | Confirms the authenticated protocol listener responded. |
 | `readiness` | none | Returns readiness and bounded storage counters. |
 | `stats` | none | Returns sequence, bounded counters, actual appended WAL bytes (excluding the header/checkpoint base), and the remaining WAL capacity under the store-file limit. Protocol v1 does not expose base or total file bytes. |
+| `metrics` | none | Returns process-wide aggregate request, command, connection, transaction-sequence, uptime, and Go heap metrics. Requires an explicit grant. No client identities, namespaces, keys, payloads, or filesystem paths are returned. |
 | `get` | namespace, key | Reads one application-scoped value. |
 | `put` | namespace, key, value, idempotency key | Durable encrypted WAL transaction. |
 | `delete` | namespace, key, idempotency key | Durable encrypted WAL transaction. |
@@ -362,6 +363,15 @@ credential and must not put secrets or sensitive personal data in the reason.
 An `admin` role is not an automatic wildcard: every namespace and operation is
 still explicitly listed. Rate limits are per authenticated application, with
 a bounded token bucket and connection cap.
+
+The `metrics` operation is process-local and aggregate-only. It reports
+completed request and command counts with accumulated durations, accepted and
+active connections, the durable store sequence, uptime, Go heap allocation and
+system bytes, goroutine count, and GC count. It has no per-principal or
+per-namespace labels and resets on restart. The metrics request is recorded
+after its response, so it does not appear in its own snapshot. These counters
+are not a durable audit log or a latency histogram. `controller` and
+`read-only` principals may call it only when explicitly granted.
 
 ## Certificate lifecycle and remaining boundaries
 

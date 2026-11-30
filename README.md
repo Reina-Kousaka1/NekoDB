@@ -79,6 +79,9 @@ stopped.
 `nekodb-admin stats --store <wal>` reports sequence, live keys,
 receipts, WAL bytes, their fixed storage limits, and readiness without printing
 keys, values, or filesystem paths. The command requires the store to be stopped.
+The authenticated protocol also provides an explicitly granted `metrics`
+operation for aggregate process, request, command, connection, and memory
+counters; see [`docs/network-protocol-v1.md`](docs/network-protocol-v1.md).
 Purchase definitions load a strict JSON catalog with `--products-file`
 (maximum 8 KiB).
 It reads the

@@ -350,6 +350,27 @@ func (c *Client) StorageStats(ctx context.Context, requestID string) (v1.Storage
 	return stats, nil
 }
 
+// RuntimeMetrics returns process-wide aggregate counters. The server grants
+// this operation explicitly and only to monitoring-appropriate principals.
+func (c *Client) RuntimeMetrics(ctx context.Context, requestID string) (v1.RuntimeMetrics, error) {
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "metrics"})
+	if err != nil {
+		return v1.RuntimeMetrics{}, err
+	}
+	if !response.OK || response.Metrics == nil {
+		return v1.RuntimeMetrics{}, fmt.Errorf("NekoDB runtime metrics were rejected: %s", response.Code)
+	}
+	metrics := *response.Metrics
+	if metrics.CollectedAt.IsZero() || metrics.UptimeMilliseconds < 0 || metrics.MaxConnections <= 0 ||
+		metrics.ActiveConnections < 0 || metrics.ActiveConnections > metrics.MaxConnections ||
+		metrics.ConnectionsTotal < uint64(metrics.ActiveConnections) || metrics.RequestsFailed > metrics.RequestsTotal ||
+		metrics.CommandExecutionsFailed > metrics.CommandExecutionsTotal || metrics.CommandExecutionsTotal > metrics.RequestsTotal ||
+		metrics.CommandDurationNanosTotal > metrics.RequestDurationNanosTotal || metrics.Goroutines < 1 {
+		return v1.RuntimeMetrics{}, v1.ErrInvalidFrame
+	}
+	return metrics, nil
+}
+
 // ClaimDaily forwards one guild-scoped economy claim. Repeating the exact same
 // request ID returns its durable prior receipt; callers must keep it stable.
 func (c *Client) ClaimDaily(ctx context.Context, namespace, guildID, userID, requestID string) (v1.DailyResult, bool, error) {

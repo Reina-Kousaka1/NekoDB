@@ -234,10 +234,12 @@ authenticated header/checkpoint base separately from appended WAL frames and
 total file size. `wal_bytes` excludes the compact checkpoint payload;
 `storage_bytes` is the value constrained by the 256 MiB file limit. A
 checkpoint used as an active store can therefore report a nonzero base and
-zero WAL bytes before its next committed transaction. Protocol v1 retains its
-existing wire shape and exposes only actual WAL bytes plus the remaining file
-capacity available to WAL records; a future protocol version is needed to
-expose the base and total sizes remotely.
+zero WAL bytes before its next committed transaction. Protocol v1 `stats`
+continues to expose its existing storage fields. Its separate, explicitly
+granted `metrics` operation reports aggregate process counters, command and
+request durations, connections, store sequence, and Go heap usage without
+identity labels or stored content. The snapshot is in-memory and resets on
+restart; it is neither an audit log nor a latency histogram.
 
 The WAL itself is locked while open: Unix uses non-blocking `flock`, and
 Windows uses exclusive `LockFileEx`. A second process receives

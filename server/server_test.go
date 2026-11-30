@@ -249,7 +249,7 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	cfg.Principals["nekoadmin"] = Principal{Role: RoleAdmin, Namespaces: []string{"test"},
 		Operations: []string{"command-register", "economy-adjust", "economy-history"}, CommandTargets: []string{"nekotori"}}
 	cfg.Principals["observer"] = Principal{Role: RoleReadOnly, Namespaces: []string{"test"},
-		Operations: []string{"get", "put", "economy-balance", "economy-history", "economy-reconcile", "economy-daily", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
+		Operations: []string{"metrics", "get", "put", "economy-balance", "economy-history", "economy-reconcile", "economy-daily", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
 	server, err := New(cfg, store)
 	if err != nil {
 		t.Fatal(err)
@@ -909,6 +909,16 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = observer.Close() })
+	runtimeMetrics, err := observer.RuntimeMetrics(ctx, "runtime-metrics-1")
+	if err != nil || runtimeMetrics.CollectedAt.IsZero() || runtimeMetrics.MaxConnections != cfg.MaxConnections ||
+		runtimeMetrics.ActiveConnections < 1 || runtimeMetrics.ConnectionsTotal < 1 || runtimeMetrics.RequestsTotal == 0 ||
+		runtimeMetrics.CommandExecutionsTotal == 0 || runtimeMetrics.TransactionsCommitted == 0 ||
+		runtimeMetrics.HeapAllocBytes == 0 || runtimeMetrics.Goroutines < 1 {
+		t.Fatalf("authenticated runtime metrics=%+v err=%v", runtimeMetrics, err)
+	}
+	if _, err := db.RuntimeMetrics(ctx, "runtime-metrics-ungranted"); err == nil || !strings.Contains(err.Error(), "FORBIDDEN") {
+		t.Fatalf("ungranted application metrics error=%v", err)
+	}
 	const counterName = "economy/visits"
 	if value, exists, err := db.CounterGet(ctx, "test", "guild-1", counterName, "counter-before"); err != nil || exists || value != 0 {
 		t.Fatalf("new counter value=%d exists=%v err=%v", value, exists, err)

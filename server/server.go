@@ -102,6 +102,8 @@ type Server struct {
 	active     map[net.Conn]struct{}
 	serveDone  chan struct{}
 	stopping   bool
+	startedAt  time.Time
+	metrics    runtimeCounters
 }
 
 type tlsState struct {
@@ -189,7 +191,7 @@ func New(cfg Config, store *storage.Store) (*Server, error) {
 	}
 	server := &Server{store: store, commands: commandEngine, config: cfg, principals: principals,
 		semaphore: make(chan struct{}, cfg.MaxConnections), buckets: make(map[string]bucket),
-		active: make(map[net.Conn]struct{})}
+		active: make(map[net.Conn]struct{}), startedAt: time.Now()}
 	server.tlsState.Store(initialTLSState)
 	server.tlsConfig = &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
 		ClientAuth: tls.RequireAndVerifyClientCert, NextProtos: []string{"nekodb/1"}}
@@ -369,6 +371,7 @@ func (s *Server) Serve(listener net.Listener) error {
 			}
 			return fmt.Errorf("accept NekoDB client: %w", err)
 		}
+		s.metrics.connectionsTotal.Add(1)
 		select {
 		case s.semaphore <- struct{}{}:
 			s.lifeMu.Lock()
@@ -464,6 +467,13 @@ func (s *Server) serveConnection(conn net.Conn) {
 }
 
 func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Response {
+	started := time.Now()
+	response := s.handleRequest(appID, principal, req)
+	s.recordRequest(req.Operation, response.OK, time.Since(started))
+	return response
+}
+
+func (s *Server) handleRequest(appID string, principal Principal, req v1.Request) v1.Response {
 	response := v1.Response{Version: v1.Version, RequestID: req.RequestID}
 	if !s.allowRate(appID, time.Now()) {
 		response.Code, response.Message = "RATE_LIMITED", "request rate limit exceeded"
@@ -556,6 +566,19 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		response.Stats = &v1.StorageStats{Sequence: stats.Sequence, LiveKeys: stats.LiveKeys,
 			Receipts: stats.Receipts, WALBytes: stats.WALBytes, MaxLiveKeys: stats.MaxLiveKeys,
 			MaxReceipts: stats.MaxReceipts, MaxWALBytes: stats.MaxWALBytes, Ready: stats.Ready}
+		return response
+	case "metrics":
+		if !validEmptyMonitoringRequest(req) {
+			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
+			return response
+		}
+		metrics, err := s.RuntimeMetrics()
+		if err != nil {
+			response.Code, response.Message = "NOT_READY", "database metrics are unavailable"
+			return response
+		}
+		response.OK = true
+		response.Metrics = &metrics
 		return response
 	case "moderation-history":
 		if !validModerationHistoryRequest(req) {
@@ -1165,7 +1188,7 @@ func (s *Server) authorized(principal Principal, operation, namespace string) bo
 	if !knownOperation(operation) || !contains(principal.Operations, operation) {
 		return false
 	}
-	if operation == "health" || operation == "readiness" || operation == "stats" {
+	if operation == "health" || operation == "readiness" || operation == "stats" || operation == "metrics" {
 		if namespace != "" {
 			return false
 		}
@@ -1179,7 +1202,7 @@ func (s *Server) authorized(principal Principal, operation, namespace string) bo
 		return false
 	}
 	if principal.Role == RoleReadOnly || principal.Role == RoleController {
-		return operation == "health" || operation == "readiness" || operation == "stats" || operation == "get" ||
+		return operation == "health" || operation == "readiness" || operation == "stats" || operation == "metrics" || operation == "get" ||
 			operation == "economy-balance" || operation == "economy-history" || operation == "economy-reconcile" || operation == "sorted-set-read" || operation == "counter-read" ||
 			operation == "hash-read" || operation == "set-read" || operation == "list-read"
 	}
@@ -1253,7 +1276,7 @@ func validRole(role string) bool {
 
 func knownOperation(operation string) bool {
 	switch operation {
-	case "health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-history", "economy-reconcile", "economy-daily", "economy-transfer", "economy-adjust", "moderation-history", "moderation-automod", "command-register", "command-execute", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write":
+	case "health", "readiness", "stats", "metrics", "get", "put", "delete", "economy-balance", "economy-history", "economy-reconcile", "economy-daily", "economy-transfer", "economy-adjust", "moderation-history", "moderation-automod", "command-register", "command-execute", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write":
 		return true
 	default:
 		return false

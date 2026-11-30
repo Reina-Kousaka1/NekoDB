@@ -13,6 +13,6 @@
   "jc-monitor-dev": {
     "role": "controller",
     "namespaces": [],
-    "operations": ["health", "readiness", "stats"]
+    "operations": ["health", "readiness", "stats", "metrics"]
   }
 }
