@@ -303,9 +303,10 @@ type CatalogProduct struct {
 	PreviewURL     string      `json:"preview_url,omitempty"`
 }
 
-// ValidCatalogPreviewURL accepts an optional public HTTPS link for catalog
-// presentation. The link is never fetched by NekoDB and may not contain
-// credentials, query parameters, fragments, whitespace, or mention syntax.
+// ValidCatalogPreviewURL accepts an optional HTTPS link for catalog
+// presentation. It validates URL syntax, not whether the host is publicly
+// reachable. NekoDB never fetches the link; credentials, query parameters,
+// fragments, whitespace, and mention syntax are rejected.
 func ValidCatalogPreviewURL(value string) bool {
 	if value == "" {
 		return true
