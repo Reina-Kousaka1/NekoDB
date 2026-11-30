@@ -7,6 +7,7 @@ run_attempt=${GITHUB_RUN_ATTEMPT:-1}
 container="nekodb-smoke-${run_id}-${run_attempt}"
 volume="nekodb-smoke-${run_id}-${run_attempt}"
 temp_dir=$(mktemp -d)
+chmod 700 "$temp_dir"
 created_container=0
 created_volume=0
 
@@ -64,7 +65,9 @@ issue_certificate server '/CN=nekodb.local' server-ca server.ext
 issue_certificate health '/CN=nekodb-health-local' client-ca health.ext
 issue_certificate app '/CN=nekotori-local' client-ca app.ext
 head -c 32 /dev/urandom > "$temp_dir/master.key"
-chmod 600 "$temp_dir/master.key"
+# Docker runs the service as UID 65532. The files remain inside this private,
+# mode-700 temporary directory and are mounted read-only into the container.
+chmod 644 "$temp_dir/master.key" "$temp_dir/server.key" "$temp_dir/health.key"
 
 if docker volume inspect "$volume" >/dev/null 2>&1 ||
   docker container inspect "$container" >/dev/null 2>&1; then
