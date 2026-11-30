@@ -1845,7 +1845,7 @@ func commandCareers(values []v1.CareerTrack) []command.CareerTrack {
 		for j, action := range track.Actions {
 			result[i].Actions[j] = command.CareerAction{Code: action.Code, Name: action.Name,
 				Experience: action.Experience, Reward: action.Reward, CooldownMS: action.CooldownMS,
-				RequiredLevel: action.RequiredLevel}
+				RequiredLevel: action.RequiredLevel, RequiredItemID: action.RequiredItemID}
 		}
 	}
 	return result
@@ -1863,6 +1863,7 @@ func careerProfileToProtocol(profile *economy.CareerProfile) *v1.CareerProfile {
 		for j, action := range track.Actions {
 			result.Careers[i].Actions[j] = v1.CareerActionProgress{Code: action.Code, Name: action.Name,
 				Experience: action.Experience, Reward: action.Reward, RequiredLevel: action.RequiredLevel,
+				RequiredItemID: action.RequiredItemID, ItemEquipped: action.ItemEquipped, Unlocked: action.Unlocked,
 				CooldownMS:          action.Cooldown.Milliseconds(),
 				CooldownRemainingMS: action.CooldownRemaining.Milliseconds(), Available: action.Available}
 		}

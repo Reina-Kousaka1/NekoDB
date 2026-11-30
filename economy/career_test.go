@@ -170,6 +170,11 @@ func TestCareerConfigurationRejectsUnsafeAndUnboundedValues(t *testing.T) {
 	if err := ValidateCareerConfig(invalid); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("unbounded required level accepted: %v", err)
 	}
+	invalid = careerTestConfig()
+	invalid.Tracks[0].Actions[0].RequiredItemID = "invalid/item"
+	if err := ValidateCareerConfig(invalid); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("unsafe required item ID accepted: %v", err)
+	}
 }
 
 func TestCareerActionsUnlockAtConfiguredLevel(t *testing.T) {
@@ -184,14 +189,17 @@ func TestCareerActionsUnlockAtConfiguredLevel(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := CareerConfig{DefinitionVersion: 1, Tracks: []CareerTrackConfig{{Code: "ballet", Name: "Ballet", Actions: []CareerActionConfig{
-		{Code: "class", Name: "Ballet class", Experience: 100, Cooldown: time.Minute},
-		{Code: "showcase", Name: "Royal showcase", Experience: 10, Cooldown: time.Minute, RequiredLevel: 2},
+		{Code: "class", Name: "Ballet class", Experience: 100, Reward: 50, Cooldown: time.Minute},
+		{Code: "showcase", Name: "Royal showcase", Experience: 10, Reward: 5, Cooldown: time.Minute,
+			RequiredLevel: 2, RequiredItemID: "moon-bow"},
 	}}}}
 	if _, err := engine.SelectCareer("guild-1", "member-1", "ballet", "unlock-select", config); err != nil {
 		t.Fatal(err)
 	}
 	profile, err := engine.CareerSnapshot("guild-1", "member-1", config)
-	if err != nil || profile.Careers[0].Actions[1].Available || profile.Careers[0].Actions[1].RequiredLevel != 2 {
+	if err != nil || profile.Careers[0].Actions[1].Available || profile.Careers[0].Actions[1].Unlocked ||
+		profile.Careers[0].Actions[1].RequiredLevel != 2 || profile.Careers[0].Actions[1].ItemEquipped ||
+		profile.Careers[0].Actions[1].RequiredItemID != "moon-bow" {
 		t.Fatalf("locked career profile=%+v err=%v", profile, err)
 	}
 	if _, err := engine.PracticeCareer("guild-1", "member-1", "showcase", "locked-practice", config); !errors.Is(err, ErrCareerActionLocked) {
@@ -201,8 +209,19 @@ func TestCareerActionsUnlockAtConfiguredLevel(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile, err = engine.CareerSnapshot("guild-1", "member-1", config)
-	if err != nil || profile.Careers[0].Level != 2 || !profile.Careers[0].Actions[1].Available {
+	if err != nil || profile.Careers[0].Level != 2 || profile.Careers[0].Actions[1].Available || profile.Careers[0].Actions[1].Unlocked {
 		t.Fatalf("unlocked career profile=%+v err=%v", profile, err)
+	}
+	if _, err := engine.Purchase("guild-1", "member-1", "buy-career-item", PurchaseConfig{ItemID: "moon-bow", Name: "Moon Bow",
+		Price: 35, DefinitionVersion: 1}); err != nil {
+		t.Fatalf("purchase required career item: %v", err)
+	}
+	if _, err := engine.SetWardrobeSlot("guild-1", "member-1", "head", "moon-bow", "Moon Bow", "equip-career-item", 1); err != nil {
+		t.Fatalf("equip required career item: %v", err)
+	}
+	profile, err = engine.CareerSnapshot("guild-1", "member-1", config)
+	if err != nil || !profile.Careers[0].Actions[1].ItemEquipped || !profile.Careers[0].Actions[1].Unlocked || !profile.Careers[0].Actions[1].Available {
+		t.Fatalf("item-unlocked career profile=%+v err=%v", profile, err)
 	}
 	result, err := engine.PracticeCareer("guild-1", "member-1", "showcase", "unlocked-practice", config)
 	if err != nil || result.ActionCode != "showcase" || result.Level != 2 {

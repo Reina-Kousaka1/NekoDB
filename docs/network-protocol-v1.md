@@ -581,5 +581,8 @@ objects; cooldown durations are represented in milliseconds. An action may
 specify `required_level` (1 through 1,000,000; omitted/zero defaults to 1).
 Profiles return the effective threshold, and attempts below it fail with
 `CAREER_ACTION_LOCKED` without committing. This is a bounded per-action level
-gate, not a prerequisite graph. Cross-server progression, general unlock
-trees, and legacy-specific level rewards are not included.
+gate. An action may additionally set `required_item_id`; the member must own
+and equip that item in the same guild. Profiles report whether the item is
+equipped and the action is unlocked. Both checks occur inside the practice
+transaction. These predicates do not form a general prerequisite graph.
+Cross-server progression and legacy-specific level rewards are not included.

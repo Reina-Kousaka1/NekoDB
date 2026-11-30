@@ -184,12 +184,13 @@ type CareerTrack struct {
 
 // CareerAction defines one configured career activity.
 type CareerAction struct {
-	Code          string `json:"code"`
-	Name          string `json:"name"`
-	Experience    int64  `json:"experience"`
-	Reward        int64  `json:"reward"`
-	CooldownMS    int64  `json:"cooldown_ms"`
-	RequiredLevel uint64 `json:"required_level,omitempty"`
+	Code           string `json:"code"`
+	Name           string `json:"name"`
+	Experience     int64  `json:"experience"`
+	Reward         int64  `json:"reward"`
+	CooldownMS     int64  `json:"cooldown_ms"`
+	RequiredLevel  uint64 `json:"required_level,omitempty"`
+	RequiredItemID string `json:"required_item_id,omitempty"`
 }
 
 type TransformationVariant struct {
@@ -367,6 +368,9 @@ type CareerActionProgress struct {
 	Experience          int64  `json:"experience"`
 	Reward              int64  `json:"reward"`
 	RequiredLevel       uint64 `json:"required_level"`
+	RequiredItemID      string `json:"required_item_id,omitempty"`
+	ItemEquipped        bool   `json:"item_equipped"`
+	Unlocked            bool   `json:"unlocked"`
 	CooldownMS          int64  `json:"cooldown_ms"`
 	CooldownRemainingMS int64  `json:"cooldown_remaining_ms,omitempty"`
 	Available           bool   `json:"available"`

@@ -27,12 +27,13 @@ var (
 
 // CareerActionConfig describes one bounded, data-only career practice action.
 type CareerActionConfig struct {
-	Code          string
-	Name          string
-	Experience    int64
-	Reward        int64
-	Cooldown      time.Duration
-	RequiredLevel uint64
+	Code           string
+	Name           string
+	Experience     int64
+	Reward         int64
+	Cooldown       time.Duration
+	RequiredLevel  uint64
+	RequiredItemID string
 }
 
 // CareerTrackConfig defines one career and its available practice actions.
@@ -66,6 +67,9 @@ type CareerActionProgress struct {
 	Experience        int64         `json:"experience"`
 	Reward            int64         `json:"reward"`
 	RequiredLevel     uint64        `json:"required_level"`
+	RequiredItemID    string        `json:"required_item_id,omitempty"`
+	ItemEquipped      bool          `json:"item_equipped"`
+	Unlocked          bool          `json:"unlocked"`
 	Cooldown          time.Duration `json:"cooldown"`
 	CooldownRemaining time.Duration `json:"cooldown_remaining"`
 	Available         bool          `json:"available"`
@@ -132,6 +136,7 @@ func ValidateCareerConfig(config CareerConfig) error {
 		seenActions := make(map[string]struct{}, len(track.Actions))
 		for _, action := range track.Actions {
 			if !safeID.MatchString(action.Code) || !safeCareerName(action.Name) || action.Experience <= 0 || action.Reward < 0 || action.RequiredLevel > 1_000_000 ||
+				(action.RequiredItemID != "" && !safeID.MatchString(action.RequiredItemID)) ||
 				action.Cooldown < time.Minute || action.Cooldown > maxCooldown {
 				return ErrInvalidRequest
 			}
@@ -170,6 +175,20 @@ func (e *Engine) CareerSnapshot(guildID, userID string, config CareerConfig) (Ca
 			profile.SelectedCode, profile.SelectedAt = selected.CareerCode, selected.SelectedAt
 			profile.SwitchReadyAt = selected.SelectedAt.Add(config.SwitchCooldown)
 		}
+		var equippedItems map[string]bool
+		needsEquipment := false
+		for _, track := range config.Tracks {
+			for _, action := range track.Actions {
+				needsEquipment = needsEquipment || action.RequiredItemID != ""
+			}
+		}
+		if needsEquipment {
+			var scanErr error
+			equippedItems, scanErr = readCareerEquippedItems(tx, e.key("wardrobe:"+guildID+":"+userID+":"))
+			if scanErr != nil {
+				return scanErr
+			}
+		}
 		for _, track := range config.Tracks {
 			progress := CareerProgress{Code: track.Code, Name: track.Name, Level: 1,
 				Selected: track.Code == profile.SelectedCode, Actions: make([]CareerActionProgress, 0, len(track.Actions))}
@@ -191,9 +210,12 @@ func (e *Engine) CareerSnapshot(guildID, userID string, config CareerConfig) (Ca
 				if requiredLevel == 0 {
 					requiredLevel = 1
 				}
+				itemEquipped := action.RequiredItemID == "" || equippedItems[action.RequiredItemID]
+				unlocked := progress.Level >= requiredLevel && itemEquipped
 				actionProgress := CareerActionProgress{Code: action.Code, Name: action.Name, Experience: action.Experience,
-					Reward: action.Reward, RequiredLevel: requiredLevel, Cooldown: action.Cooldown,
-					Available: track.Code == profile.SelectedCode && progress.Level >= requiredLevel}
+					Reward: action.Reward, RequiredLevel: requiredLevel, RequiredItemID: action.RequiredItemID,
+					ItemEquipped: itemEquipped, Unlocked: unlocked, Cooldown: action.Cooldown,
+					Available: track.Code == profile.SelectedCode && unlocked}
 				if last := record.Practiced[action.Code]; last > 0 {
 					remaining := time.UnixMilli(last).Add(action.Cooldown).Sub(now)
 					if remaining > 0 {
@@ -315,6 +337,15 @@ func (e *Engine) PracticeCareer(guildID, userID, actionCode, requestID string, c
 		if ExperienceLevel(progress.Experience) < requiredLevel {
 			return nil, ErrCareerActionLocked
 		}
+		if action.RequiredItemID != "" {
+			equipped, scanErr := readCareerEquippedItems(tx, e.key("wardrobe:"+guildID+":"+userID+":"))
+			if scanErr != nil {
+				return nil, scanErr
+			}
+			if !equipped[action.RequiredItemID] {
+				return nil, ErrCareerActionLocked
+			}
+		}
 		if progress.Practiced == nil {
 			progress.Practiced = make(map[string]int64, len(track.Actions))
 		}
@@ -368,6 +399,27 @@ func (e *Engine) PracticeCareer(guildID, userID, actionCode, requestID string, c
 		return mutations, nil
 	})
 	return e.finishCareerResult(receipt, receiptKey, fingerprint, guildID, userID, result, err)
+}
+
+func readCareerEquippedItems(tx storage.ReadTx, prefix string) (map[string]bool, error) {
+	rows, _, more, err := tx.Scan(prefix, "", 17)
+	if err != nil {
+		return nil, err
+	}
+	if more || len(rows) > 16 {
+		return nil, ErrInventoryFull
+	}
+	equipped := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		var item WardrobeEntry
+		if json.Unmarshal(row.Value, &item) != nil || !safeWardrobeSlot.MatchString(item.Slot) ||
+			!safeID.MatchString(item.ItemID) || !validProductName(item.Name) || item.EquippedAt.IsZero() ||
+			row.Key != prefix+item.Slot {
+			return nil, storage.ErrCorrupt
+		}
+		equipped[item.ItemID] = true
+	}
+	return equipped, nil
 }
 
 func (e *Engine) finishCareerResult(receipt storage.Receipt, receiptKey, fingerprint, guildID, userID string,

@@ -11,14 +11,15 @@ virtual currency only and does not implement legacy unlock trees or cross-server
 progression.
 
 Career actions may set `required_level` (from 1 through 1,000,000). An omitted
-or zero value means level 1 for compatibility. NekoDB includes each action's
-threshold in the profile and rejects locked actions before any wallet, XP,
-cooldown, ledger, or receipt write. Unlock checks and successful practice use
-the same serializable transaction, so concurrent level updates cannot bypass
-the threshold.
+or zero value means level 1 for compatibility. An action may also require a
+`required_item_id` to be owned and currently equipped in this guild. NekoDB
+includes both requirements in the profile and rejects locked actions before
+any wallet, XP, cooldown, ledger, or receipt write. The level and equipment
+checks share the serializable practice transaction, so concurrent progress or
+wardrobe changes cannot bypass either requirement.
 
-This supports bounded level-gated activities; it is not a general prerequisite
-graph or a port of the legacy career unlock tree.
+These are bounded level and equipped-item gates; they are not a general
+prerequisite graph or a complete port of the legacy career progression system.
 
 The network contract and field definitions are documented in
 [`network-protocol-v1.md`](network-protocol-v1.md#career-progression).
