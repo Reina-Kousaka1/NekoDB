@@ -86,7 +86,12 @@ API. The direct 32-byte-key API remains compatible with existing callers.
 
 `CreateCheckpoint` and `Compact` preserve the active key ID for v4 stores.
 `CreateCheckpointWithKeyIDs` supports writing a separate generation using a
-new key and key ID while retaining the source. The daemon and administrative
-CLI do not yet load multi-key files or automate key activation; see
-[`keyring.md`](keyring.md). These formats provide authenticated identification
-and library-level key selection, not a complete operational rotation workflow.
+new key and key ID while retaining the source. The daemon loads a bounded
+multi-key directory at startup and selects the key named by the authenticated
+store header; scheduled backups and active compaction use that same key. The
+offline admin CLI provides keyring-aware check, backup-set, and standalone
+restore commands. Other offline operations, including rekey, still use one
+explicitly selected key file. Key activation and coordinated cutover remain
+operator-controlled; see [`keyring.md`](keyring.md). These formats provide
+authenticated identification and library-level key selection, not an
+automated or zero-downtime rotation workflow.
