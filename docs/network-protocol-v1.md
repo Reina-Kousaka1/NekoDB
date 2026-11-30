@@ -58,7 +58,7 @@ corpus through `go test` and does not run a sustained fuzz campaign.
 | `economy-transfer` | authorized application namespace, `guild_id`, `user_id`, `recipient_id`, positive `amount`, idempotency key | Atomically debits one wallet, credits another, and records transfer history and result. |
 | `moderation-history` | explicitly granted application namespace, `guild_id`, `limit` from 1 to 20 | Returns the newest confirmed/pending moderation cases for that guild, newest first; this operation is not granted to read-only or controller roles. |
 | `command-register` | admin-granted namespace, target application ID, command name, versioned definition JSON | Atomically installs or updates one allowlisted data-only command definition. Definition version and content form its idempotency identity. |
-| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases require `item_id`; wardrobe changes use `slot` and optional `item_id`; refunds require `purchase_reference`; mutations require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog reads and purchases, inventory and wardrobe reads, wardrobe changes, one-time purchase refunds, moderation-case recording, or bounded Modmail lifecycle actions. |
+| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases require `item_id`; wardrobe changes use `slot` and optional `item_id`; refunds require `purchase_reference`; mutations require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog reads and purchases, inventory and wardrobe reads, wardrobe changes, one-time purchase refunds, moderation-case recording, bounded Modmail lifecycle actions, and separately provisioned encrypted Modmail transcript operations. |
 
 `economy.bank.v1` definitions implement `deposit` and `withdraw` through
 `command-execute` using the bounded `bank_action` field and positive integer
@@ -379,3 +379,26 @@ and do not contain message bodies or attachment URLs. This is an additive
 protocol-v1 field and does not alter the storage format. See
 [`modmail-sessions.md`](modmail-sessions.md) for provisioning and lifecycle
 semantics.
+
+## Modmail transcript
+
+The separately provisioned `modmail.transcript.v1` command accepts
+`modmail_action` values `append`, `read`, and `prune`. Its request fields are
+`modmail_message_id`, `modmail_direction`, `modmail_content`,
+`modmail_generation`, and `modmail_cursor`; `limit` is bounded to 32 for the
+command, with reads further capped at eight and pruning capped at 256 in the
+storage engine. Responses use `command_result.modmail_transcript` containing
+entries, a cursor, and a continuation flag; prune also returns
+`command_result.transcript_pruned`.
+
+The command definition's `transcript_retention_ms` is limited to 24 hours
+through 365 days. Records are isolated by application/namespace, guild, member,
+and session generation, and include the Discord message ID for idempotency.
+Bodies are limited to 12 KiB and stored through the encrypted WAL. Attachments
+are not included. A read caller must be authorized by its application before
+the request; NekoDB enforces that the reader is not the member, while Discord
+role checks remain the bot's responsibility. Discord message delivery and
+transcript storage cannot be committed atomically, so callers must handle
+uncertain outcomes without resending delivered messages. See
+[`modmail-sessions.md`](modmail-sessions.md) for the retention and recovery
+limits.

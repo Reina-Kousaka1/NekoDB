@@ -54,7 +54,9 @@ const (
 	KindTransformation = "persona.transformation.v1"
 	// KindModmailSession manages durable, privacy-minimal Modmail lifecycle state.
 	KindModmailSession = "modmail.session.v1"
-	maxDefinitionBytes = 8 << 10
+	// KindModmailTranscript stores explicitly retained, encrypted Modmail content.
+	KindModmailTranscript = "modmail.transcript.v1"
+	maxDefinitionBytes    = 8 << 10
 )
 
 var (
@@ -78,17 +80,18 @@ var nailColor = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
 // Definition describes a supported business operation without executable code.
 // Version must increase whenever a stored definition changes.
 type Definition struct {
-	Name            string                  `json:"name"`
-	Version         uint64                  `json:"version"`
-	Kind            string                  `json:"kind"`
-	Enabled         bool                    `json:"enabled"`
-	DailyReward     int64                   `json:"daily_reward,omitempty"`
-	RewardAmount    int64                   `json:"reward_amount,omitempty"`
-	CooldownMS      int64                   `json:"cooldown_ms,omitempty"`
-	Products        []Product               `json:"products,omitempty"`
-	CalendarCommand string                  `json:"calendar_command,omitempty"`
-	Calendar        *FashionCalendar        `json:"calendar,omitempty"`
-	Transformations []TransformationVariant `json:"transformations,omitempty"`
+	Name                  string                  `json:"name"`
+	Version               uint64                  `json:"version"`
+	Kind                  string                  `json:"kind"`
+	Enabled               bool                    `json:"enabled"`
+	DailyReward           int64                   `json:"daily_reward,omitempty"`
+	RewardAmount          int64                   `json:"reward_amount,omitempty"`
+	CooldownMS            int64                   `json:"cooldown_ms,omitempty"`
+	Products              []Product               `json:"products,omitempty"`
+	CalendarCommand       string                  `json:"calendar_command,omitempty"`
+	Calendar              *FashionCalendar        `json:"calendar,omitempty"`
+	Transformations       []TransformationVariant `json:"transformations,omitempty"`
+	TranscriptRetentionMS int64                   `json:"transcript_retention_ms,omitempty"`
 }
 
 // Product defines a fixed or stock-dependent catalog entry for a purchase command.
@@ -152,6 +155,12 @@ type Invocation struct {
 	DurationMS           int64
 	PurgeLimit           int
 	ModmailAction        string
+	ModmailMessageID     string
+	ModmailDirection     string
+	ModmailContent       string
+	ModmailGeneration    uint64
+	ModmailCursor        string
+	TranscriptLimit      int
 	IdempotencyKey       string
 }
 
@@ -181,6 +190,8 @@ type Result struct {
 	Transformation       *economy.Transformation       `json:"transformation,omitempty"`
 	TransformationActive bool                          `json:"transformation_active,omitempty"`
 	ModmailSession       *modmail.Session              `json:"modmail_session,omitempty"`
+	ModmailTranscript    *modmail.TranscriptPage       `json:"modmail_transcript,omitempty"`
+	TranscriptPruned     int                           `json:"transcript_pruned,omitempty"`
 }
 
 // Engine stores command definitions and delegates execution only to its
@@ -201,6 +212,9 @@ func New(store *storage.Store) (*Engine, error) {
 // ValidateDefinition checks the supported data-only command schema.
 func ValidateDefinition(definition Definition) error {
 	if !commandName.MatchString(definition.Name) || definition.Version == 0 {
+		return ErrInvalid
+	}
+	if definition.Kind != KindModmailTranscript && definition.TranscriptRetentionMS != 0 {
 		return ErrInvalid
 	}
 	if definition.CalendarCommand != "" && (definition.Kind != KindPurchase || !commandName.MatchString(definition.CalendarCommand) ||
@@ -304,7 +318,14 @@ func ValidateDefinition(definition Definition) error {
 		}
 	case KindModmailSession:
 		if definition.CalendarCommand != "" || definition.Calendar != nil || definition.DailyReward != 0 || definition.RewardAmount != 0 ||
-			definition.CooldownMS != 0 || len(definition.Products) != 0 || len(definition.Transformations) != 0 {
+			definition.CooldownMS != 0 || len(definition.Products) != 0 || len(definition.Transformations) != 0 || definition.TranscriptRetentionMS != 0 {
+			return ErrInvalid
+		}
+	case KindModmailTranscript:
+		if definition.CalendarCommand != "" || definition.Calendar != nil || definition.DailyReward != 0 || definition.RewardAmount != 0 ||
+			definition.CooldownMS != 0 || len(definition.Products) != 0 || len(definition.Transformations) != 0 ||
+			definition.TranscriptRetentionMS < int64(modmail.MinTranscriptRetention/time.Millisecond) ||
+			definition.TranscriptRetentionMS > int64(modmail.MaxTranscriptRetention/time.Millisecond) {
 			return ErrInvalid
 		}
 	default:
@@ -440,7 +461,9 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		invocation.ModerationOutcome != "" || invocation.TargetID != "" || invocation.Reason != "" || invocation.DurationMS != 0 || invocation.PurgeLimit != 0) {
 		return Result{}, ErrInvalid
 	}
-	if definition.Kind != KindModmailSession && invocation.ModmailAction != "" {
+	if definition.Kind != KindModmailSession && definition.Kind != KindModmailTranscript && (invocation.ModmailAction != "" ||
+		invocation.ModmailMessageID != "" || invocation.ModmailDirection != "" || invocation.ModmailContent != "" ||
+		invocation.ModmailGeneration != 0 || invocation.ModmailCursor != "" || invocation.TranscriptLimit != 0) {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindRefund && invocation.PurchaseReference != "" {
@@ -801,6 +824,8 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		result.Duplicate, result.ModerationCase = duplicate, &recorded
 	case KindModmailSession:
 		if invocation.RecipientID == "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.ModerationAction != "" || invocation.PurgeLimit != 0 ||
+			invocation.ModmailMessageID != "" || invocation.ModmailDirection != "" || invocation.ModmailContent != "" || invocation.ModmailGeneration != 0 ||
+			invocation.ModmailCursor != "" || invocation.TranscriptLimit != 0 ||
 			invocation.IdempotencyKey == "" && invocation.ModmailAction != "get" {
 			return Result{}, ErrInvalid
 		}
@@ -832,6 +857,55 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 			return Result{}, transitionErr
 		}
 		result.Duplicate, result.ModmailSession = duplicate, &session
+	case KindModmailTranscript:
+		if invocation.ItemID != "" || invocation.Amount != 0 || invocation.ModerationAction != "" || invocation.PurgeLimit != 0 ||
+			invocation.ModmailAction == "" ||
+			invocation.TranscriptLimit < 1 || invocation.TranscriptLimit > 32 {
+			return Result{}, ErrInvalid
+		}
+		transcriptEngine, err := modmail.NewTranscriptEngine(e.store, invocation.ApplicationID+"\x00"+invocation.Namespace, e.now)
+		if err != nil {
+			return Result{}, err
+		}
+		switch invocation.ModmailAction {
+		case "append":
+			if invocation.RecipientID == "" || invocation.ModmailGeneration == 0 || !identifier.MatchString(invocation.IdempotencyKey) ||
+				invocation.ModmailMessageID == "" || invocation.ModmailDirection == "" ||
+				invocation.ModmailContent == "" || invocation.ModmailCursor != "" {
+				return Result{}, ErrInvalid
+			}
+			duplicate, appendErr := transcriptEngine.Append(invocation.GuildID, invocation.RecipientID, invocation.ModmailGeneration,
+				invocation.ModmailMessageID, invocation.UserID, invocation.ModmailDirection, invocation.ModmailContent,
+				time.Duration(definition.TranscriptRetentionMS)*time.Millisecond, invocation.IdempotencyKey)
+			if appendErr != nil {
+				return Result{}, appendErr
+			}
+			result.Duplicate = duplicate
+		case "read":
+			if invocation.RecipientID == "" || invocation.ModmailGeneration == 0 || invocation.IdempotencyKey != "" ||
+				invocation.UserID == invocation.RecipientID || invocation.ModmailMessageID != "" || invocation.TranscriptLimit > 8 ||
+				invocation.ModmailDirection != "" || invocation.ModmailContent != "" {
+				return Result{}, ErrInvalid
+			}
+			page, readErr := transcriptEngine.Read(invocation.GuildID, invocation.RecipientID, invocation.ModmailGeneration,
+				invocation.ModmailCursor, invocation.TranscriptLimit)
+			if readErr != nil {
+				return Result{}, readErr
+			}
+			result.ModmailTranscript = &page
+		case "prune":
+			if !identifier.MatchString(invocation.IdempotencyKey) || invocation.RecipientID != "" || invocation.ModmailGeneration != 0 ||
+				invocation.ModmailMessageID != "" || invocation.ModmailDirection != "" || invocation.ModmailContent != "" {
+				return Result{}, ErrInvalid
+			}
+			page, pruned, pruneErr := transcriptEngine.Prune(invocation.GuildID, invocation.ModmailCursor, invocation.IdempotencyKey, invocation.TranscriptLimit)
+			if pruneErr != nil {
+				return Result{}, pruneErr
+			}
+			result.ModmailTranscript, result.TranscriptPruned = &page, pruned
+		default:
+			return Result{}, ErrInvalid
+		}
 	case KindWeekly, KindWork:
 		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
 			return Result{}, ErrInvalid

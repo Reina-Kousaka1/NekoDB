@@ -1,5 +1,6 @@
-// Package modmail stores bounded, guild-scoped Modmail session metadata.
-// Message bodies and attachment URLs are deliberately excluded.
+// Package modmail stores bounded, guild-scoped Modmail sessions and optionally
+// retained transcripts. Transcript bodies are separately scoped and encrypted
+// by the underlying NekoDB storage engine.
 package modmail
 
 import (

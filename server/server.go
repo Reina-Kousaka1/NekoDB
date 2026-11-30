@@ -360,7 +360,8 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		response.Code, response.Message = "FORBIDDEN", "operation is not authorized"
 		return response
 	}
-	if req.Operation != "command-execute" && (req.BankAction != "" || req.TransformationAction != "" || req.ModerationAction != "" || req.ModmailAction != "" || req.ModerationPhase != "" ||
+	if req.Operation != "command-execute" && (req.BankAction != "" || req.TransformationAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
+		req.ModmailMessageID != "" || req.ModmailDirection != "" || req.ModmailContent != "" || req.ModmailGeneration != 0 || req.ModmailCursor != "" || req.ModerationPhase != "" ||
 		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0) {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
@@ -372,7 +373,8 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		return response
 	}
 	if req.Operation != "moderation-history" && req.Operation != "economy-history" &&
-		!(req.Operation == "sorted-set-read" && req.DataTypeAction == "range") && req.Limit != 0 {
+		!(req.Operation == "sorted-set-read" && req.DataTypeAction == "range") &&
+		!(req.Operation == "command-execute" && req.Command == "modmail-transcript") && req.Limit != 0 {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
 	}
@@ -485,7 +487,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			Name: definition.Name, Version: definition.Version, Kind: definition.Kind, Enabled: definition.Enabled,
 			DailyReward: definition.DailyReward, RewardAmount: definition.RewardAmount, CooldownMS: definition.CooldownMS,
 			Products: commandProducts(definition.Products), CalendarCommand: definition.CalendarCommand, Calendar: commandCalendar(definition.Calendar),
-			Transformations: commandTransformations(definition.Transformations),
+			Transformations: commandTransformations(definition.Transformations), TranscriptRetentionMS: definition.TranscriptRetentionMS,
 		})
 		if err != nil {
 			switch {
@@ -512,7 +514,9 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			BankAction:        req.BankAction, Amount: req.Amount, ModerationAction: req.ModerationAction, ModerationPhase: req.ModerationPhase,
 			ModerationOutcome: req.ModerationOutcome, TargetID: req.TargetID,
 			Reason: req.Reason, DurationMS: req.DurationMS, PurgeLimit: req.PurgeLimit,
-			ModmailAction: req.ModmailAction, IdempotencyKey: req.IdempotencyKey})
+			ModmailAction: req.ModmailAction, ModmailMessageID: req.ModmailMessageID, ModmailDirection: req.ModmailDirection,
+			ModmailContent: req.ModmailContent, ModmailGeneration: req.ModmailGeneration, ModmailCursor: req.ModmailCursor,
+			TranscriptLimit: req.Limit, IdempotencyKey: req.IdempotencyKey})
 		if err != nil {
 			switch {
 			case errors.Is(err, command.ErrNotFound):
@@ -553,6 +557,8 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 				response.Code, response.Message = "INVALID_TRANSITION", "Modmail session is closed or assigned to another moderator"
 			case errors.Is(err, modmail.ErrNotFound):
 				response.Code, response.Message = "NOT_FOUND", "Modmail session does not exist"
+			case errors.Is(err, modmail.ErrTranscriptUnavailable):
+				response.Code, response.Message = "SESSION_UNAVAILABLE", "Modmail transcript is unavailable for this session"
 			case errors.Is(err, modmail.ErrIdempotency):
 				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
 			case errors.Is(err, storage.ErrOutcomeUnknown):
@@ -688,6 +694,16 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			}
 			response.CommandResult.ModmailSession = session
 		}
+		if item := result.ModmailTranscript; item != nil {
+			page := &v1.ModmailTranscriptPage{Entries: make([]v1.ModmailTranscriptEntry, len(item.Entries)), Cursor: item.Cursor, More: item.More}
+			for i, entry := range item.Entries {
+				page.Entries[i] = v1.ModmailTranscriptEntry{GuildID: entry.GuildID, MemberID: entry.MemberID,
+					Generation: entry.Generation, MessageID: entry.MessageID, ActorID: entry.ActorID,
+					Direction: entry.Direction, Content: entry.Content, CreatedAt: entry.CreatedAt, ExpiresAt: entry.ExpiresAt}
+			}
+			response.CommandResult.ModmailTranscript = page
+		}
+		response.CommandResult.TranscriptPruned = result.TranscriptPruned
 		return response
 	case "economy-balance":
 		if !validEconomyRequest(req) || len(req.Value) != 0 || req.IdempotencyKey != "" {
@@ -1416,7 +1432,8 @@ func validCommandExecution(req v1.Request) bool {
 		validModerationPhase && validModerationOutcome && len(req.BankAction) <= 8 && len(req.ModerationAction) <= 32 && len(req.TargetID) <= 64 &&
 		len(req.Reason) <= 512 && req.DurationMS >= 0 && req.DurationMS <= int64((28*24*time.Hour)/time.Millisecond) && req.PurgeLimit >= 0 && req.PurgeLimit <= 100 &&
 		(req.ModmailAction == "" || req.ModmailAction == "get" || req.ModmailAction == "receive" || req.ModmailAction == "assign" ||
-			req.ModmailAction == "release" || req.ModmailAction == "close" || req.ModmailAction == "reopen") &&
+			req.ModmailAction == "release" || req.ModmailAction == "close" || req.ModmailAction == "reopen" || req.ModmailAction == "append" ||
+			req.ModmailAction == "read" || req.ModmailAction == "prune") &&
 		(req.ModerationPhase != "complete" || req.ModerationOutcome != "") &&
 		(req.ModerationPhase == "complete" || req.ModerationOutcome == "")
 }

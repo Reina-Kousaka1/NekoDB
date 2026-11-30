@@ -53,6 +53,11 @@ type Request struct {
 	ModerationPhase      string `json:"moderation_phase,omitempty"`
 	ModerationOutcome    string `json:"moderation_outcome,omitempty"`
 	ModmailAction        string `json:"modmail_action,omitempty"`
+	ModmailMessageID     string `json:"modmail_message_id,omitempty"`
+	ModmailDirection     string `json:"modmail_direction,omitempty"`
+	ModmailContent       string `json:"modmail_content,omitempty"`
+	ModmailGeneration    uint64 `json:"modmail_generation,omitempty"`
+	ModmailCursor        string `json:"modmail_cursor,omitempty"`
 	TargetID             string `json:"target_id,omitempty"`
 	Reason               string `json:"reason,omitempty"`
 	DurationMS           int64  `json:"duration_ms,omitempty"`
@@ -131,17 +136,18 @@ type SortedSetEntry struct {
 // CommandDefinition is the bounded, data-only command schema accepted by the
 // native command engine. Its Kind must match a compiled operation.
 type CommandDefinition struct {
-	Name            string                  `json:"name"`
-	Version         uint64                  `json:"version"`
-	Kind            string                  `json:"kind"`
-	Enabled         bool                    `json:"enabled"`
-	DailyReward     int64                   `json:"daily_reward,omitempty"`
-	RewardAmount    int64                   `json:"reward_amount,omitempty"`
-	CooldownMS      int64                   `json:"cooldown_ms,omitempty"`
-	Products        []CatalogProduct        `json:"products,omitempty"`
-	CalendarCommand string                  `json:"calendar_command,omitempty"`
-	Calendar        *FashionCalendar        `json:"calendar,omitempty"`
-	Transformations []TransformationVariant `json:"transformations,omitempty"`
+	Name                  string                  `json:"name"`
+	Version               uint64                  `json:"version"`
+	Kind                  string                  `json:"kind"`
+	Enabled               bool                    `json:"enabled"`
+	DailyReward           int64                   `json:"daily_reward,omitempty"`
+	RewardAmount          int64                   `json:"reward_amount,omitempty"`
+	CooldownMS            int64                   `json:"cooldown_ms,omitempty"`
+	Products              []CatalogProduct        `json:"products,omitempty"`
+	CalendarCommand       string                  `json:"calendar_command,omitempty"`
+	Calendar              *FashionCalendar        `json:"calendar,omitempty"`
+	Transformations       []TransformationVariant `json:"transformations,omitempty"`
+	TranscriptRetentionMS int64                   `json:"transcript_retention_ms,omitempty"`
 }
 
 type TransformationVariant struct {
@@ -250,30 +256,52 @@ type NailDesign struct {
 
 // CommandResult is the typed result of executing one stored command definition.
 type CommandResult struct {
-	Name                 string                `json:"name"`
-	DefinitionVersion    uint64                `json:"definition_version"`
-	Kind                 string                `json:"kind"`
-	Duplicate            bool                  `json:"duplicate,omitempty"`
-	Daily                *DailyResult          `json:"daily,omitempty"`
-	Balance              *int64                `json:"balance,omitempty"`
-	Transfer             *TransferResult       `json:"transfer,omitempty"`
-	Reward               *RewardResult         `json:"reward,omitempty"`
-	Profile              *ProfileResult        `json:"profile,omitempty"`
-	Purchase             *PurchaseResult       `json:"purchase,omitempty"`
-	Refund               *RefundResult         `json:"refund,omitempty"`
-	Inventory            []InventoryItem       `json:"inventory,omitempty"`
-	Catalog              []CatalogProduct      `json:"catalog,omitempty"`
-	Experience           *ExperienceResult     `json:"experience,omitempty"`
-	ModerationCase       *ModerationCase       `json:"moderation_case,omitempty"`
-	Bank                 *BankResult           `json:"bank,omitempty"`
-	Wardrobe             []WardrobeItem        `json:"wardrobe"`
-	WardrobeChange       *WardrobeResult       `json:"wardrobe_change,omitempty"`
-	WardrobePresets      []WardrobePreset      `json:"wardrobe_presets"`
-	WardrobePreset       *WardrobePresetResult `json:"wardrobe_preset,omitempty"`
-	ActiveCollection     *ActiveCollection     `json:"active_collection,omitempty"`
-	Transformation       *Transformation       `json:"transformation,omitempty"`
-	TransformationActive bool                  `json:"transformation_active,omitempty"`
-	ModmailSession       *ModmailSession       `json:"modmail_session,omitempty"`
+	Name                 string                 `json:"name"`
+	DefinitionVersion    uint64                 `json:"definition_version"`
+	Kind                 string                 `json:"kind"`
+	Duplicate            bool                   `json:"duplicate,omitempty"`
+	Daily                *DailyResult           `json:"daily,omitempty"`
+	Balance              *int64                 `json:"balance,omitempty"`
+	Transfer             *TransferResult        `json:"transfer,omitempty"`
+	Reward               *RewardResult          `json:"reward,omitempty"`
+	Profile              *ProfileResult         `json:"profile,omitempty"`
+	Purchase             *PurchaseResult        `json:"purchase,omitempty"`
+	Refund               *RefundResult          `json:"refund,omitempty"`
+	Inventory            []InventoryItem        `json:"inventory,omitempty"`
+	Catalog              []CatalogProduct       `json:"catalog,omitempty"`
+	Experience           *ExperienceResult      `json:"experience,omitempty"`
+	ModerationCase       *ModerationCase        `json:"moderation_case,omitempty"`
+	Bank                 *BankResult            `json:"bank,omitempty"`
+	Wardrobe             []WardrobeItem         `json:"wardrobe"`
+	WardrobeChange       *WardrobeResult        `json:"wardrobe_change,omitempty"`
+	WardrobePresets      []WardrobePreset       `json:"wardrobe_presets"`
+	WardrobePreset       *WardrobePresetResult  `json:"wardrobe_preset,omitempty"`
+	ActiveCollection     *ActiveCollection      `json:"active_collection,omitempty"`
+	Transformation       *Transformation        `json:"transformation,omitempty"`
+	TransformationActive bool                   `json:"transformation_active,omitempty"`
+	ModmailSession       *ModmailSession        `json:"modmail_session,omitempty"`
+	ModmailTranscript    *ModmailTranscriptPage `json:"modmail_transcript,omitempty"`
+	TranscriptPruned     int                    `json:"transcript_pruned,omitempty"`
+}
+
+// ModmailTranscriptPage is bounded private transcript data for an authorized caller.
+type ModmailTranscriptPage struct {
+	Entries []ModmailTranscriptEntry `json:"entries"`
+	Cursor  string                   `json:"cursor,omitempty"`
+	More    bool                     `json:"more"`
+}
+
+// ModmailTranscriptEntry is one retained Modmail message body.
+type ModmailTranscriptEntry struct {
+	GuildID    string    `json:"guild_id"`
+	MemberID   string    `json:"member_id"`
+	Generation uint64    `json:"generation"`
+	MessageID  string    `json:"message_id"`
+	ActorID    string    `json:"actor_id"`
+	Direction  string    `json:"direction"`
+	Content    string    `json:"content"`
+	CreatedAt  time.Time `json:"created_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
 }
 
 // ModmailSession is the protocol representation of privacy-minimal lifecycle state.
@@ -496,6 +524,9 @@ type Receipt struct {
 
 func ValidateRequest(req Request) error {
 	maxLimit := 20
+	if req.Operation == "command-execute" && req.Command == "modmail-transcript" {
+		maxLimit = 32
+	}
 	if req.Operation == "sorted-set-read" && req.DataTypeAction == "range" {
 		maxLimit = 256
 	}
@@ -509,7 +540,8 @@ func ValidateRequest(req Request) error {
 		len(req.ItemID) > 32 || len(req.Slot) > 16 || len(req.PresetAction) > 8 || len(req.PresetName) > 24 || len(req.DataTypeAction) > 16 ||
 		len(req.Member) > 192 || len(req.BankAction) > 8 ||
 		req.Limit < 0 || req.Limit > maxLimit ||
-		len(req.ModerationAction) > 32 || len(req.ModerationPhase) > 16 || len(req.ModerationOutcome) > 16 || len(req.ModmailAction) > 16 ||
+		len(req.ModerationAction) > 32 || len(req.ModerationPhase) > 16 || len(req.ModerationOutcome) > 16 || len(req.ModmailAction) > 24 ||
+		len(req.ModmailMessageID) > maxIDBytes || len(req.ModmailDirection) > 16 || len(req.ModmailContent) > 12<<10 || len(req.ModmailCursor) > maxKeyBytes ||
 		len(req.TargetID) > maxNameBytes || len(req.Reason) > 512 || req.DurationMS < 0 ||
 		req.PurgeLimit < 0 || req.PurgeLimit > 100 ||
 		len(req.Value) > maxValueBytes || len(req.IdempotencyKey) > maxIDBytes {

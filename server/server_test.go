@@ -264,8 +264,11 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 			Rules: []v1.CollectionRule{{CollectionID: "always", Name: "Royal Season", Priority: 100},
 				{GuildID: "guild-rotated", CollectionID: "autumn", Name: "Autumn Capsule", Priority: 200}}}}
 	moderationDefinition := v1.CommandDefinition{Name: "moderation-case", Version: 1, Kind: "moderation.case.v1", Enabled: true}
+	modmailDefinition := v1.CommandDefinition{Name: "modmail", Version: 1, Kind: "modmail.session.v1", Enabled: true}
+	transcriptDefinition := v1.CommandDefinition{Name: "modmail-transcript", Version: 1, Kind: "modmail.transcript.v1", Enabled: true,
+		TranscriptRetentionMS: int64(48 * time.Hour / time.Millisecond)}
 	for _, definition := range []v1.CommandDefinition{balanceDefinition, profileDefinition, purchaseDefinition, inventoryDefinition,
-		wardrobeDefinition, transformationDefinition, calendarDefinition, moderationDefinition} {
+		wardrobeDefinition, transformationDefinition, calendarDefinition, moderationDefinition, modmailDefinition, transcriptDefinition} {
 		if _, err := admin.RegisterCommand(ctx, "nekotori", "test", definition); err != nil {
 			t.Fatalf("register %s: %v", definition.Name, err)
 		}
@@ -486,6 +489,33 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		PresetName: "mooncat", IdempotencyKey: "transform-interaction"})
 	if err != nil || !transformReplay.OK || transformReplay.CommandResult == nil || !transformReplay.CommandResult.Duplicate {
 		t.Fatalf("transformation replay=%+v err=%v", transformReplay, err)
+	}
+	openedModmail, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "modmail-open-1", Operation: "command-execute",
+		Command: "modmail", Namespace: "test", GuildID: "9001", UserID: "9002", RecipientID: "9002",
+		ModmailAction: "receive", IdempotencyKey: "1001"})
+	if err != nil || !openedModmail.OK || openedModmail.CommandResult == nil || openedModmail.CommandResult.ModmailSession == nil ||
+		openedModmail.CommandResult.ModmailSession.Generation != 1 {
+		t.Fatalf("open Modmail session=%+v err=%v", openedModmail, err)
+	}
+	duplicateTranscript, err := db.AppendModmailTranscript(ctx, "test", "9001", "9002", 1, "1002", "9002", "member",
+		"private synthetic message", "modmail-transcript-append", "1002")
+	if err != nil || duplicateTranscript {
+		t.Fatalf("append Modmail transcript duplicate=%v err=%v", duplicateTranscript, err)
+	}
+	duplicateTranscript, err = db.AppendModmailTranscript(ctx, "test", "9001", "9002", 1, "1002", "9002", "member",
+		"private synthetic message", "modmail-transcript-append-retry", "1002")
+	if err != nil || !duplicateTranscript {
+		t.Fatalf("replay Modmail transcript duplicate=%v err=%v", duplicateTranscript, err)
+	}
+	readTranscript, err := db.ReadModmailTranscript(ctx, "test", "9001", "9003", "9002", 1, "", 8, "modmail-transcript-read")
+	if err != nil || len(readTranscript.Entries) != 1 || readTranscript.Entries[0].Content != "private synthetic message" {
+		t.Fatalf("read Modmail transcript=%+v err=%v", readTranscript, err)
+	}
+	memberTranscriptRead, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "modmail-transcript-member-read", Operation: "command-execute",
+		Command: "modmail-transcript", Namespace: "test", GuildID: "9001", UserID: "9002", RecipientID: "9002",
+		ModmailAction: "read", ModmailGeneration: 1, Limit: 8})
+	if err != nil || memberTranscriptRead.OK || memberTranscriptRead.Code != "INVALID_REQUEST" {
+		t.Fatalf("member transcript read=%+v err=%v", memberTranscriptRead, err)
 	}
 	if _, err := db.ExecuteCommand(ctx, "test", "weekly", "guild-command", "weekly-user", "", 0,
 		"weekly-command-2", "weekly-command-2"); err == nil || !strings.Contains(err.Error(), "COOLDOWN") {

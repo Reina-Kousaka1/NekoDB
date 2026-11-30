@@ -331,6 +331,30 @@ func validEconomyID(value string) bool {
 	return true
 }
 
+func validDiscordSnowflake(value string) bool {
+	if value == "" || len(value) > 20 {
+		return false
+	}
+	for _, char := range value {
+		if char < '0' || char > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func validTranscriptText(value string) bool {
+	if !utf8.ValidString(value) || len(value) == 0 || len(value) > 12<<10 {
+		return false
+	}
+	for _, char := range value {
+		if unicode.IsControl(char) && char != '\n' && char != '\r' && char != '\t' {
+			return false
+		}
+	}
+	return true
+}
+
 // CounterAdd atomically adds delta to one application/namespace/guild counter.
 // Keep idempotencyKey stable when resolving an uncertain write result.
 func (c *Client) CounterAdd(ctx context.Context, namespace, guildID, name string, delta int64,
@@ -1001,6 +1025,93 @@ func (c *Client) executeModerationCase(ctx context.Context, namespace, guildID, 
 		return v1.ModerationCase{}, false, v1.ErrInvalidFrame
 	}
 	return result, response.CommandResult.Duplicate, nil
+}
+
+// AppendModmailTranscript stores one already-delivered message in the encrypted
+// transcript. Keep idempotencyKey stable across retries; it should identify the
+// Discord message, while requestID remains a per-call correlation identifier.
+func (c *Client) AppendModmailTranscript(ctx context.Context, namespace, guildID, memberID string, generation uint64,
+	messageID, actorID, direction, content, requestID, idempotencyKey string) (bool, error) {
+	if namespace == "" || !validDiscordSnowflake(guildID) || !validDiscordSnowflake(memberID) || generation == 0 ||
+		!validDiscordSnowflake(messageID) || !validDiscordSnowflake(actorID) ||
+		(direction != "member" && direction != "staff") || !validTranscriptText(content) ||
+		requestID == "" || idempotencyKey == "" {
+		return false, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "command-execute",
+		Command: "modmail-transcript", Namespace: namespace, GuildID: guildID, UserID: actorID, RecipientID: memberID,
+		ModmailAction: "append", ModmailMessageID: messageID, ModmailDirection: direction, ModmailContent: content,
+		ModmailGeneration: generation, Limit: 1, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return false, err
+	}
+	if !response.OK || response.CommandResult == nil || response.CommandResult.Name != "modmail-transcript" ||
+		response.CommandResult.Kind != "modmail.transcript.v1" || response.CommandResult.ModmailTranscript != nil {
+		return false, fmt.Errorf("NekoDB Modmail transcript append was rejected: %s", response.Code)
+	}
+	return response.CommandResult.Duplicate, nil
+}
+
+// ReadModmailTranscript reads one bounded page. Callers must authorize staff
+// before invoking this method and render message content without mentions.
+func (c *Client) ReadModmailTranscript(ctx context.Context, namespace, guildID, staffID, memberID string,
+	generation uint64, cursor string, limit int, requestID string) (v1.ModmailTranscriptPage, error) {
+	if namespace == "" || !validDiscordSnowflake(guildID) || !validDiscordSnowflake(staffID) ||
+		!validDiscordSnowflake(memberID) || staffID == memberID || generation == 0 || len(cursor) > 256 ||
+		limit < 1 || limit > 8 || requestID == "" {
+		return v1.ModmailTranscriptPage{}, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "command-execute",
+		Command: "modmail-transcript", Namespace: namespace, GuildID: guildID, UserID: staffID, RecipientID: memberID,
+		ModmailAction: "read", ModmailGeneration: generation, ModmailCursor: cursor, Limit: limit})
+	if err != nil {
+		return v1.ModmailTranscriptPage{}, err
+	}
+	if !response.OK || response.CommandResult == nil || response.CommandResult.Name != "modmail-transcript" ||
+		response.CommandResult.Kind != "modmail.transcript.v1" || response.CommandResult.ModmailTranscript == nil ||
+		response.CommandResult.TranscriptPruned != 0 || len(response.CommandResult.ModmailTranscript.Entries) > limit {
+		return v1.ModmailTranscriptPage{}, fmt.Errorf("NekoDB Modmail transcript read was rejected: %s", response.Code)
+	}
+	page := *response.CommandResult.ModmailTranscript
+	if len(page.Cursor) > 256 {
+		return v1.ModmailTranscriptPage{}, v1.ErrInvalidFrame
+	}
+	for _, entry := range page.Entries {
+		if entry.GuildID != guildID || entry.MemberID != memberID || entry.Generation != generation ||
+			!validDiscordSnowflake(entry.MessageID) || !validDiscordSnowflake(entry.ActorID) ||
+			(entry.Direction != "member" && entry.Direction != "staff") || !validTranscriptText(entry.Content) ||
+			len(entry.Content) == 0 || len(entry.Content) > 12<<10 || entry.CreatedAt.IsZero() || !entry.ExpiresAt.After(entry.CreatedAt) {
+			return v1.ModmailTranscriptPage{}, v1.ErrInvalidFrame
+		}
+	}
+	return page, nil
+}
+
+// PruneModmailTranscript removes one bounded page of expired records. The
+// caller must use a fresh idempotency key for each page and persist the cursor.
+func (c *Client) PruneModmailTranscript(ctx context.Context, namespace, guildID, actorID, cursor string,
+	limit int, requestID, idempotencyKey string) (v1.ModmailTranscriptPage, int, error) {
+	if namespace == "" || !validDiscordSnowflake(guildID) || !validDiscordSnowflake(actorID) || len(cursor) > 256 ||
+		limit < 1 || limit > 32 || requestID == "" || idempotencyKey == "" {
+		return v1.ModmailTranscriptPage{}, 0, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "command-execute",
+		Command: "modmail-transcript", Namespace: namespace, GuildID: guildID, UserID: actorID,
+		ModmailAction: "prune", ModmailCursor: cursor, Limit: limit, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.ModmailTranscriptPage{}, 0, err
+	}
+	if !response.OK || response.CommandResult == nil || response.CommandResult.Name != "modmail-transcript" ||
+		response.CommandResult.Kind != "modmail.transcript.v1" || response.CommandResult.ModmailTranscript == nil ||
+		len(response.CommandResult.ModmailTranscript.Entries) != 0 || response.CommandResult.TranscriptPruned < 0 ||
+		response.CommandResult.TranscriptPruned > limit {
+		return v1.ModmailTranscriptPage{}, 0, fmt.Errorf("NekoDB Modmail transcript prune was rejected: %s", response.Code)
+	}
+	page := *response.CommandResult.ModmailTranscript
+	if len(page.Cursor) > 256 {
+		return v1.ModmailTranscriptPage{}, 0, v1.ErrInvalidFrame
+	}
+	return page, response.CommandResult.TranscriptPruned, nil
 }
 
 // ExecuteCatalog reads products from the same versioned definition used for
