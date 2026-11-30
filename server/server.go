@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -515,6 +516,19 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		return response
 	}
 	switch req.Operation {
+	case "capabilities":
+		if !validEmptyMonitoringRequest(req) {
+			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
+			return response
+		}
+		payload, err := json.Marshal(v1.Capabilities{ProtocolVersion: v1.Version, Operations: s.capabilities(principal)})
+		if err != nil || len(payload) > v1.MaxFrameBytes {
+			response.Code, response.Message = "UNAVAILABLE", "database capabilities are unavailable"
+			return response
+		}
+		response.OK = true
+		response.Value = payload
+		return response
 	case "counter-read", "counter-write":
 		if !validCounterRequest(req) {
 			response.Code, response.Message = "INVALID_REQUEST", "counter request is invalid"
@@ -1207,7 +1221,7 @@ func (s *Server) authorized(principal Principal, operation, namespace string) bo
 	if !knownOperation(operation) || !contains(principal.Operations, operation) {
 		return false
 	}
-	if operation == "health" || operation == "readiness" || operation == "stats" || operation == "metrics" {
+	if operation == "capabilities" || operation == "health" || operation == "readiness" || operation == "stats" || operation == "metrics" {
 		if namespace != "" {
 			return false
 		}
@@ -1221,7 +1235,7 @@ func (s *Server) authorized(principal Principal, operation, namespace string) bo
 		return false
 	}
 	if principal.Role == RoleReadOnly || principal.Role == RoleController {
-		return operation == "health" || operation == "readiness" || operation == "stats" || operation == "metrics" || operation == "get" ||
+		return operation == "capabilities" || operation == "health" || operation == "readiness" || operation == "stats" || operation == "metrics" || operation == "get" ||
 			operation == "economy-balance" || operation == "economy-history" || operation == "economy-reconcile" || operation == "sorted-set-read" || operation == "counter-read" ||
 			operation == "hash-read" || operation == "set-read" || operation == "list-read"
 	}
@@ -1294,12 +1308,40 @@ func validRole(role string) bool {
 }
 
 func knownOperation(operation string) bool {
-	switch operation {
-	case "health", "readiness", "stats", "metrics", "get", "put", "delete", "economy-balance", "economy-history", "economy-reconcile", "economy-daily", "economy-transfer", "economy-adjust", "moderation-history", "moderation-automod", "command-register", "command-execute", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write":
-		return true
-	default:
-		return false
+	for _, supported := range protocolCapabilityOperations {
+		if operation == supported {
+			return true
+		}
 	}
+	return false
+}
+
+var protocolCapabilityOperations = []string{
+	"capabilities", "command-execute", "command-register", "counter-read", "counter-write", "delete", "economy-adjust",
+	"economy-balance", "economy-daily", "economy-history", "economy-reconcile", "economy-transfer", "get", "hash-read",
+	"hash-write", "health", "list-read", "list-write", "metrics", "moderation-automod", "moderation-history", "put",
+	"readiness", "set-read", "set-write", "sorted-set-read", "sorted-set-write", "stats",
+}
+
+func (s *Server) capabilities(principal Principal) []string {
+	operations := make([]string, 0, len(protocolCapabilityOperations))
+	for _, operation := range protocolCapabilityOperations {
+		if !knownOperation(operation) {
+			continue
+		}
+		if s.authorized(principal, operation, "") {
+			operations = append(operations, operation)
+			continue
+		}
+		for _, namespace := range principal.Namespaces {
+			if s.authorized(principal, operation, namespace) {
+				operations = append(operations, operation)
+				break
+			}
+		}
+	}
+	sort.Strings(operations)
+	return operations
 }
 
 func validCollectionRequest(req v1.Request) bool {

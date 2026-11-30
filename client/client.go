@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"regexp"
 	"strings"
@@ -31,6 +32,7 @@ const (
 )
 
 var applicationIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+var capabilityOperationPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
 
 var ErrTLSIdentityChanged = errors.New("NekoDB client TLS identity changed during connection setup; retry with the same idempotency key")
 
@@ -348,6 +350,35 @@ func (c *Client) StorageStats(ctx context.Context, requestID string) (v1.Storage
 		return v1.StorageStats{}, v1.ErrInvalidFrame
 	}
 	return stats, nil
+}
+
+// Capabilities returns the protocol version and operations explicitly
+// available to this authenticated principal. Namespace names are never
+// returned. The server carries this typed JSON payload in Response.Value so
+// the protocol-v1 response schema remains backward compatible.
+func (c *Client) Capabilities(ctx context.Context, requestID string) (v1.Capabilities, error) {
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "capabilities"})
+	if err != nil {
+		return v1.Capabilities{}, err
+	}
+	if !response.OK || len(response.Value) == 0 || len(response.Value) > 16<<10 {
+		return v1.Capabilities{}, fmt.Errorf("NekoDB capabilities were rejected: %s", response.Code)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(response.Value))
+	decoder.DisallowUnknownFields()
+	var capabilities v1.Capabilities
+	if decoder.Decode(&capabilities) != nil || decoder.Decode(new(any)) != io.EOF ||
+		capabilities.ProtocolVersion != v1.Version || len(capabilities.Operations) > 64 {
+		return v1.Capabilities{}, v1.ErrInvalidFrame
+	}
+	previous := ""
+	for _, operation := range capabilities.Operations {
+		if !capabilityOperationPattern.MatchString(operation) || operation <= previous {
+			return v1.Capabilities{}, v1.ErrInvalidFrame
+		}
+		previous = operation
+	}
+	return capabilities, nil
 }
 
 // RuntimeMetrics returns process-wide aggregate counters. The server grants

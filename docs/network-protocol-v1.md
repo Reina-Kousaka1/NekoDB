@@ -36,6 +36,7 @@ corpus through `go test` and does not run a sustained fuzz campaign.
 
 | Operation | Required fields | Effect |
 | --- | --- | --- |
+| `capabilities` | none | Returns the authenticated principal's explicitly granted operations allowed by its role, plus protocol version. A namespaced operation is listed only if at least one configured namespace permits it; namespace names are not disclosed. This is operation-level discovery, not proof that a command definition or other business resource is provisioned. Requires an explicit `capabilities` grant and is available to controller/read-only roles. The typed JSON payload is carried in the existing `value` field to preserve the protocol-v1 response schema. |
 | `health` | none | Confirms the authenticated protocol listener responded. |
 | `readiness` | none | Returns readiness and bounded storage counters. |
 | `stats` | none | Returns sequence, bounded counters, actual appended WAL bytes (excluding the header/checkpoint base), and the remaining WAL capacity under the store-file limit. Protocol v1 does not expose base or total file bytes. |

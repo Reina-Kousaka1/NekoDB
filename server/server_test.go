@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"math/big"
@@ -135,6 +136,53 @@ func issueLeaf(t *testing.T, dir, name string, ca *x509.Certificate, caKey *ecds
 
 func pkixName(commonName string) pkix.Name { return pkix.Name{CommonName: commonName} }
 
+func TestControllerCapabilitiesAreExplicitAndReadOnly(t *testing.T) {
+	store, err := storage.Open(filepath.Join(t.TempDir(), "capabilities.wal"), make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	cfg := DefaultConfig()
+	cfg.RequestsPerMinute = 100
+	s := &Server{store: store, config: cfg, buckets: make(map[string]bucket)}
+	principal := Principal{Role: RoleController, Namespaces: []string{"private-controller-namespace"}, Operations: []string{
+		"capabilities", "health", "stats", "get", "put", "economy-balance", "economy-daily",
+	}}
+	response := s.handle("jc-monitor", principal, v1.Request{Version: v1.Version, RequestID: "jc-capabilities", Operation: "capabilities"})
+	if !response.OK || len(response.Value) == 0 {
+		t.Fatalf("capabilities response=%+v", response)
+	}
+	var capabilities v1.Capabilities
+	if err := json.Unmarshal(response.Value, &capabilities); err != nil {
+		t.Fatal("decode capabilities:", err)
+	}
+	if capabilities.ProtocolVersion != v1.Version {
+		t.Fatalf("protocol version=%d, want %d", capabilities.ProtocolVersion, v1.Version)
+	}
+	want := []string{"capabilities", "economy-balance", "get", "health", "stats"}
+	if len(capabilities.Operations) != len(want) {
+		t.Fatalf("capabilities=%v, want %v", capabilities.Operations, want)
+	}
+	for i, operation := range want {
+		if capabilities.Operations[i] != operation {
+			t.Fatalf("capabilities=%v, want %v", capabilities.Operations, want)
+		}
+	}
+	if strings.Contains(string(response.Value), "private-controller-namespace") {
+		t.Fatal("capabilities disclosed a configured namespace")
+	}
+	denied := s.handle("jc-monitor", Principal{Role: RoleController, Operations: []string{"health"}},
+		v1.Request{Version: v1.Version, RequestID: "jc-capabilities-ungranted", Operation: "capabilities"})
+	if denied.OK || denied.Code != "FORBIDDEN" {
+		t.Fatalf("ungranted capabilities response=%+v", denied)
+	}
+	malformed := s.handle("jc-monitor", principal, v1.Request{Version: v1.Version, RequestID: "jc-capabilities-payload",
+		Operation: "capabilities", Command: "unexpected"})
+	if malformed.OK || malformed.Code != "INVALID_REQUEST" {
+		t.Fatalf("capabilities accepted request payload: %+v", malformed)
+	}
+}
+
 func TestValidCommandExecutionAcceptsPurgeIntent(t *testing.T) {
 	req := v1.Request{Version: v1.Version, RequestID: "purge-debug-1", Operation: "command-execute",
 		Command: "moderation-case", Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678",
@@ -243,13 +291,15 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	cfg.RequestsPerMinute = 1000
 	cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile = certs.serverCert, certs.serverKey, certs.caFile
 	cfg.Principals["nekotori"] = Principal{Role: RoleApplication, Namespaces: []string{"test", "other"},
-		Operations: []string{"health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance", "economy-history", "economy-reconcile", "economy-transfer", "economy-adjust", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
+		Operations: []string{"capabilities", "health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance", "economy-history", "economy-reconcile", "economy-transfer", "economy-adjust", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
 	cfg.Principals["otherapp"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"get", "economy-balance", "command-execute", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
 	cfg.Principals["ungranted"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"sorted-set-read", "counter-read"}}
 	cfg.Principals["nekoadmin"] = Principal{Role: RoleAdmin, Namespaces: []string{"test"},
 		Operations: []string{"command-register", "economy-adjust", "economy-history"}, CommandTargets: []string{"nekotori"}}
 	cfg.Principals["observer"] = Principal{Role: RoleReadOnly, Namespaces: []string{"test"},
 		Operations: []string{"metrics", "get", "put", "economy-balance", "economy-history", "economy-reconcile", "economy-daily", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
+	cfg.Principals["jc-monitor"] = Principal{Role: RoleController, Namespaces: []string{"controller-test"},
+		Operations: []string{"capabilities", "health", "stats", "get", "put", "economy-balance", "economy-daily"}}
 	server, err := New(cfg, store)
 	if err != nil {
 		t.Fatal(err)
@@ -287,6 +337,13 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		t.Fatal("initialize synthetic administrator client")
 	}
 	t.Cleanup(func() { _ = adminDB.Close() })
+	controllerCertificate, controllerKey := makeClientCertificate(t, certs, "jc-monitor")
+	controllerDB, err := client.New(client.Config{Address: listener.Addr().String(), ServerName: "nekodb.test", CAFile: certs.caFile,
+		ClientCert: controllerCertificate, ClientKey: controllerKey, Timeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal("initialize synthetic controller client:", err)
+	}
+	t.Cleanup(func() { _ = controllerDB.Close() })
 	if _, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "pool-health-1", Operation: "health"}); err != nil {
 		t.Fatalf("first pooled health request: %v", err)
 	}
@@ -295,6 +352,24 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	}
 	if accepted := listener.accepted.Load(); accepted != 1 {
 		t.Fatalf("two serial mTLS requests opened %d connections, want 1", accepted)
+	}
+	capabilities, err := db.Capabilities(ctx, "nekotori-capabilities")
+	if err != nil || capabilities.ProtocolVersion != v1.Version || len(capabilities.Operations) == 0 {
+		t.Fatalf("authenticated capability discovery=%+v err=%v", capabilities, err)
+	}
+	if !contains(capabilities.Operations, "economy-daily") || !contains(capabilities.Operations, "command-execute") {
+		t.Fatalf("capability discovery omitted granted operations: %v", capabilities.Operations)
+	}
+	controllerCapabilities, err := controllerDB.Capabilities(ctx, "jc-controller-capabilities")
+	if err != nil || controllerCapabilities.ProtocolVersion != v1.Version ||
+		!contains(controllerCapabilities.Operations, "get") || !contains(controllerCapabilities.Operations, "economy-balance") ||
+		contains(controllerCapabilities.Operations, "put") || contains(controllerCapabilities.Operations, "economy-daily") {
+		t.Fatalf("controller capabilities=%+v err=%v", controllerCapabilities, err)
+	}
+	writeResponse, err := controllerDB.Do(ctx, v1.Request{Version: v1.Version, RequestID: "jc-controller-write-denied", Operation: "put",
+		Namespace: "controller-test", Key: "must-not-write", Value: []byte("synthetic"), IdempotencyKey: "controller-write"})
+	if err != nil || writeResponse.OK || writeResponse.Code != "FORBIDDEN" {
+		t.Fatalf("controller mutation response=%+v err=%v", writeResponse, err)
 	}
 	_, _, err = db.AdjustWallet(ctx, "test", "guild-1", "user-1", "operator-1", 50, "test grant", "adjust-app-denied", "adjust-app-request")
 	if err == nil || !strings.Contains(err.Error(), "FORBIDDEN") {

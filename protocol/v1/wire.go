@@ -114,6 +114,13 @@ type Response struct {
 	ListLength        *int                `json:"list_length,omitempty"`
 }
 
+// Capabilities is the bounded, authenticated protocol-v1 capability payload.
+// It is carried in Response.Value to preserve the existing response schema.
+type Capabilities struct {
+	ProtocolVersion int      `json:"protocol_version"`
+	Operations      []string `json:"operations"`
+}
+
 // EconomyAudit is aggregate evidence from a complete audit of one guild wallet.
 // The protocol never returns individual ledger records through this operation.
 type EconomyAudit struct {
