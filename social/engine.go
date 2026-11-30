@@ -207,6 +207,17 @@ func (e *Engine) loadConsentReceipt(key, fingerprint string) (ConsentResult, err
 	if json.Unmarshal(encoded, &receipt) != nil || receipt.Fingerprint != fingerprint || receipt.Result.GuildID == "" || receipt.Result.UserID == "" || receipt.Result.UpdatedAt.IsZero() {
 		return ConsentResult{}, ErrStorageCorrupted
 	}
+	stateData, stateExists, err := e.store.Get(e.key("consent:" + receipt.Result.GuildID + ":" + receipt.Result.UserID))
+	if err != nil || !stateExists {
+		return ConsentResult{}, ErrStorageCorrupted
+	}
+	var state consentState
+	if json.Unmarshal(stateData, &state) != nil || state.Updated.IsZero() {
+		return ConsentResult{}, ErrStorageCorrupted
+	}
+	receipt.Result.Enabled = state.Enabled
+	receipt.Result.Changed = false
+	receipt.Result.UpdatedAt = state.Updated
 	receipt.Result.Duplicate = true
 	return receipt.Result, nil
 }

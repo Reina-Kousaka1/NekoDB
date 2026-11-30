@@ -479,8 +479,12 @@ by default; opt-in/out always changes only the invoking member's own preference
 for that application, namespace, and guild. A social action requires both
 members to have opted in and rejects self-interactions. The actor cooldown,
 idempotency receipt, and result are committed atomically. Reusing an
-idempotency key with changed action data is rejected. The feature stores no
-message text or queryable interaction timeline and does not create relationships.
+idempotency key with changed action data is rejected. A duplicate consent
+request reports the current stored consent and update time without reapplying
+the original setting. Consent receipts remain permanent: expiring them without
+a protocol-level stale-request rejection guarantee could let an old opt-in be
+reapplied after opt-out. The feature stores no message text or queryable
+interaction timeline and does not create relationships.
 See [`social-interactions.md`](social-interactions.md) for capacity and
 Discord-side validation boundaries.
 
