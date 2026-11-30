@@ -227,4 +227,15 @@ func TestCareerActionsUnlockAtConfiguredLevel(t *testing.T) {
 	if err != nil || result.ActionCode != "showcase" || result.Level != 2 {
 		t.Fatalf("unlocked action result=%+v err=%v", result, err)
 	}
+	if _, err := engine.SelectCareer("guild-2", "member-1", "ballet", "guild-two-select", config); err != nil {
+		t.Fatal(err)
+	}
+	otherGuild, err := engine.CareerSnapshot("guild-2", "member-1", config)
+	if err != nil || otherGuild.Careers[0].Level != 1 || otherGuild.Careers[0].Actions[1].ItemEquipped ||
+		otherGuild.Careers[0].Actions[1].Unlocked {
+		t.Fatalf("career item leaked across guilds: profile=%+v err=%v", otherGuild, err)
+	}
+	if _, err := engine.PracticeCareer("guild-2", "member-1", "showcase", "guild-two-locked-practice", config); !errors.Is(err, ErrCareerActionLocked) {
+		t.Fatalf("guild-one equipment unlocked guild-two action: %v", err)
+	}
 }
