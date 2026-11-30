@@ -171,9 +171,10 @@ file. The WAL is protected by an OS-level exclusive lock while open. Network
 filesystem locking has not been validated. Economy state is guild/user-scoped.
 Network access requires TLS 1.3, mTLS, application identity from a URI SAN,
 and explicit operation and namespace grants. The server library and official
-client support validated in-process TLS identity reloads; the standalone daemon
-does not yet expose a reload trigger, and automated key rotation and WAL
-pruning remain open. See [`docs/backup-format.md`](docs/backup-format.md) for backup
+client support validated TLS identity reloads. On non-Windows systems, the
+standalone daemon applies staged certificate, CA, and revocation-list updates
+after `SIGHUP`; Windows requires a controlled restart. Automated key rotation
+and WAL pruning remain open. See [`docs/backup-format.md`](docs/backup-format.md) for backup
 scope and restore guarantees, and [`docs/documents.md`](docs/documents.md) for
 the current collection and index contract.
 Do not use production data or secrets with this development slice. See
