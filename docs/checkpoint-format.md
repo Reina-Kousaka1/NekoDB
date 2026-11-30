@@ -20,6 +20,11 @@ not establish survival of arbitrary power loss or media failure. Operators
 must stop older NekoDB binaries before compacting: older versions use only the
 WAL-file lock and do not honor the sidecar lock. The previous raw WAL is not
 retained by this operation, so make and verify an independent backup first.
+A failure known to occur before replacement leaves the original store writable
+after it is reopened. If replacement is visible but directory durability is
+uncertain, the engine reopens the matching state in read-only/poisoned mode;
+close and recover it before accepting further writes. Tests inject failures on
+both sides of publication, but do not simulate power loss or media failure.
 
 The v2 store consists of the normal authenticated NekoDB header followed by a
 single checkpoint frame:

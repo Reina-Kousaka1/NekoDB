@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,8 +15,15 @@ import (
 // A concurrent in-process commit causes ErrCompactConflict and leaves the WAL
 // unchanged. The compacted file is atomically renamed over the active path.
 func (s *Store) Compact(masterKey []byte) (CheckpointInfo, error) {
+	return s.compactWithPublisher(masterKey, publishReplace)
+}
+
+func (s *Store) compactWithPublisher(masterKey []byte, publish func(string, string) error) (CheckpointInfo, error) {
 	if s == nil || len(masterKey) != 32 {
 		return CheckpointInfo{}, ErrInvalidKey
+	}
+	if publish == nil {
+		return CheckpointInfo{}, ErrInvalidMutation
 	}
 	s.mu.RLock()
 	if s.closed {
@@ -93,13 +101,17 @@ func (s *Store) Compact(masterKey []byte) (CheckpointInfo, error) {
 		return CheckpointInfo{}, fmt.Errorf("close active WAL before compaction: %w", ErrOutcomeUnknown)
 	}
 	s.file = nil
-	if err := publishReplace(checkpointPath, activePath); err != nil {
-		reopenErr := s.reopenActiveLocked(masterKey, true)
+	if err := publish(checkpointPath, activePath); err != nil {
+		uncertain := errors.Is(err, ErrOutcomeUnknown)
+		reopenErr := s.reopenActiveLocked(masterKey, uncertain)
 		if reopenErr != nil {
 			s.closed = true
-			return CheckpointInfo{}, fmt.Errorf("active compaction publication outcome is unknown (%v); reopen failed: %w", err, ErrOutcomeUnknown)
+			return CheckpointInfo{}, fmt.Errorf("active compaction failed (%v); reopening the store failed: %w", err, ErrOutcomeUnknown)
 		}
-		return CheckpointInfo{}, fmt.Errorf("active compaction publication outcome is unknown (%v): %w", err, ErrOutcomeUnknown)
+		if uncertain {
+			return CheckpointInfo{}, fmt.Errorf("active compaction publication outcome is unknown: %w", ErrOutcomeUnknown)
+		}
+		return CheckpointInfo{}, fmt.Errorf("active compaction was not published: %w", err)
 	}
 	if err := s.reopenActiveLocked(masterKey, false); err != nil {
 		s.poisoned = true

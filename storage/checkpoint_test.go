@@ -118,6 +118,77 @@ func TestConcurrentCommitsAndActiveCompactRemainConsistent(t *testing.T) {
 	}
 }
 
+func TestActiveCompactPublicationFailureBeforeReplaceKeepsStoreUsable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "compact-before-publish.wal")
+	key := testKey()
+	store, err := Open(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Commit("before-publish-seed", []Mutation{{Key: "account", Value: []byte("10")}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.compactWithPublisher(key, func(string, string) error { return os.ErrPermission })
+	if err == nil || errors.Is(err, ErrOutcomeUnknown) {
+		t.Fatalf("pre-publication failure=%v, want a known non-published error", err)
+	}
+	if _, err := store.Commit("after-publish-failure", []Mutation{{Key: "audit", Value: []byte("still writable")}}); err != nil {
+		t.Fatalf("store was poisoned despite known pre-publication failure: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = Open(path, key)
+	if err != nil {
+		t.Fatalf("reopen after known publication failure: %v", err)
+	}
+	defer store.Close()
+	if value, ok, err := store.Get("account"); err != nil || !ok || string(value) != "10" {
+		t.Fatalf("account=%q exists=%v err=%v", value, ok, err)
+	}
+	if value, ok, err := store.Get("audit"); err != nil || !ok || string(value) != "still writable" {
+		t.Fatalf("audit=%q exists=%v err=%v", value, ok, err)
+	}
+}
+
+func TestActiveCompactPublicationOutcomeUnknownReopensReadOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "compact-unknown-publish.wal")
+	key := testKey()
+	store, err := Open(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Commit("unknown-publish-seed", []Mutation{{Key: "account", Value: []byte("25")}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.compactWithPublisher(key, func(tempPath, destination string) error {
+		if err := publishReplace(tempPath, destination); err != nil {
+			return err
+		}
+		return ErrOutcomeUnknown
+	})
+	if !errors.Is(err, ErrOutcomeUnknown) {
+		t.Fatalf("post-replace failure=%v, want unknown outcome", err)
+	}
+	if _, err := store.Commit("must-not-commit", []Mutation{{Key: "account", Value: []byte("999")}}); !errors.Is(err, ErrOutcomeUnknown) {
+		t.Fatalf("write after unknown publication outcome=%v", err)
+	}
+	if value, ok, err := store.Get("account"); err != nil || !ok || string(value) != "25" {
+		t.Fatalf("account after unknown outcome=%q exists=%v err=%v", value, ok, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = Open(path, key)
+	if err != nil {
+		t.Fatalf("reopen after unknown publication outcome: %v", err)
+	}
+	defer store.Close()
+	if duplicate, err := store.Commit("unknown-publish-seed", []Mutation{{Key: "account", Value: []byte("25")}}); err != nil || !duplicate.Duplicate {
+		t.Fatalf("seed receipt after reopen=%+v err=%v", duplicate, err)
+	}
+}
+
 func TestCheckpointIsCompactReopenableAndPreservesIdempotency(t *testing.T) {
 	dir := t.TempDir()
 	key := bytes.Repeat([]byte{0x73}, 32)
