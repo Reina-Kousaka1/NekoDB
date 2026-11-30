@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
@@ -108,7 +110,7 @@ func (e *Engine) ReconcileWallet(guildID, userID string) (WalletReconciliation, 
 				var entry LedgerEntry
 				if json.Unmarshal(row.Value, &entry) != nil || entry.GuildID != guildID || entry.UserID != userID ||
 					entry.Sequence == 0 || entry.ID == "" || entry.Reference == "" || entry.OccurredAt.IsZero() ||
-					entry.WalletBalance < 0 || entry.BankBalance < 0 || !validLedgerKind(entry.Kind) ||
+					entry.WalletBalance < 0 || entry.BankBalance < 0 || !validLedgerKind(entry.Kind) || !validLedgerDetails(entry) ||
 					row.Key != ledgerKey(prefix, entry.Sequence) {
 					return storage.ErrCorrupt
 				}
@@ -204,6 +206,8 @@ type LedgerEntry struct {
 	WalletBalance  int64     `json:"wallet_balance"`
 	BankBalance    int64     `json:"bank_balance"`
 	CounterpartyID string    `json:"counterparty_id,omitempty"`
+	ActorID        string    `json:"actor_id,omitempty"`
+	Reason         string    `json:"reason,omitempty"`
 	Reference      string    `json:"reference"`
 	OccurredAt     time.Time `json:"occurred_at"`
 }
@@ -238,7 +242,7 @@ func (e *Engine) LedgerPage(guildID, userID, cursor string, limit int) ([]Ledger
 		var entry LedgerEntry
 		if json.Unmarshal(row.Value, &entry) != nil || entry.GuildID != guildID || entry.UserID != userID ||
 			entry.Sequence == 0 || entry.ID == "" || entry.Reference == "" || entry.OccurredAt.IsZero() ||
-			entry.WalletBalance < 0 || entry.BankBalance < 0 || !validLedgerKind(entry.Kind) ||
+			entry.WalletBalance < 0 || entry.BankBalance < 0 || !validLedgerKind(entry.Kind) || !validLedgerDetails(entry) ||
 			row.Key != ledgerKey(prefix, entry.Sequence) {
 			return nil, "", false, storage.ErrCorrupt
 		}
@@ -253,7 +257,7 @@ func (e *Engine) LedgerPage(guildID, userID, cursor string, limit int) ([]Ledger
 
 func (e *Engine) ledgerMutations(tx storage.ReadTx, entry LedgerEntry) ([]storage.Mutation, error) {
 	if e == nil || !safeID.MatchString(entry.GuildID) || !safeID.MatchString(entry.UserID) ||
-		entry.ID == "" || entry.Reference == "" || entry.OccurredAt.IsZero() || !validLedgerKind(entry.Kind) ||
+		entry.ID == "" || entry.Reference == "" || entry.OccurredAt.IsZero() || !validLedgerKind(entry.Kind) || !validLedgerDetails(entry) ||
 		entry.WalletBalance < 0 || entry.BankBalance < 0 {
 		return nil, ErrInvalidRequest
 	}
@@ -287,9 +291,18 @@ func ledgerKey(prefix string, sequence uint64) string {
 
 func validLedgerKind(kind string) bool {
 	switch kind {
-	case "daily", "reward", "purchase", "refund", "transfer", "bank":
+	case "daily", "reward", "purchase", "refund", "transfer", "bank", "adjustment":
 		return true
 	default:
 		return false
 	}
+}
+
+func validLedgerDetails(entry LedgerEntry) bool {
+	if entry.Kind == "adjustment" {
+		return safeID.MatchString(entry.ActorID) && entry.Reason != "" && len(entry.Reason) <= 256 &&
+			utf8.ValidString(entry.Reason) && strings.TrimSpace(entry.Reason) == entry.Reason &&
+			strings.IndexFunc(entry.Reason, unicode.IsControl) < 0
+	}
+	return entry.ActorID == "" && entry.Reason == ""
 }

@@ -472,9 +472,13 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		response.Code, response.Message = "FORBIDDEN", "operation is not authorized"
 		return response
 	}
-	if req.Operation != "command-execute" && (req.BankAction != "" || req.TransformationAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
+	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.BankAction != "" || req.TransformationAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
 		req.ModmailMessageID != "" || req.ModmailDirection != "" || req.ModmailContent != "" || req.ModmailGeneration != 0 || req.ModmailCursor != "" || req.ModerationPhase != "" ||
 		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0) {
+		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
+		return response
+	}
+	if req.Operation != "economy-adjust" && req.ActorID != "" {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
 	}
@@ -918,10 +922,48 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		for i, entry := range entries {
 			page.Entries[i] = v1.EconomyLedgerEntry{Sequence: entry.Sequence, ID: entry.ID, GuildID: entry.GuildID,
 				UserID: entry.UserID, Kind: entry.Kind, WalletDelta: entry.WalletDelta, BankDelta: entry.BankDelta,
-				WalletBalance: entry.WalletBalance, BankBalance: entry.BankBalance, CounterpartyID: entry.CounterpartyID,
+				WalletBalance: entry.WalletBalance, BankBalance: entry.BankBalance, CounterpartyID: entry.CounterpartyID, ActorID: entry.ActorID, Reason: entry.Reason,
 				Reference: entry.Reference, OccurredAt: entry.OccurredAt}
 		}
 		response.OK, response.EconomyHistory = true, page
+		return response
+	case "economy-adjust":
+		if principal.Role != RoleAdmin {
+			response.Code, response.Message = "FORBIDDEN", "only an administrator principal can adjust economy balances"
+			return response
+		}
+		if !validEconomyAdjustmentRequest(req) {
+			response.Code, response.Message = "INVALID_REQUEST", "economy adjustment request is invalid"
+			return response
+		}
+		economyEngine, err := s.economyFor(appID, req.Namespace)
+		if err != nil {
+			response.Code, response.Message = "UNAVAILABLE", "economy adjustment is unavailable"
+			return response
+		}
+		result, err := economyEngine.AdjustWallet(req.GuildID, req.UserID, req.ActorID, req.Amount, req.Reason, req.IdempotencyKey)
+		if err != nil {
+			switch {
+			case errors.Is(err, economy.ErrInsufficient):
+				response.Code, response.Message = "INSUFFICIENT_FUNDS", "wallet adjustment would overdraw the account"
+			case errors.Is(err, economy.ErrOverflow):
+				response.Code, response.Message = "LIMIT_REACHED", "economy balance limit reached"
+			case errors.Is(err, economy.ErrIdempotency), errors.Is(err, storage.ErrIdempotencyConflict):
+				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
+			case errors.Is(err, storage.ErrTransactionConflict):
+				response.Code, response.Message = "TRANSACTION_CONFLICT", "concurrent update detected; retry with the same request identifier"
+			case errors.Is(err, storage.ErrOutcomeUnknown):
+				response.Code, response.Message = "COMMIT_UNKNOWN", "commit outcome is unknown; retry only with the same idempotency key"
+			case errors.Is(err, economy.ErrInvalidRequest):
+				response.Code, response.Message = "INVALID_REQUEST", "economy adjustment request is invalid"
+			default:
+				response.Code, response.Message = "UNAVAILABLE", "economy adjustment is unavailable"
+			}
+			return response
+		}
+		response.OK, response.Duplicate = true, result.Duplicate
+		response.EconomyAdjustment = &v1.EconomyAdjustment{GuildID: result.GuildID, UserID: result.UserID,
+			ActorID: result.ActorID, Amount: result.Amount, Balance: result.Balance, Reason: result.Reason, AdjustedAt: result.AdjustedAt}
 		return response
 	case "economy-reconcile":
 		if !validEconomyRequest(req) || len(req.Value) != 0 || req.IdempotencyKey != "" {
@@ -1164,7 +1206,7 @@ func validRole(role string) bool {
 
 func knownOperation(operation string) bool {
 	switch operation {
-	case "health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-history", "economy-reconcile", "economy-daily", "economy-transfer", "moderation-history", "moderation-automod", "command-register", "command-execute", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write":
+	case "health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-history", "economy-reconcile", "economy-daily", "economy-transfer", "economy-adjust", "moderation-history", "moderation-automod", "command-register", "command-execute", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write":
 		return true
 	default:
 		return false
@@ -1625,6 +1667,19 @@ func validEconomyRequest(req v1.Request) bool {
 	return req.Command == "" && req.TargetApplicationID == "" && req.ItemID == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && namespacePattern.MatchString(req.Namespace) && req.Key == "" &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
 		req.RecipientID == "" && req.Amount == 0
+}
+
+func validEconomyAdjustmentRequest(req v1.Request) bool {
+	return req.Command == "" && req.TargetApplicationID == "" && req.Key == "" && req.RecipientID == "" && req.ItemID == "" &&
+		req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && req.BankAction == "" && req.TransformationAction == "" &&
+		req.DataTypeAction == "" && req.Member == "" && req.PurchaseReference == "" && req.Limit == 0 && req.Score == nil &&
+		req.MinScore == nil && req.MaxScore == nil && req.ModerationAction == "" && req.ModerationPhase == "" && req.ModerationOutcome == "" &&
+		req.AutoModAction == "" && req.AutoModConfig == nil && req.AutoModEvent == nil && req.ModmailAction == "" && req.ModmailMessageID == "" &&
+		req.ModmailDirection == "" && req.ModmailContent == "" && req.ModmailGeneration == 0 && req.ModmailCursor == "" &&
+		req.TargetID == "" && req.DurationMS == 0 && req.PurgeLimit == 0 && len(req.Value) == 0 &&
+		namespacePattern.MatchString(req.Namespace) && economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
+		economyIDPattern.MatchString(req.ActorID) && req.Amount != 0 && len(req.Reason) <= 256 && strings.TrimSpace(req.Reason) == req.Reason &&
+		req.Reason != "" && req.IdempotencyKey != ""
 }
 
 func validEconomyHistoryRequest(req v1.Request) bool {

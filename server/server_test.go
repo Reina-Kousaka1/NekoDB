@@ -216,11 +216,11 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	cfg.RequestsPerMinute = 1000
 	cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile = certs.serverCert, certs.serverKey, certs.caFile
 	cfg.Principals["nekotori"] = Principal{Role: RoleApplication, Namespaces: []string{"test", "other"},
-		Operations: []string{"health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance", "economy-history", "economy-reconcile", "economy-transfer", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
+		Operations: []string{"health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance", "economy-history", "economy-reconcile", "economy-transfer", "economy-adjust", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
 	cfg.Principals["otherapp"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"get", "economy-balance", "command-execute", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
 	cfg.Principals["ungranted"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"sorted-set-read", "counter-read"}}
 	cfg.Principals["nekoadmin"] = Principal{Role: RoleAdmin, Namespaces: []string{"test"},
-		Operations: []string{"command-register"}, CommandTargets: []string{"nekotori"}}
+		Operations: []string{"command-register", "economy-adjust", "economy-history"}, CommandTargets: []string{"nekotori"}}
 	cfg.Principals["observer"] = Principal{Role: RoleReadOnly, Namespaces: []string{"test"},
 		Operations: []string{"get", "put", "economy-balance", "economy-history", "economy-reconcile", "economy-daily", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
 	server, err := New(cfg, store)
@@ -253,6 +253,13 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	ctx := context.Background()
+	adminCertificate, adminKey := makeClientCertificate(t, certs, "nekoadmin")
+	adminDB, err := client.New(client.Config{Address: listener.Addr().String(), ServerName: "nekodb.test", CAFile: certs.caFile,
+		ClientCert: adminCertificate, ClientKey: adminKey, Timeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal("initialize synthetic administrator client")
+	}
+	t.Cleanup(func() { _ = adminDB.Close() })
 	if _, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "pool-health-1", Operation: "health"}); err != nil {
 		t.Fatalf("first pooled health request: %v", err)
 	}
@@ -261,6 +268,25 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	}
 	if accepted := listener.accepted.Load(); accepted != 1 {
 		t.Fatalf("two serial mTLS requests opened %d connections, want 1", accepted)
+	}
+	_, _, err = db.AdjustWallet(ctx, "test", "guild-1", "user-1", "operator-1", 50, "test grant", "adjust-app-denied", "adjust-app-request")
+	if err == nil || !strings.Contains(err.Error(), "FORBIDDEN") {
+		t.Fatalf("application client adjustment error=%v, want role denial despite an explicit operation grant", err)
+	}
+	adjustment, duplicate, err := adminDB.AdjustWallet(ctx, "test", "guild-1", "user-1", "operator-1", 50,
+		"verified test grant", "adjust-admin-1", "adjust-admin-request-1")
+	if err != nil || duplicate || adjustment.Balance != 50 || adjustment.ActorID != "operator-1" {
+		t.Fatalf("administrator adjustment=%+v duplicate=%v err=%v", adjustment, duplicate, err)
+	}
+	adjustment, duplicate, err = adminDB.AdjustWallet(ctx, "test", "guild-1", "user-1", "operator-1", 50,
+		"verified test grant", "adjust-admin-1", "adjust-admin-request-2")
+	if err != nil || !duplicate || adjustment.Balance != 50 {
+		t.Fatalf("administrator adjustment replay=%+v duplicate=%v err=%v", adjustment, duplicate, err)
+	}
+	page, err := adminDB.EconomyHistory(ctx, "test", "guild-1", "user-1", "", "adjust-history-1", 10)
+	if err != nil || len(page.Entries) != 1 || page.Entries[0].Kind != "adjustment" || page.Entries[0].ActorID != "operator-1" ||
+		page.Entries[0].Reason != "verified test grant" {
+		t.Fatalf("administrator adjustment history=%+v err=%v", page, err)
 	}
 	storageStats, err := db.StorageStats(ctx, "storage-stats-1")
 	if err != nil || !storageStats.Ready || storageStats.MaxWALBytes < storageStats.WALBytes ||

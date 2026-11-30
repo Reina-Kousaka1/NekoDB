@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
@@ -91,6 +93,19 @@ type TransferResult struct {
 	TransferredAt     time.Time `json:"transferred_at"`
 	DefinitionVersion uint64    `json:"definition_version,omitempty"`
 	Duplicate         bool      `json:"-"`
+}
+
+// AdjustmentResult records an operator-authorized wallet correction. The
+// actor and reason are retained in the durable ledger for later reconciliation.
+type AdjustmentResult struct {
+	GuildID    string    `json:"guild_id"`
+	UserID     string    `json:"user_id"`
+	ActorID    string    `json:"actor_id"`
+	Amount     int64     `json:"amount"`
+	Balance    int64     `json:"balance"`
+	Reason     string    `json:"reason"`
+	AdjustedAt time.Time `json:"adjusted_at"`
+	Duplicate  bool      `json:"-"`
 }
 
 // BankResult records one atomic movement between a wallet and its guild bank.
@@ -238,6 +253,11 @@ type persistedResult struct {
 type persistedTransfer struct {
 	Fingerprint string         `json:"fingerprint"`
 	Result      TransferResult `json:"result"`
+}
+
+type persistedAdjustment struct {
+	Fingerprint string           `json:"fingerprint"`
+	Result      AdjustmentResult `json:"result"`
 }
 
 type persistedBank struct {
@@ -1332,6 +1352,94 @@ func (e *Engine) TransferWithVersion(guildID, senderID, recipientID string, amou
 	}
 	if receipt.Duplicate {
 		return e.loadDuplicateTransfer(receiptKey, fingerprint)
+	}
+	return result, nil
+}
+
+// AdjustWallet applies one signed, operator-authorized correction to a single
+// guild wallet. The account, ledger entry, result history, and idempotency
+// receipt commit atomically. A negative amount may not overdraw the wallet.
+func (e *Engine) AdjustWallet(guildID, userID, actorID string, amount int64, reason, requestID string) (AdjustmentResult, error) {
+	reason = strings.TrimSpace(reason)
+	if e == nil || e.store == nil || !safeID.MatchString(guildID) || !safeID.MatchString(userID) ||
+		!safeID.MatchString(actorID) || !safeID.MatchString(requestID) || amount == 0 || amount == math.MinInt64 ||
+		reason == "" || len(reason) > 256 || !utf8.ValidString(reason) || strings.IndexFunc(reason, unicode.IsControl) >= 0 {
+		return AdjustmentResult{}, ErrInvalidRequest
+	}
+	txID := "adjustment:" + hashID(e.scope+"\x00"+guildID+"\x00"+actorID+"\x00"+requestID)
+	fingerprintBytes, _ := json.Marshal(struct {
+		Operation string `json:"operation"`
+		Scope     string `json:"scope"`
+		GuildID   string `json:"guild_id"`
+		UserID    string `json:"user_id"`
+		ActorID   string `json:"actor_id"`
+		Amount    int64  `json:"amount"`
+		Reason    string `json:"reason"`
+	}{"economy.adjust.v1", e.scope, guildID, userID, actorID, amount, reason})
+	digest := sha256.Sum256(fingerprintBytes)
+	fingerprint := hex.EncodeToString(digest[:])
+	receiptKey := e.key("adjustment-receipt:" + hashID(txID))
+	historyKey := e.key("adjustment-history:" + hashID(txID))
+	accountKey := e.key("account:" + guildID + ":" + userID)
+	now := e.now().UTC().Truncate(time.Millisecond)
+	if now.UnixMilli() <= 0 {
+		return AdjustmentResult{}, ErrInvalidRequest
+	}
+	var result AdjustmentResult
+	receipt, err := e.store.Transact(txID, fingerprint, func(tx storage.ReadTx) ([]storage.Mutation, error) {
+		var current account
+		if encoded, exists := tx.Get(accountKey); exists && json.Unmarshal(encoded, &current) != nil {
+			return nil, storage.ErrCorrupt
+		}
+		if invalidAccount(current) {
+			return nil, storage.ErrCorrupt
+		}
+		if amount < 0 {
+			if current.Balance < -amount {
+				return nil, ErrInsufficient
+			}
+		} else if current.Balance > math.MaxInt64-amount {
+			return nil, ErrOverflow
+		}
+		current.Balance += amount
+		result = AdjustmentResult{GuildID: guildID, UserID: userID, ActorID: actorID, Amount: amount,
+			Balance: current.Balance, Reason: reason, AdjustedAt: now}
+		accountData, err := json.Marshal(current)
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		receiptData, err := json.Marshal(persistedAdjustment{Fingerprint: fingerprint, Result: result})
+		if err != nil {
+			return nil, storage.ErrCorrupt
+		}
+		ledger, err := e.ledgerMutations(tx, LedgerEntry{ID: hashID(txID), GuildID: guildID, UserID: userID,
+			Kind: "adjustment", WalletDelta: amount, WalletBalance: current.Balance, BankBalance: current.BankBalance,
+			ActorID: actorID, Reason: reason, Reference: hashID(txID), OccurredAt: now})
+		if err != nil {
+			return nil, err
+		}
+		mutations := []storage.Mutation{{Key: accountKey, Value: accountData}, {Key: receiptKey, Value: receiptData},
+			{Key: historyKey, Value: receiptData}}
+		return append(mutations, ledger...), nil
+	})
+	if errors.Is(err, storage.ErrIdempotencyConflict) {
+		return AdjustmentResult{}, ErrIdempotency
+	}
+	if err != nil {
+		return AdjustmentResult{}, err
+	}
+	if receipt.Duplicate {
+		encoded, exists, err := e.store.Get(receiptKey)
+		if err != nil || !exists {
+			return AdjustmentResult{}, storage.ErrCorrupt
+		}
+		var prior persistedAdjustment
+		if json.Unmarshal(encoded, &prior) != nil || prior.Fingerprint != fingerprint || prior.Result.GuildID != guildID ||
+			prior.Result.UserID != userID || prior.Result.ActorID != actorID || prior.Result.Amount != amount || prior.Result.Reason != reason {
+			return AdjustmentResult{}, ErrIdempotency
+		}
+		prior.Result.Duplicate = true
+		return prior.Result, nil
 	}
 	return result, nil
 }

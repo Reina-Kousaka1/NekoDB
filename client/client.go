@@ -412,6 +412,8 @@ func (c *Client) EconomyHistory(ctx context.Context, namespace, guildID, userID,
 		if entry.Sequence == 0 || !validHexDigest(entry.ID) || entry.GuildID != guildID || entry.UserID != userID ||
 			entry.WalletDelta == 0 || !validEconomyLedgerKind(entry.Kind) || entry.WalletBalance < 0 || entry.BankBalance < 0 ||
 			!validHexDigest(entry.Reference) || entry.OccurredAt.IsZero() ||
+			(entry.Kind == "adjustment" && (!validEconomyID(entry.ActorID) || !validEconomyReason(entry.Reason))) ||
+			(entry.Kind != "adjustment" && (entry.ActorID != "" || entry.Reason != "")) ||
 			(entry.Kind == "transfer") != (entry.CounterpartyID != "") ||
 			(entry.CounterpartyID != "" && (!validEconomyID(entry.CounterpartyID) || entry.CounterpartyID == userID)) ||
 			(entry.Kind != "bank" && entry.BankDelta != 0) ||
@@ -420,6 +422,32 @@ func (c *Client) EconomyHistory(ctx context.Context, namespace, guildID, userID,
 		}
 	}
 	return *response.EconomyHistory, nil
+}
+
+// AdjustWallet applies one signed wallet correction. The server accepts this
+// operation only for an explicitly authorized admin principal; the actor,
+// bounded reason, resulting balance, and idempotency receipt are committed
+// together. Applications cannot elevate themselves through this client call.
+func (c *Client) AdjustWallet(ctx context.Context, namespace, guildID, userID, actorID string,
+	amount int64, reason, idempotencyKey, requestID string) (v1.EconomyAdjustment, bool, error) {
+	reason = strings.TrimSpace(reason)
+	if namespace == "" || guildID == "" || userID == "" || actorID == "" || amount == 0 || !validEconomyReason(reason) ||
+		idempotencyKey == "" || requestID == "" {
+		return v1.EconomyAdjustment{}, false, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "economy-adjust",
+		Namespace: namespace, GuildID: guildID, UserID: userID, ActorID: actorID, Amount: amount,
+		Reason: reason, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.EconomyAdjustment{}, false, err
+	}
+	result := response.EconomyAdjustment
+	if !response.OK || result == nil || result.GuildID != guildID || result.UserID != userID || result.ActorID != actorID ||
+		result.Amount != amount || result.Balance < 0 || result.Reason != reason || result.AdjustedAt.IsZero() {
+		return v1.EconomyAdjustment{}, response.Duplicate,
+			fmt.Errorf("NekoDB economy adjustment was rejected: %s", response.Code)
+	}
+	return *result, response.Duplicate, nil
 }
 
 // ReconcileWallet performs a bounded, read-only audit of one application-scoped
@@ -447,11 +475,16 @@ func (c *Client) ReconcileWallet(ctx context.Context, namespace, guildID, userID
 
 func validEconomyLedgerKind(kind string) bool {
 	switch kind {
-	case "daily", "reward", "purchase", "refund", "transfer", "bank":
+	case "daily", "reward", "purchase", "refund", "transfer", "bank", "adjustment":
 		return true
 	default:
 		return false
 	}
+}
+
+func validEconomyReason(reason string) bool {
+	return reason != "" && len(reason) <= 256 && strings.TrimSpace(reason) == reason &&
+		utf8.ValidString(reason) && strings.IndexFunc(reason, unicode.IsControl) < 0
 }
 
 func validHexDigest(value string) bool {

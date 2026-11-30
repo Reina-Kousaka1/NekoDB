@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -111,6 +112,81 @@ func TestLedgerPagesAreAtomicNewestFirstAndGuildIsolated(t *testing.T) {
 	}
 	if _, _, _, err := engine.LedgerPage("guild-1", "user-1", otherUser[0].ID, 10); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("cross-user cursor error=%v", err)
+	}
+}
+
+func TestAdministrativeWalletAdjustmentIsAtomicAuditedAndIdempotent(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "nekodb.wal")
+	store, engine := openTestEngine(t, path, &now)
+	defer store.Close()
+
+	first, err := engine.AdjustWallet("guild-1", "user-1", "operator-1", 100, "verified grant", "adjust-1")
+	if err != nil || first.Balance != 100 || first.Duplicate || first.ActorID != "operator-1" {
+		t.Fatalf("initial adjustment=%+v err=%v", first, err)
+	}
+	replay, err := engine.AdjustWallet("guild-1", "user-1", "operator-1", 100, "verified grant", "adjust-1")
+	if err != nil || !replay.Duplicate || replay.Balance != first.Balance || replay.AdjustedAt != first.AdjustedAt {
+		t.Fatalf("adjustment replay=%+v err=%v", replay, err)
+	}
+	if _, err := engine.AdjustWallet("guild-1", "user-1", "operator-1", 101, "verified grant", "adjust-1"); !errors.Is(err, ErrIdempotency) {
+		t.Fatalf("changed payload under same idempotency key error=%v", err)
+	}
+	debit, err := engine.AdjustWallet("guild-1", "user-1", "operator-1", -30, "duplicate reward reversal", "adjust-2")
+	if err != nil || debit.Balance != 70 {
+		t.Fatalf("debit adjustment=%+v err=%v", debit, err)
+	}
+	if _, err := engine.AdjustWallet("guild-1", "user-1", "operator-1", -71, "overdraw test", "adjust-3"); !errors.Is(err, ErrInsufficient) {
+		t.Fatalf("overdraw adjustment error=%v", err)
+	}
+	if _, err := engine.AdjustWallet("guild-1", "user-1", "operator-1", math.MinInt64, "invalid amount", "adjust-4"); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("minimum int64 adjustment error=%v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, engine = openTestEngine(t, path, &now)
+	defer store.Close()
+	reopenedReplay, err := engine.AdjustWallet("guild-1", "user-1", "operator-1", 100, "verified grant", "adjust-1")
+	if err != nil || !reopenedReplay.Duplicate || reopenedReplay.Balance != 100 {
+		t.Fatalf("reopened adjustment replay=%+v err=%v", reopenedReplay, err)
+	}
+	entries, _, more, err := engine.LedgerPage("guild-1", "user-1", "", 10)
+	if err != nil || more || len(entries) != 2 || entries[0].Kind != "adjustment" || entries[0].WalletDelta != -30 ||
+		entries[0].ActorID != "operator-1" || entries[0].Reason != "duplicate reward reversal" {
+		t.Fatalf("adjustment ledger entries=%+v more=%v err=%v", entries, more, err)
+	}
+	reconciled, err := engine.ReconcileWallet("guild-1", "user-1")
+	if err != nil || !reconciled.Consistent || reconciled.WalletBalance != 70 || reconciled.LedgerEntries != 2 {
+		t.Fatalf("adjustment reconciliation=%+v err=%v", reconciled, err)
+	}
+}
+
+func TestConcurrentIdenticalWalletAdjustmentsCommitOnce(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "nekodb.wal"), &now)
+	defer store.Close()
+	const workers = 12
+	var wait sync.WaitGroup
+	var failures atomic.Int64
+	for range workers {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			result, err := engine.AdjustWallet("guild-1", "user-1", "operator-1", 25, "single retry-safe grant", "adjust-concurrent")
+			if err != nil || result.Balance != 25 {
+				failures.Add(1)
+			}
+		}()
+	}
+	wait.Wait()
+	if failures.Load() != 0 {
+		t.Fatalf("concurrent adjustment failures=%d", failures.Load())
+	}
+	balance, err := engine.Balance("guild-1", "user-1")
+	entries, _, _, historyErr := engine.LedgerPage("guild-1", "user-1", "", 10)
+	if err != nil || historyErr != nil || balance != 25 || len(entries) != 1 {
+		t.Fatalf("concurrent adjustment balance=%d entries=%d balanceErr=%v historyErr=%v", balance, len(entries), err, historyErr)
 	}
 }
 

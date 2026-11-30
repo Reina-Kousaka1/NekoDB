@@ -52,6 +52,10 @@ ledger was introduced is not backfilled.
 The separately granted `economy-reconcile` operation verifies a complete,
 bounded wallet ledger and returns aggregate evidence without modifying data
 or exposing transaction references.
+Operator wallet corrections use the separate `economy-adjust` operation,
+which requires an explicitly authorized admin principal. The signed adjustment,
+operator ID, bounded reason, ledger entry, and idempotency receipt commit
+atomically; application identities such as Neko-Tori are denied this operation.
 The separately granted `moderation-automod` operation stores versioned,
 guild-scoped detection policies and content-free audit events; it never
 performs moderation actions. Detection receipts expire after 30 days and

@@ -56,6 +56,7 @@ corpus through `go test` and does not run a sustained fuzz campaign.
 | `economy-reconcile` | explicitly granted application namespace, `guild_id`, `user_id` | Verifies the complete bounded wallet ledger against current wallet and bank balances and returns aggregate evidence only. Read-only. |
 | `economy-daily` | authorized application namespace, `guild_id`, `user_id`, idempotency key | Atomically updates balance, daily history and durable claim result. |
 | `economy-transfer` | authorized application namespace, `guild_id`, `user_id`, `recipient_id`, positive `amount`, idempotency key | Atomically debits one wallet, credits another, and records transfer history and result. |
+| `economy-adjust` | explicitly granted admin principal, namespace, `guild_id`, target `user_id`, operator `actor_id`, nonzero signed `amount`, bounded `reason`, idempotency key | Atomically applies one operator correction, records actor and reason in the wallet ledger, and returns the stable committed balance. Application, controller, and read-only roles are denied even if granted the operation. |
 | `moderation-history` | explicitly granted application namespace, `guild_id`, `limit` from 1 to 20 | Returns the newest confirmed/pending moderation cases for that guild, newest first; this operation is not granted to read-only or controller roles. |
 | `moderation-automod` | explicitly granted application namespace, `guild_id`, action-specific fields | Reads or version-updates one guild's detection-only policy, records one content-free detection, or reads up to 20 recent events. It is not granted to read-only or controller roles. |
 | `command-register` | admin-granted namespace, target application ID, command name, versioned definition JSON | Atomically installs or updates one allowlisted data-only command definition. Definition version and content form its idempotency identity. |
@@ -312,8 +313,8 @@ An unverified result uses `INCONSISTENT`, `UNKNOWN_BASELINE`, or
 aggregate wallet identity and entry count where available, but never ledger
 references.
 
-Daily rewards, reward claims, purchases, refunds, transfers, and wallet/bank
-moves write their ledger record in the same WAL transaction as the balances,
+Daily rewards, reward claims, purchases, refunds, transfers, wallet/bank
+moves, and administrator adjustments write their ledger record in the same WAL transaction as the balances,
 existing operation history, and idempotency receipt. A transfer records one
 entry for each wallet in that single commit. Replaying a mutation does not add
 another ledger entry. XP-only changes do not create a currency entry. The
@@ -328,6 +329,11 @@ Principal policy is configured in-process and denies by default. A principal
 must explicitly list namespaces and operations. Roles are `admin`,
 `application`, `controller`, and `read-only`; `controller` and `read-only`
 roles cannot write even if `put` or `delete` appears in their operation list.
+`economy-adjust` additionally requires the `admin` role, an explicit operation
+grant, an operator actor ID, a nonempty bounded reason, and a stable
+idempotency key. Tori's application identity is not permitted to use this
+operation; operator corrections should use a separately protected admin
+credential and must not put secrets or sensitive personal data in the reason.
 An `admin` role is not an automatic wildcard: every namespace and operation is
 still explicitly listed. Rate limits are per authenticated application, with
 a bounded token bucket and connection cap.
