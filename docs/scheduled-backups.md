@@ -28,12 +28,13 @@ The daemon reads the existing master-key file again for each backup and clears
 that temporary input buffer after use; the key is never logged or copied into
 the artifact unencrypted.
 
-The first backup runs one full interval after the process starts. Subsequent
-runs are sequential; a slow or failed backup cannot spawn overlapping runs.
-There is no immediate startup backup, random retry loop, or catch-up backlog.
-On failure the daemon logs the error category without file paths or stored
-data, then tries again at the next interval. A backup already in progress is
-allowed to finish before the store is closed during shutdown.
+The first backup starts immediately after the store opens. Later successful
+runs are spaced by the configured interval. If a run fails, the daemon makes
+at most two retries, after one minute and five minutes; after that it waits for
+the next regular interval. Retries are sequential and never overlap. There is
+no random retry loop or catch-up backlog. Failures are logged by error type,
+without file paths or stored data. A backup already in progress is allowed to
+finish before the store is closed during shutdown.
 
 After a verified backup generation is published, the daemon checks the active
 WAL size. If it reaches `NEKODB_WAL_COMPACT_THRESHOLD_BYTES`, the daemon

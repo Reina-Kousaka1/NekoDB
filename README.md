@@ -139,8 +139,9 @@ artifact and all managed generations before retention cleanup, retains at
 least two generations, and fails closed on damaged or unfinished files. The
 source service must be stopped when using the offline CLI. The daemon can also
 create compact backup generations periodically when an existing
-`NEKODB_BACKUP_DIRECTORY` is configured; this is disabled by default and
-creates the first generation after the configured interval. See
+`NEKODB_BACKUP_DIRECTORY` is configured; this is disabled by default, creates
+an initial generation after opening the store, and retries failures at bounded
+delays. See
 [`docs/scheduled-backups.md`](docs/scheduled-backups.md) and
 [`docs/backup-generations.md`](docs/backup-generations.md). Backups do not
 protect against loss of their own device. After a verified scheduled backup,

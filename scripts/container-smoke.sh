@@ -150,6 +150,21 @@ wait_healthy() {
 }
 
 wait_healthy
+initial_backup=$(docker run --rm --restart=no \
+  --mount "type=volume,source=${backup_volume},target=/backups,readonly" \
+  --entrypoint /bin/sh golang:1.27.4-bookworm -ec '
+    for _ in $(seq 1 30); do
+      artifact=$(find /backups -maxdepth 1 -type f \
+        -name "nekodb-gen-00000000000000000000-*.nekobak" -print -quit)
+      if [ -n "$artifact" ]; then
+        basename "$artifact"
+        exit 0
+      fi
+      sleep 1
+    done
+    exit 1')
+printf 'Initial scheduled backup verified: %s\n' "$initial_backup"
+
 run_round_trip() {
   local expected_duplicate=$1
   local module_cache

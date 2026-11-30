@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"io"
 	"log/slog"
 	"math/big"
@@ -512,6 +513,41 @@ func TestScheduledBackupCreatesIndependentRestorableCompactGeneration(t *testing
 	}
 }
 
+func TestScheduledBackupCanPublishInitialEmptyStoreGeneration(t *testing.T) {
+	root := t.TempDir()
+	dataPath := filepath.Join(root, "active", "store.wal")
+	backupDirectory := filepath.Join(root, "backup")
+	if err := os.MkdirAll(filepath.Dir(dataPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(backupDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	key := []byte("abcdefghijklmnopqrstuvwxyz123456")
+	keyPath := filepath.Join(root, "master.key")
+	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := storage.Open(dataPath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	create := createScheduledBackup(store, backupScheduleConfig{directory: backupDirectory, keyFile: keyPath, retain: 2},
+		slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	if err := create(); err != nil {
+		t.Fatalf("initial empty-store backup: %v", err)
+	}
+	artifacts, err := filepath.Glob(filepath.Join(backupDirectory, "nekodb-gen-*.nekobak"))
+	if err != nil || len(artifacts) != 1 {
+		t.Fatalf("backup artifacts=%v err=%v", artifacts, err)
+	}
+	info, err := storage.VerifyBackup(artifacts[0], key)
+	if err != nil || info.Sequence != 0 {
+		t.Fatalf("empty-store backup=%+v err=%v", info, err)
+	}
+}
+
 func TestBackupScheduleNeverRunsOverlappingGenerationsAndStops(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -558,5 +594,75 @@ func TestBackupScheduleNeverRunsOverlappingGenerationsAndStops(t *testing.T) {
 	}
 	if maximum.Load() != 1 {
 		t.Fatalf("maximum concurrent scheduled backups=%d, want 1", maximum.Load())
+	}
+}
+
+func TestBackupScheduleRunsImmediatelyAndRetriesWithBoundedBackoff(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	var calls atomic.Int32
+	thirdAttempt := make(chan struct{})
+	done := make(chan struct{})
+	create := func() error {
+		call := calls.Add(1)
+		if call == 3 {
+			close(thirdAttempt)
+			return nil
+		}
+		return errors.New("synthetic backup failure")
+	}
+	go func() {
+		defer close(done)
+		runBackupScheduleWithRetryDelays(ctx, time.Hour, []time.Duration{5 * time.Millisecond, 10 * time.Millisecond}, logger, create)
+	}()
+	select {
+	case <-thirdAttempt:
+	case <-time.After(time.Second):
+		t.Fatal("initial backup and bounded retries did not complete promptly")
+	}
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("backup attempts=%d, want one initial attempt and two retries", got)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("backup scheduler did not stop after cancellation")
+	}
+}
+
+func TestBackupScheduleStopsRetryingAfterConfiguredAttempts(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	var calls atomic.Int32
+	exhausted := make(chan struct{})
+	done := make(chan struct{})
+	create := func() error {
+		if calls.Add(1) == 3 {
+			close(exhausted)
+		}
+		return errors.New("synthetic persistent backup failure")
+	}
+	go func() {
+		defer close(done)
+		runBackupScheduleWithRetryDelays(ctx, time.Hour, []time.Duration{5 * time.Millisecond, 10 * time.Millisecond}, logger, create)
+	}()
+	select {
+	case <-exhausted:
+	case <-time.After(time.Second):
+		cancel()
+		t.Fatal("backup retry budget was not exhausted")
+	}
+	time.Sleep(25 * time.Millisecond)
+	if got := calls.Load(); got != 3 {
+		cancel()
+		t.Fatalf("failed scheduler retried without waiting for the next interval: attempts=%d", got)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("backup scheduler did not stop after cancellation")
 	}
 }

@@ -78,26 +78,51 @@ func loadBackupSchedule(dataPath, keyFile string) (backupScheduleConfig, error) 
 }
 
 func runBackupSchedule(ctx context.Context, interval time.Duration, logger *slog.Logger, create func() error) {
+	runBackupScheduleWithRetryDelays(ctx, interval, []time.Duration{time.Minute, 5 * time.Minute}, logger, create)
+}
+
+func runBackupScheduleWithRetryDelays(ctx context.Context, interval time.Duration, retryDelays []time.Duration,
+	logger *slog.Logger, create func() error) {
 	if ctx == nil || interval <= 0 || create == nil {
 		return
 	}
 	if logger == nil {
 		logger = slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	}
-	timer := time.NewTimer(interval)
-	defer timer.Stop()
 	for {
+		if ctx.Err() != nil {
+			return
+		}
+		for attempt := 1; ; attempt++ {
+			if err := create(); err != nil {
+				if attempt > len(retryDelays) {
+					logger.Error("scheduled compact backup failed after bounded retries",
+						"attempts", attempt, "error_type", fmt.Sprintf("%T", err))
+					break
+				}
+				logger.Error("scheduled compact backup failed; retry scheduled",
+					"attempt", attempt, "error_type", fmt.Sprintf("%T", err))
+				timer := time.NewTimer(retryDelays[attempt-1])
+				select {
+				case <-ctx.Done():
+					if !timer.Stop() {
+						<-timer.C
+					}
+					return
+				case <-timer.C:
+				}
+				continue
+			}
+			break
+		}
+		timer := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():
+			if !timer.Stop() {
+				<-timer.C
+			}
 			return
 		case <-timer.C:
-			if ctx.Err() != nil {
-				return
-			}
-			if err := create(); err != nil {
-				logger.Error("scheduled compact backup failed", "error_type", fmt.Sprintf("%T", err))
-			}
-			timer.Reset(interval)
 		}
 	}
 }
