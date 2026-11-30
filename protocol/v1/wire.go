@@ -29,6 +29,7 @@ type Request struct {
 	RequestID            string         `json:"request_id"`
 	Operation            string         `json:"operation"`
 	Command              string         `json:"command,omitempty"`
+	ResponseContext      string         `json:"response_context,omitempty"`
 	TargetApplicationID  string         `json:"target_application_id,omitempty"`
 	Namespace            string         `json:"namespace,omitempty"`
 	Key                  string         `json:"key,omitempty"`
@@ -148,19 +149,20 @@ type SortedSetEntry struct {
 // CommandDefinition is the bounded, data-only command schema accepted by the
 // native command engine. Its Kind must match a compiled operation.
 type CommandDefinition struct {
-	Name                  string                  `json:"name"`
-	Version               uint64                  `json:"version"`
-	Kind                  string                  `json:"kind"`
-	Enabled               bool                    `json:"enabled"`
-	DailyReward           int64                   `json:"daily_reward,omitempty"`
-	RewardAmount          int64                   `json:"reward_amount,omitempty"`
-	CooldownMS            int64                   `json:"cooldown_ms,omitempty"`
-	Products              []CatalogProduct        `json:"products,omitempty"`
-	CalendarCommand       string                  `json:"calendar_command,omitempty"`
-	Calendar              *FashionCalendar        `json:"calendar,omitempty"`
-	Transformations       []TransformationVariant `json:"transformations,omitempty"`
-	TranscriptRetentionMS int64                   `json:"transcript_retention_ms,omitempty"`
-	SocialCooldownMS      int64                   `json:"social_cooldown_ms,omitempty"`
+	Name                  string                   `json:"name"`
+	Version               uint64                   `json:"version"`
+	Kind                  string                   `json:"kind"`
+	Enabled               bool                     `json:"enabled"`
+	DailyReward           int64                    `json:"daily_reward,omitempty"`
+	RewardAmount          int64                    `json:"reward_amount,omitempty"`
+	CooldownMS            int64                    `json:"cooldown_ms,omitempty"`
+	Products              []CatalogProduct         `json:"products,omitempty"`
+	CalendarCommand       string                   `json:"calendar_command,omitempty"`
+	Calendar              *FashionCalendar         `json:"calendar,omitempty"`
+	Transformations       []TransformationVariant  `json:"transformations,omitempty"`
+	ResponseVariants      []PersonaResponseVariant `json:"response_variants,omitempty"`
+	TranscriptRetentionMS int64                    `json:"transcript_retention_ms,omitempty"`
+	SocialCooldownMS      int64                    `json:"social_cooldown_ms,omitempty"`
 }
 
 type TransformationVariant struct {
@@ -169,6 +171,13 @@ type TransformationVariant struct {
 	Ears   string `json:"ears"`
 	Tail   string `json:"tail"`
 	Outfit string `json:"outfit"`
+}
+
+type PersonaResponseVariant struct {
+	ID      string `json:"id"`
+	Context string `json:"context"`
+	Text    string `json:"text"`
+	Weight  uint16 `json:"weight"`
 }
 
 // FashionCalendar is the bounded data contract for a configured collection schedule.
@@ -297,6 +306,7 @@ type CommandResult struct {
 	TranscriptPruned     int                    `json:"transcript_pruned,omitempty"`
 	SocialConsent        *SocialConsentResult   `json:"social_consent,omitempty"`
 	SocialAction         *SocialActionResult    `json:"social_action,omitempty"`
+	PersonaResponse      string                 `json:"persona_response,omitempty"`
 }
 
 type SocialConsentResult struct {
@@ -608,7 +618,7 @@ func ValidateRequest(req Request) error {
 		maxLimit = 19
 	}
 	if req.Version != Version || req.RequestID == "" || len(req.RequestID) > maxIDBytes ||
-		req.Operation == "" || len(req.Operation) > 32 || len(req.Command) > 32 || len(req.TargetApplicationID) > maxNameBytes || len(req.Namespace) > maxNameBytes ||
+		req.Operation == "" || len(req.Operation) > 32 || len(req.Command) > 32 || len(req.ResponseContext) > 32 || len(req.TargetApplicationID) > maxNameBytes || len(req.Namespace) > maxNameBytes ||
 		len(req.Key) > maxKeyBytes || len(req.GuildID) > maxNameBytes || len(req.UserID) > maxNameBytes || len(req.ActorID) > maxNameBytes ||
 		len(req.RecipientID) > maxNameBytes ||
 		len(req.ItemID) > 32 || len(req.Slot) > 16 || len(req.PresetAction) > 8 || len(req.PresetName) > 24 || len(req.DataTypeAction) > 16 ||

@@ -161,7 +161,8 @@ and compatibility references only.
   data-only definitions. Its compiled allowlist contains daily, weekly, and
   work rewards, XP awards, profile and balance reads, wallet transfers,
   guild-bank deposits and withdrawals, catalog purchases, inventory reads,
-  one-time purchase refunds, and moderation case recording;
+  one-time purchase refunds, moderation case recording, and bounded weighted
+  persona response pools;
   arbitrary scripts and expression evaluation are not supported. A separately
   authorized admin principal can register definitions only for explicitly
   allowlisted application IDs.

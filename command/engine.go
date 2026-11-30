@@ -4,6 +4,7 @@ package command
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -11,8 +12,11 @@ import (
 	"io"
 	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Reina-Kousaka1/NekoDB/economy"
 	"github.com/Reina-Kousaka1/NekoDB/moderation"
@@ -53,6 +57,8 @@ const (
 	KindFashionCalendar = "boutique.calendar.v1"
 	// KindTransformation stores voluntary, temporary cosmetic looks per guild member.
 	KindTransformation = "persona.transformation.v1"
+	// KindPersonaResponse selects a bounded, data-driven response variant.
+	KindPersonaResponse = "persona.response.v1"
 	// KindModmailSession manages durable, privacy-minimal Modmail lifecycle state.
 	KindModmailSession = "modmail.session.v1"
 	// KindModmailTranscript stores explicitly retained, encrypted Modmail content.
@@ -83,19 +89,20 @@ var nailColor = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
 // Definition describes a supported business operation without executable code.
 // Version must increase whenever a stored definition changes.
 type Definition struct {
-	Name                  string                  `json:"name"`
-	Version               uint64                  `json:"version"`
-	Kind                  string                  `json:"kind"`
-	Enabled               bool                    `json:"enabled"`
-	DailyReward           int64                   `json:"daily_reward,omitempty"`
-	RewardAmount          int64                   `json:"reward_amount,omitempty"`
-	CooldownMS            int64                   `json:"cooldown_ms,omitempty"`
-	Products              []Product               `json:"products,omitempty"`
-	CalendarCommand       string                  `json:"calendar_command,omitempty"`
-	Calendar              *FashionCalendar        `json:"calendar,omitempty"`
-	Transformations       []TransformationVariant `json:"transformations,omitempty"`
-	TranscriptRetentionMS int64                   `json:"transcript_retention_ms,omitempty"`
-	SocialCooldownMS      int64                   `json:"social_cooldown_ms,omitempty"`
+	Name                  string                   `json:"name"`
+	Version               uint64                   `json:"version"`
+	Kind                  string                   `json:"kind"`
+	Enabled               bool                     `json:"enabled"`
+	DailyReward           int64                    `json:"daily_reward,omitempty"`
+	RewardAmount          int64                    `json:"reward_amount,omitempty"`
+	CooldownMS            int64                    `json:"cooldown_ms,omitempty"`
+	Products              []Product                `json:"products,omitempty"`
+	CalendarCommand       string                   `json:"calendar_command,omitempty"`
+	Calendar              *FashionCalendar         `json:"calendar,omitempty"`
+	Transformations       []TransformationVariant  `json:"transformations,omitempty"`
+	ResponseVariants      []PersonaResponseVariant `json:"response_variants,omitempty"`
+	TranscriptRetentionMS int64                    `json:"transcript_retention_ms,omitempty"`
+	SocialCooldownMS      int64                    `json:"social_cooldown_ms,omitempty"`
 }
 
 // Product defines a fixed or stock-dependent catalog entry for a purchase command.
@@ -118,6 +125,15 @@ type TransformationVariant struct {
 	Ears   string `json:"ears"`
 	Tail   string `json:"tail"`
 	Outfit string `json:"outfit"`
+}
+
+// PersonaResponseVariant is a validated, data-only response choice. Weight
+// affects deterministic selection for a request key; it never runs code.
+type PersonaResponseVariant struct {
+	ID      string `json:"id"`
+	Context string `json:"context"`
+	Text    string `json:"text"`
+	Weight  uint16 `json:"weight"`
 }
 
 // CatalogEntry is a configured product with stock availability from one
@@ -166,6 +182,8 @@ type Invocation struct {
 	ModmailGeneration    uint64
 	ModmailCursor        string
 	TranscriptLimit      int
+	ResponseContext      string
+	SelectionKey         string
 	SocialAction         string
 	IdempotencyKey       string
 }
@@ -200,6 +218,7 @@ type Result struct {
 	TranscriptPruned     int                           `json:"transcript_pruned,omitempty"`
 	SocialConsent        *social.ConsentResult         `json:"social_consent,omitempty"`
 	SocialAction         *social.ActionResult          `json:"social_action,omitempty"`
+	PersonaResponse      string                        `json:"persona_response,omitempty"`
 }
 
 // Engine stores command definitions and delegates execution only to its
@@ -236,6 +255,9 @@ func ValidateDefinition(definition Definition) error {
 		return ErrInvalid
 	}
 	if definition.Kind != KindTransformation && len(definition.Transformations) != 0 {
+		return ErrInvalid
+	}
+	if definition.Kind != KindPersonaResponse && len(definition.ResponseVariants) != 0 {
 		return ErrInvalid
 	}
 	switch definition.Kind {
@@ -327,6 +349,31 @@ func ValidateDefinition(definition Definition) error {
 			}
 			seen[variant.ID] = struct{}{}
 		}
+	case KindPersonaResponse:
+		if definition.CalendarCommand != "" || definition.Calendar != nil || definition.DailyReward != 0 || definition.RewardAmount != 0 ||
+			definition.CooldownMS != 0 || len(definition.Products) != 0 || len(definition.ResponseVariants) == 0 || len(definition.ResponseVariants) > 16 {
+			return ErrInvalid
+		}
+		seen := make(map[string]struct{}, len(definition.ResponseVariants))
+		weights := make(map[string]uint32)
+		for _, variant := range definition.ResponseVariants {
+			text := strings.TrimSpace(variant.Text)
+			lower := strings.ToLower(text)
+			if !productID.MatchString(variant.ID) || !commandName.MatchString(variant.Context) || variant.Weight == 0 ||
+				len(text) == 0 || len(text) > 320 || !utf8.ValidString(text) || text != variant.Text ||
+				strings.Contains(lower, "@everyone") || strings.Contains(lower, "@here") || strings.Contains(text, "<@") ||
+				strings.IndexFunc(text, unicode.IsControl) >= 0 {
+				return ErrInvalid
+			}
+			if _, exists := seen[variant.ID]; exists {
+				return ErrInvalid
+			}
+			seen[variant.ID] = struct{}{}
+			weights[variant.Context] += uint32(variant.Weight)
+			if weights[variant.Context] > 65_535 {
+				return ErrInvalid
+			}
+		}
 	case KindSocial:
 		if definition.CalendarCommand != "" || definition.Calendar != nil || definition.DailyReward != 0 || definition.RewardAmount != 0 ||
 			len(definition.Products) != 0 || len(definition.Transformations) != 0 || definition.SocialCooldownMS < int64(time.Second/time.Millisecond) ||
@@ -369,6 +416,32 @@ func validProductCategory(category string, nails *v1.NailDesign) bool {
 		}
 	}
 	return true
+}
+
+func selectPersonaResponse(definition Definition, invocation Invocation) (string, bool) {
+	variants := make([]PersonaResponseVariant, 0, len(definition.ResponseVariants))
+	var total uint64
+	for _, variant := range definition.ResponseVariants {
+		if variant.Context == invocation.ResponseContext {
+			variants = append(variants, variant)
+			total += uint64(variant.Weight)
+		}
+	}
+	if total == 0 {
+		return "", false
+	}
+	selection := sha256.Sum256([]byte(invocation.ApplicationID + "\x00" + invocation.Namespace + "\x00" +
+		invocation.GuildID + "\x00" + invocation.Name + "\x00" + invocation.ResponseContext + "\x00" +
+		invocation.SelectionKey + "\x00" + fmt.Sprint(definition.Version)))
+	choice := binary.BigEndian.Uint64(selection[:8]) % total
+	for _, variant := range variants {
+		weight := uint64(variant.Weight)
+		if choice < weight {
+			return variant.Text, true
+		}
+		choice -= weight
+	}
+	return "", false
 }
 
 func validNailEnum(value string, allowed ...string) bool {
@@ -477,6 +550,9 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 	if definition.Kind != KindSocial && invocation.SocialAction != "" {
 		return Result{}, ErrInvalid
 	}
+	if definition.Kind != KindPersonaResponse && (invocation.ResponseContext != "" || invocation.SelectionKey != "") {
+		return Result{}, ErrInvalid
+	}
 	if definition.Kind != KindModerationCase && (invocation.ModerationAction != "" || invocation.ModerationPhase != "" ||
 		invocation.ModerationOutcome != "" || invocation.ModerationCaseNumber != 0 || invocation.TargetID != "" || invocation.Reason != "" || invocation.DurationMS != 0 || invocation.PurgeLimit != 0) {
 		return Result{}, ErrInvalid
@@ -518,6 +594,17 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		return Result{}, err
 	}
 	switch definition.Kind {
+	case KindPersonaResponse:
+		if invocation.ResponseContext == "" || !commandName.MatchString(invocation.ResponseContext) ||
+			!entityID.MatchString(invocation.SelectionKey) || invocation.RecipientID != "" || invocation.ItemID != "" ||
+			invocation.Amount != 0 || invocation.IdempotencyKey != "" {
+			return Result{}, ErrInvalid
+		}
+		response, ok := selectPersonaResponse(definition, invocation)
+		if !ok {
+			return Result{}, ErrInvalid
+		}
+		result.PersonaResponse = response
 	case KindDaily:
 		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
 			return Result{}, ErrInvalid

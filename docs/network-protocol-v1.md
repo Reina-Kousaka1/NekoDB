@@ -274,6 +274,18 @@ command; the application certificate cannot register them.
 The offline `nekodb-admin command` utility accepts a strict JSON catalog file
 through `--products-file` (maximum 8 KiB) for purchase definitions.
 
+The `persona.response.v1` command kind serves bounded, data-only response pools.
+An execution supplies `response_context`; the protocol request ID is the stable
+selection key, so retries of the same request against the same definition
+version return the same weighted choice.
+Each definition permits at most 16 variants, with a maximum of 320 UTF-8 bytes
+per response. Weights are positive and total at most 65,535 per context.
+Control characters, Discord mention syntax, `@everyone`, and `@here` are
+rejected. Responses contain no executable templates or interpolation. An
+authorized admin can publish a higher definition version and clients receive
+the new pool without a client rebuild. The response is read-only and does not
+persist user content or personal response history.
+
 Storage keys are scoped by both certificate identity and namespace. Two
 applications granted the same namespace still have separate key spaces.
 Mutation retries with the same application, namespace, and idempotency key

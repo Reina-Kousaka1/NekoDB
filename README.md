@@ -42,6 +42,8 @@ guild-bank deposits and withdrawals, catalog reads and purchases, inventory
 reads, guild-scoped wardrobe reads and equipped-slot changes, saved outfit
 presets, nail-catalog metadata, read-only Fashion Calendar selection, collection-gated
 catalog availability, and one-time purchase refunds.
+It can also serve bounded, weighted persona response pools from versioned
+definitions, allowing copy updates without recompiling clients.
 An explicit admin identity registers allowlisted definitions; application identities can
 execute them only with `command-execute`. A transfer commits both wallets, history, the
 idempotency result, and the rule version in one WAL transaction.

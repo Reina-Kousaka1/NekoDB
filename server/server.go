@@ -473,7 +473,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		response.Code, response.Message = "FORBIDDEN", "operation is not authorized"
 		return response
 	}
-	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.BankAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
+	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.BankAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
 		req.ModmailMessageID != "" || req.ModmailDirection != "" || req.ModmailContent != "" || req.ModmailGeneration != 0 || req.ModmailCursor != "" || req.ModerationPhase != "" ||
 		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0) {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
@@ -674,8 +674,9 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			Name: definition.Name, Version: definition.Version, Kind: definition.Kind, Enabled: definition.Enabled,
 			DailyReward: definition.DailyReward, RewardAmount: definition.RewardAmount, CooldownMS: definition.CooldownMS,
 			Products: commandProducts(definition.Products), CalendarCommand: definition.CalendarCommand, Calendar: commandCalendar(definition.Calendar),
-			Transformations: commandTransformations(definition.Transformations), TranscriptRetentionMS: definition.TranscriptRetentionMS,
-			SocialCooldownMS: definition.SocialCooldownMS,
+			Transformations: commandTransformations(definition.Transformations), ResponseVariants: commandPersonaResponseVariants(definition.ResponseVariants),
+			TranscriptRetentionMS: definition.TranscriptRetentionMS,
+			SocialCooldownMS:      definition.SocialCooldownMS,
 		})
 		if err != nil {
 			switch {
@@ -705,7 +706,9 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 			Reason: req.Reason, DurationMS: req.DurationMS, PurgeLimit: req.PurgeLimit,
 			ModmailAction: req.ModmailAction, ModmailMessageID: req.ModmailMessageID, ModmailDirection: req.ModmailDirection,
 			ModmailContent: req.ModmailContent, ModmailGeneration: req.ModmailGeneration, ModmailCursor: req.ModmailCursor,
-			TranscriptLimit: req.Limit, IdempotencyKey: req.IdempotencyKey})
+			TranscriptLimit: req.Limit, ResponseContext: req.ResponseContext,
+			SelectionKey:   responseSelectionKey(req),
+			IdempotencyKey: req.IdempotencyKey})
 		if err != nil {
 			switch {
 			case errors.Is(err, command.ErrNotFound):
@@ -767,7 +770,7 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		}
 		response.OK = true
 		response.CommandResult = &v1.CommandResult{Name: result.Name, DefinitionVersion: result.DefinitionVersion,
-			Kind: result.Kind, Duplicate: result.Duplicate, Balance: result.Balance}
+			Kind: result.Kind, Duplicate: result.Duplicate, Balance: result.Balance, PersonaResponse: result.PersonaResponse}
 		if result.SocialConsent != nil {
 			response.CommandResult.SocialConsent = &v1.SocialConsentResult{GuildID: result.SocialConsent.GuildID,
 				UserID: result.SocialConsent.UserID, Enabled: result.SocialConsent.Enabled, Changed: result.SocialConsent.Changed,
@@ -1099,6 +1102,13 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		response.Code, response.Message = "UNSUPPORTED", "operation is not supported"
 		return response
 	}
+}
+
+func responseSelectionKey(req v1.Request) string {
+	if req.ResponseContext == "" {
+		return ""
+	}
+	return req.RequestID
 }
 
 func (s *Server) economyFor(appID, namespace string) (*economy.Engine, error) {
@@ -1743,7 +1753,7 @@ func validCommandExecution(req v1.Request) bool {
 	validSocialAction := req.SocialAction == "" || req.SocialAction == "opt-in" || req.SocialAction == "opt-out" ||
 		social.SupportedAction(req.SocialAction)
 	return req.TargetApplicationID == "" && (req.ItemID == "" || productIDPattern.MatchString(req.ItemID)) && len(req.Slot) <= 16 && len(req.PresetAction) <= 8 && len(req.PresetName) <= 24 && len(req.TransformationAction) <= 8 && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) && req.Key == "" && len(req.Value) == 0 &&
-		len(req.PurchaseReference) <= 64 &&
+		len(req.PurchaseReference) <= 64 && len(req.ResponseContext) <= 32 &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
 		validModerationPhase && validModerationOutcome && validModerationCaseNumber && len(req.BankAction) <= 8 && len(req.ModerationAction) <= 32 && len(req.TargetID) <= 64 &&
 		len(req.Reason) <= 512 && req.DurationMS >= 0 && req.DurationMS <= int64((28*24*time.Hour)/time.Millisecond) && req.PurgeLimit >= 0 && req.PurgeLimit <= 100 &&
@@ -1764,6 +1774,17 @@ func commandTransformations(values []v1.TransformationVariant) []command.Transfo
 	result := make([]command.TransformationVariant, len(values))
 	for i, value := range values {
 		result[i] = command.TransformationVariant{ID: value.ID, Name: value.Name, Ears: value.Ears, Tail: value.Tail, Outfit: value.Outfit}
+	}
+	return result
+}
+
+func commandPersonaResponseVariants(values []v1.PersonaResponseVariant) []command.PersonaResponseVariant {
+	if len(values) == 0 {
+		return nil
+	}
+	result := make([]command.PersonaResponseVariant, len(values))
+	for i, value := range values {
+		result[i] = command.PersonaResponseVariant{ID: value.ID, Context: value.Context, Text: value.Text, Weight: value.Weight}
 	}
 	return result
 }

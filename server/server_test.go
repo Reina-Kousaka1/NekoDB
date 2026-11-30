@@ -363,6 +363,9 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		Products: []v1.CatalogProduct{{ID: "tea-cup", Name: "Royal Tea Cup", Slot: "accessory"}}}
 	transformationDefinition := v1.CommandDefinition{Name: "transform", Version: 1, Kind: "persona.transformation.v1", Enabled: true,
 		Transformations: []v1.TransformationVariant{{ID: "mooncat", Name: "Moonlit Neko", Ears: "silver", Tail: "ribbon", Outfit: "starlight"}}}
+	personaDefinition := v1.CommandDefinition{Name: "persona-mention", Version: 1, Kind: "persona.response.v1", Enabled: true,
+		ResponseVariants: []v1.PersonaResponseVariant{{ID: "boutique", Context: "mention", Text: "I was just passing by the Neko Boutique. ♡", Weight: 3},
+			{ID: "bells", Context: "mention", Text: "A little bell rang, and here I am.", Weight: 1}}}
 	calendarDefinition := v1.CommandDefinition{Name: "collection", Version: 1, Kind: "boutique.calendar.v1", Enabled: true,
 		Calendar: &v1.FashionCalendar{TimeZone: "Europe/Berlin", Region: "de", DefaultCollection: "everyday",
 			Guilds:  []v1.GuildCalendarSettings{{GuildID: "guild-rotated", TimeZone: "Europe/Berlin", DefaultCollection: "autumn"}},
@@ -379,10 +382,33 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	socialDefinition := v1.CommandDefinition{Name: "social", Version: 1, Kind: "social.interaction.v1", Enabled: true,
 		SocialCooldownMS: int64(10 * time.Second / time.Millisecond)}
 	for _, definition := range []v1.CommandDefinition{balanceDefinition, profileDefinition, purchaseDefinition, inventoryDefinition,
-		wardrobeDefinition, transformationDefinition, calendarDefinition, moderationDefinition, modmailDefinition, transcriptDefinition, socialDefinition} {
+		wardrobeDefinition, transformationDefinition, personaDefinition, calendarDefinition, moderationDefinition, modmailDefinition, transcriptDefinition, socialDefinition} {
 		if _, err := admin.RegisterCommand(ctx, "nekotori", "test", definition); err != nil {
 			t.Fatalf("register %s: %v", definition.Name, err)
 		}
+	}
+	personaRequest := v1.Request{Version: v1.Version, RequestID: "persona-message-100", Operation: "command-execute",
+		Command: "persona-mention", Namespace: "test", GuildID: "guild-command", UserID: "user-command", ResponseContext: "mention"}
+	personaResponse, err := db.Do(ctx, personaRequest)
+	if err != nil || !personaResponse.OK || personaResponse.CommandResult == nil || personaResponse.CommandResult.PersonaResponse == "" {
+		t.Fatalf("dynamic persona response=%+v err=%v", personaResponse, err)
+	}
+	personaReplay, err := db.Do(ctx, personaRequest)
+	if err != nil || !personaReplay.OK || personaReplay.CommandResult == nil ||
+		personaReplay.CommandResult.PersonaResponse != personaResponse.CommandResult.PersonaResponse {
+		t.Fatalf("persona request replay=%+v original=%+v err=%v", personaReplay, personaResponse, err)
+	}
+	updatedPersona := personaDefinition
+	updatedPersona.Version = 2
+	updatedPersona.ResponseVariants = []v1.PersonaResponseVariant{{ID: "fresh", Context: "mention", Text: "The updated response pool is live.", Weight: 1}}
+	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", updatedPersona); err != nil {
+		t.Fatalf("update response pool: %v", err)
+	}
+	personaRequest.RequestID = "persona-message-101"
+	updatedResponse, err := db.Do(ctx, personaRequest)
+	if err != nil || !updatedResponse.OK || updatedResponse.CommandResult == nil ||
+		updatedResponse.CommandResult.PersonaResponse != "The updated response pool is live." {
+		t.Fatalf("updated persona response=%+v err=%v", updatedResponse, err)
 	}
 	for i := 0; i < 3; i++ {
 		_, _, err := db.RecordModerationCase(ctx, "test", "guild-1", "mod-1", "user-1", "warn", "synthetic reason", 0,
