@@ -71,11 +71,13 @@ and compatibility references only.
   it reads the 32-byte key only from a file and does not print stored keys or
   values.
 - `nekodb-admin verify-store --store <path>` opens the stopped store through
-  authenticated WAL recovery and read-only verifies every declared document
-  collection and its index entries. It reports aggregate counts only. This is
-  not a full business-ledger audit; use `nekodb-admin reconcile` for a specific
-  wallet, and treat absent legacy ledger baselines as unknown rather than
-  healthy.
+  read-only handles and authenticated WAL recovery, then verifies every
+  declared document collection and its index entries. It requires the existing
+  stable lock sidecar and fails closed if the store is active or the sidecar is
+  absent. It creates no files, changes no permissions, and reports aggregate
+  counts only. This is not a full business-ledger audit; use
+  `nekodb-admin reconcile` for a specific wallet, and treat absent legacy
+  ledger baselines as unknown rather than healthy.
 - The initial economy slice provides guild/user-scoped daily rewards,
   fixed-amount rolling-cooldown rewards, weighted fishing and mining outcomes,
   transaction history, and idempotency

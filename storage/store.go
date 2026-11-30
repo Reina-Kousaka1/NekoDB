@@ -59,6 +59,7 @@ var (
 	ErrInvalidKey                         = errors.New("NekoDB requires a 32-byte master key")
 	ErrCorrupt                            = errors.New("NekoDB store is corrupt or unsupported")
 	ErrClosed                             = errors.New("NekoDB store is closed")
+	ErrReadOnly                           = errors.New("NekoDB store was opened read-only")
 	ErrOutcomeUnknown                     = errors.New("NekoDB commit outcome is unknown; reopen before retrying")
 	ErrIdempotencyConflict                = errors.New("idempotency key was already used with different operations")
 	ErrTransactionConflict                = errors.New("transaction read set changed before commit")
@@ -383,6 +384,7 @@ type Store struct {
 	poisoned       bool
 	closed         bool
 	format         uint16
+	readOnly       bool
 }
 
 func (s *Store) observationVersion(key string, exists bool, startSequence uint64) uint64 {
@@ -626,6 +628,51 @@ func Open(path string, masterKey []byte) (*Store, error) {
 	return nil, ErrStoreLocked
 }
 
+// OpenReadOnly opens an existing store without creating files or changing file
+// permissions. It takes the same exclusive sidecar and WAL locks as Open, then
+// authenticates and replays the complete store into memory. The existing lock
+// sidecar must be present; callers must not inspect a store concurrently with
+// older binaries that do not honor the sidecar lock.
+func OpenReadOnly(path string, masterKey []byte) (*Store, error) {
+	if len(masterKey) != 32 {
+		return nil, ErrInvalidKey
+	}
+	if strings.TrimSpace(path) == "" {
+		return nil, fmt.Errorf("store path is required")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve path: %w", err)
+	}
+	lockFile, err := openReadOnlyRegularFile(abs + ".lock")
+	if err != nil {
+		return nil, fmt.Errorf("open existing store lock: %w", err)
+	}
+	if err := lockStoreFile(lockFile); err != nil {
+		_ = lockFile.Close()
+		return nil, err
+	}
+	file, err := openReadOnlyRegularFile(abs)
+	if err != nil {
+		_ = lockFile.Close()
+		return nil, fmt.Errorf("open existing store: %w", err)
+	}
+	if err := lockStoreFile(file); err != nil {
+		_ = file.Close()
+		_ = lockFile.Close()
+		return nil, err
+	}
+	s := newStore(file, abs)
+	s.lockFile = lockFile
+	s.readOnly = true
+	if err := s.recover(masterKey); err != nil {
+		_ = file.Close()
+		_ = lockFile.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
 func newStore(file *os.File, path string) *Store {
 	return &Store{
 		file: file, path: path, values: make(map[string][]byte), keyVersions: make(map[string]uint64),
@@ -817,6 +864,9 @@ func (s *Store) Commit(id string, mutations []Mutation) (Receipt, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.readOnly {
+		return Receipt{}, ErrReadOnly
+	}
 	return s.commitLocked(id, owned, digest, digest, 0)
 }
 
@@ -860,6 +910,18 @@ func (s *Store) TransactWithReceiptTTL(id, requestDigest string, ttl time.Durati
 
 func (s *Store) transact(id, requestDigest string, receiptTTL time.Duration,
 	build func(ReadTx) ([]Mutation, error)) (Receipt, error) {
+	if s == nil {
+		return Receipt{}, ErrClosed
+	}
+	s.mu.RLock()
+	readOnly, closed := s.readOnly, s.closed
+	s.mu.RUnlock()
+	if closed {
+		return Receipt{}, ErrClosed
+	}
+	if readOnly {
+		return Receipt{}, ErrReadOnly
+	}
 	var lastConflict error
 	for attempt := 0; attempt < maxTransactionRetries; attempt++ {
 		receipt, err := s.transactAttempt(id, requestDigest, receiptTTL, build)
@@ -1184,8 +1246,9 @@ func pruneExpiredReceipts(receipts map[string]priorReceipt, now time.Time) {
 	}
 }
 
-// Close syncs and closes the WAL. Key material is held only in the AEAD object;
-// Go does not promise secure zeroization of its internal state.
+// Close syncs writable stores and closes the WAL and lock handles. Read-only
+// stores are closed without syncing. Key material is held only in the AEAD
+// object; Go does not promise secure zeroization of its internal state.
 func (s *Store) Close() error {
 	if s == nil {
 		return nil
@@ -1206,8 +1269,10 @@ func (s *Store) Close() error {
 	s.closed = true
 	var closeErr error
 	if s.file != nil {
-		if err := s.file.Sync(); err != nil {
-			closeErr = fmt.Errorf("sync NekoDB store on close: %w", err)
+		if !s.readOnly {
+			if err := s.file.Sync(); err != nil {
+				closeErr = fmt.Errorf("sync NekoDB store on close: %w", err)
+			}
 		}
 		if err := s.file.Close(); err != nil && closeErr == nil {
 			closeErr = err

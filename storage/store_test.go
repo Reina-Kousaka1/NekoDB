@@ -100,6 +100,69 @@ func TestEncryptedBatchPersistsAndReplays(t *testing.T) {
 	}
 }
 
+func TestOpenReadOnlyRecoversWithoutMutatingAndRejectsWrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "read-only.wal")
+	store, err := Open(path, testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Commit("read-only-fixture", []Mutation{{Key: "profile", Value: []byte("synthetic")}}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if _, err := OpenReadOnly(path, testKey()); !errors.Is(err, ErrStoreLocked) {
+		_ = store.Close()
+		t.Fatalf("concurrent read-only open error=%v, want ErrStoreLocked", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(path, 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	infoBefore, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readOnly, err := OpenReadOnly(path, testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, getErr := readOnly.Get("profile"); getErr != nil || !ok || string(got) != "synthetic" {
+		t.Fatalf("read-only recovery value=%q exists=%t error=%v", got, ok, getErr)
+	}
+	if _, err := readOnly.Commit("forbidden-write", []Mutation{{Key: "other", Value: []byte("value")}}); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("Commit error=%v, want ErrReadOnly", err)
+	}
+	called := false
+	if _, err := readOnly.Transact("forbidden-transaction", "0000000000000000000000000000000000000000000000000000000000000000", func(ReadTx) ([]Mutation, error) {
+		called = true
+		return []Mutation{{Key: "other", Value: []byte("value")}}, nil
+	}); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("Transact error=%v, want ErrReadOnly", err)
+	}
+	if called {
+		t.Fatal("read-only Transact invoked its callback")
+	}
+	if err := readOnly.Close(); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("read-only open changed WAL bytes: read error=%v", err)
+	}
+	infoAfter, err := os.Stat(path)
+	if err != nil || !infoAfter.ModTime().Equal(infoBefore.ModTime()) || infoAfter.Mode() != infoBefore.Mode() {
+		t.Fatalf("read-only open changed store metadata: before=%v after=%v stat error=%v", infoBefore, infoAfter, err)
+	}
+}
+
 func TestIdempotencySamePayloadReturnsReceiptAndChangedPayloadFails(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "store.wal"), testKey())
 	if err != nil {

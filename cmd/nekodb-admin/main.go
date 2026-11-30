@@ -78,7 +78,7 @@ func run(args []string, out io.Writer) error {
 		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
 			return errors.New("integrity target must be an existing regular store file")
 		}
-		store, err := storage.Open(*storePath, key)
+		store, err := storage.OpenReadOnly(*storePath, key)
 		if err != nil {
 			return errors.New("store recovery or authenticated integrity verification failed")
 		}

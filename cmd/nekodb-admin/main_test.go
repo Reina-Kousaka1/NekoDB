@@ -256,6 +256,27 @@ func TestOfflineStoreVerificationChecksIndexesWithoutMutation(t *testing.T) {
 	}
 }
 
+func TestOfflineStoreVerificationRequiresExistingLockSidecar(t *testing.T) {
+	root := t.TempDir()
+	key := []byte("0123456789abcdef0123456789abcdef")
+	keyPath := filepath.Join(root, "test.key")
+	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
+	storePath := filepath.Join(root, "store.wal")
+	if err := os.WriteFile(storePath, []byte("synthetic"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	output := new(bytes.Buffer)
+	if err := run([]string{"verify-store", "--store", storePath}, output); err == nil {
+		t.Fatal("verification accepted a store without an existing lock sidecar")
+	}
+	if _, err := os.Lstat(storePath + ".lock"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("verification created a lock sidecar: stat error=%v", err)
+	}
+}
+
 func TestKeygenCreatesPrivateKeyWithoutMasterKeyAndNeverReplaces(t *testing.T) {
 	t.Setenv("NEKODB_MASTER_KEY_FILE", "")
 	path := filepath.Join(t.TempDir(), "master.key")
