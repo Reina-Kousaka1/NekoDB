@@ -253,11 +253,19 @@ fuzzing or recovery qualification under hardware failures.
 
 There is a multi-architecture Dockerfile, local Neko-Tori Compose stack, and
 CI image build, but no published package or local Docker runtime verification.
-There is no certificate provisioning, daemon-triggered TLS reload, automated
-key rotation, MVCC, physical WAL or receipt pruning, or external rollback trust
-anchor. The server library and official Go client expose validated in-process
-TLS identity reloads, but the standalone daemon does not yet wire a safe reload
-trigger. The daemon has an opt-in
+There is no certificate provisioning, automated key rotation, MVCC, physical
+WAL or receipt pruning, or external rollback trust anchor. The server library
+and official Go client expose validated in-process TLS identity reloads. On
+non-Windows systems, the standalone daemon also handles `SIGHUP` by reloading
+its configured server certificate/key, client CA bundle, and client revocation
+list; Windows still requires a controlled restart because it has no equivalent
+signal handler here. Revocation can be supplied as a comma-separated
+`NEKODB_REVOKED_CLIENT_SERIALS` value or an absolute
+`NEKODB_REVOKED_CLIENT_SERIALS_FILE` path, but not both. The file is read as
+bounded newline-separated serials on each reload, allowing operators to stage
+file replacements without placing serials in process arguments. This is a
+reload trigger, not automated issuance or a zero-downtime rotation guarantee;
+existing connections remain active until retired. The daemon has an opt-in
 scheduled compact-backup worker; after a verified generation is published, it
 can compact the active WAL at a bounded configurable threshold. It is disabled
 unless an existing backup directory is configured. Backup generation
@@ -279,9 +287,9 @@ header and frames; strict replay; sync before acknowledgment; unknown commit
 outcomes poison the handle; bounded record/file/key/receipt sizes; read-set
 validation for successful and rejected transactions; and no plaintext
 fallback. Remaining high-risk gaps include network-filesystem lock semantics,
-key provisioning and file permissions, WAL and receipt pruning, daemon
-integration for live TLS reload, automated key rotation, sustained protocol and WAL-recovery fuzzing, server
-lifecycle packaging, and recovery qualification under hardware failures.
+key provisioning and file permissions, WAL and receipt pruning, automated key
+rotation, sustained protocol and WAL-recovery fuzzing, server lifecycle
+packaging, and recovery qualification under hardware failures.
 Active compaction uses an atomic same-directory replacement and stable sidecar
 lock, but older binaries do not honor that lock and must be stopped before the
 operation. The local review also checked

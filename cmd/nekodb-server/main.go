@@ -20,7 +20,11 @@ import (
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
 
-const maxPolicyFile = 64 << 10
+const (
+	maxPolicyFile            = 64 << 10
+	maxRevocationFile        = 1 << 20
+	maxConfiguredRevocations = 10000
+)
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -33,10 +37,16 @@ func main() {
 func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return runContext(logger, ctx)
+	reloadSignals, stopReloadSignals := tlsReloadSignals()
+	defer stopReloadSignals()
+	return runContextWithTLSReload(logger, ctx, reloadSignals)
 }
 
 func runContext(logger *slog.Logger, ctx context.Context) error {
+	return runContextWithTLSReload(logger, ctx, nil)
+}
+
+func runContextWithTLSReload(logger *slog.Logger, ctx context.Context, reloadSignals <-chan os.Signal) error {
 	if logger == nil || ctx == nil {
 		return errors.New("NekoDB logger and process context are required")
 	}
@@ -90,11 +100,30 @@ func runContext(logger *slog.Logger, ctx context.Context) error {
 	go func() { serveResult <- service.Serve(listener) }()
 	logger.Info("NekoDB protocol v1 listening", "address", listener.Addr().String(), "tls", "1.3")
 
-	select {
-	case err := <-serveResult:
-		return err
-	case <-ctx.Done():
+	for {
+		select {
+		case err := <-serveResult:
+			return err
+		case <-ctx.Done():
+			goto shutdown
+		case _, ok := <-reloadSignals:
+			if !ok {
+				reloadSignals = nil
+				continue
+			}
+			revokedSerials, err := loadRevokedClientSerials()
+			if err == nil {
+				err = service.ReloadTLS(cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile, revokedSerials)
+			}
+			if err != nil {
+				logger.Error("NekoDB TLS reload rejected", "error", err.Error())
+				continue
+			}
+			logger.Info("NekoDB TLS identity and trust policy reloaded")
+		}
 	}
+
+shutdown:
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	shutdownErr := service.Shutdown(shutdownCtx)
@@ -151,15 +180,11 @@ func loadConfig() (server.Config, string, []byte, error) {
 		}
 		cfg.DailyCooldown = parsed
 	}
-	if raw := os.Getenv("NEKODB_REVOKED_CLIENT_SERIALS"); raw != "" {
-		for _, serial := range strings.Split(raw, ",") {
-			serial = strings.TrimSpace(serial)
-			if serial == "" {
-				return cfg, "", nil, errors.New("invalid revoked certificate serial list")
-			}
-			cfg.RevokedClientSerials = append(cfg.RevokedClientSerials, serial)
-		}
+	revokedSerials, err := loadRevokedClientSerials()
+	if err != nil {
+		return cfg, "", nil, err
 	}
+	cfg.RevokedClientSerials = revokedSerials
 	policyPath := os.Getenv("NEKODB_PRINCIPALS_FILE")
 	if !filepath.IsAbs(policyPath) {
 		return cfg, "", nil, errors.New("principal policy path must be absolute")
@@ -183,6 +208,54 @@ func loadConfig() (server.Config, string, []byte, error) {
 		return cfg, "", nil, errors.New("master key file is missing or invalid")
 	}
 	return cfg, dataPath, masterKey, nil
+}
+
+func loadRevokedClientSerials() ([]string, error) {
+	configured := os.Getenv("NEKODB_REVOKED_CLIENT_SERIALS")
+	path := os.Getenv("NEKODB_REVOKED_CLIENT_SERIALS_FILE")
+	if configured != "" && path != "" {
+		return nil, errors.New("configure revoked client serials using either a value or a file")
+	}
+	var raw []byte
+	if path != "" {
+		if !filepath.IsAbs(path) {
+			return nil, errors.New("revoked client serial file path must be absolute")
+		}
+		data, err := securefile.ReadBounded(path, maxRevocationFile)
+		if err != nil {
+			return nil, errors.New("revoked client serial file is unreadable or exceeds its size limit")
+		}
+		raw = data
+		defer clear(raw)
+	} else {
+		if len(configured) > maxRevocationFile {
+			return nil, errors.New("revoked client serial list exceeds its size limit")
+		}
+		raw = []byte(configured)
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	separator := ","
+	if path != "" {
+		separator = "\n"
+	}
+	parts := strings.Split(string(raw), separator)
+	serials := make([]string, 0, len(parts))
+	for _, part := range parts {
+		serial := strings.TrimSpace(part)
+		if serial == "" {
+			if path == "" {
+				return nil, errors.New("invalid revoked certificate serial list")
+			}
+			continue
+		}
+		serials = append(serials, serial)
+		if len(serials) > maxConfiguredRevocations {
+			return nil, errors.New("revoked client serial list exceeds its item limit")
+		}
+	}
+	return serials, nil
 }
 
 func loadPrincipals(path string) (map[string]server.Principal, error) {

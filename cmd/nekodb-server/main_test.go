@@ -59,6 +59,10 @@ func TestConfiguredDaemonLifecycleUsesAuthenticatedProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 	dataPath := filepath.Join(dir, "data", "nekodb.wal")
+	revocationPath := filepath.Join(dir, "revoked-serials.txt")
+	if err := os.WriteFile(revocationPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for name, value := range map[string]string{
 		"NEKODB_LISTEN_ADDRESS": address, "NEKODB_ALLOW_NON_LOOPBACK": "false",
 		"NEKODB_DATA_FILE": dataPath, "NEKODB_MASTER_KEY_FILE": keyPath,
@@ -66,13 +70,16 @@ func TestConfiguredDaemonLifecycleUsesAuthenticatedProtocol(t *testing.T) {
 		"NEKODB_CLIENT_CA_FILE": caPath, "NEKODB_PRINCIPALS_FILE": policyPath,
 		"NEKODB_MAX_CONNECTIONS": "8", "NEKODB_REQUESTS_PER_MINUTE": "60",
 		"NEKODB_DAILY_REWARD": "100", "NEKODB_DAILY_COOLDOWN": "24h",
-		"NEKODB_REVOKED_CLIENT_SERIALS": "",
+		"NEKODB_REVOKED_CLIENT_SERIALS": "", "NEKODB_REVOKED_CLIENT_SERIALS_FILE": revocationPath,
 	} {
 		t.Setenv(name, value)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
-	go func() { result <- runContext(slog.New(slog.NewJSONHandler(io.Discard, nil)), ctx) }()
+	reloadSignals := make(chan os.Signal, 1)
+	go func() {
+		result <- runContextWithTLSReload(slog.New(slog.NewJSONHandler(io.Discard, nil)), ctx, reloadSignals)
+	}()
 	stopped := false
 	defer func() {
 		if !stopped {
@@ -115,6 +122,83 @@ func TestConfiguredDaemonLifecycleUsesAuthenticatedProtocol(t *testing.T) {
 	balance, err := database.Balance(context.Background(), "test", "guild-1", "user-1", "balance-request")
 	if err != nil || balance != 100 {
 		t.Fatalf("daemon balance=%d err=%v", balance, err)
+	}
+
+	rotatedDir := filepath.Join(dir, "rotated")
+	if err := os.Mkdir(rotatedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rotatedCA, rotatedCAKey, rotatedCAPath := writeTestCA(t, rotatedDir)
+	rotatedCert, rotatedKey := writeTestLeaf(t, rotatedDir, "rotated-server", rotatedCA, rotatedCAKey, func(cert *x509.Certificate) {
+		cert.DNSNames = []string{"nekodb.test"}
+		cert.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+	})
+	rotatedCertPEM, err := os.ReadFile(rotatedCert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotatedKeyPEM, err := os.ReadFile(rotatedKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(serverCert, rotatedCertPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(serverKey, rotatedKeyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clear(rotatedKeyPEM)
+	reloadSignals <- os.Interrupt
+	if err := database.ReloadTLS(rotatedCAPath, clientCert, clientKey); err != nil {
+		t.Fatalf("client trusts replacement server CA: %v", err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		ctxRequest, stop := context.WithTimeout(context.Background(), time.Second)
+		response, requestErr := database.Do(ctxRequest, protocol.Request{Version: protocol.Version,
+			RequestID: "daemon-after-server-rotation", Operation: "health"})
+		stop()
+		if requestErr == nil && response.OK {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("daemon did not reload replacement server identity: %v", requestErr)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	clientCertificatePEM, err := os.ReadFile(clientCert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientCertificateBlock, _ := pem.Decode(clientCertificatePEM)
+	if clientCertificateBlock == nil {
+		t.Fatal("test client certificate PEM is invalid")
+	}
+	clientCertificate, err := x509.ParseCertificate(clientCertificateBlock.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(revocationPath, []byte(clientCertificate.SerialNumber.Text(16)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reloadSignals <- os.Interrupt
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		if err := database.ReloadTLS(rotatedCAPath, clientCert, clientKey); err != nil {
+			t.Fatalf("refresh client connection after revocation: %v", err)
+		}
+		ctxRequest, stop := context.WithTimeout(context.Background(), time.Second)
+		_, requestErr := database.Do(ctxRequest, protocol.Request{Version: protocol.Version,
+			RequestID: "daemon-after-client-revocation", Operation: "health"})
+		stop()
+		if requestErr != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("daemon did not apply the rotated client revocation policy")
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
 	if err := database.Close(); err != nil {
 		t.Fatalf("close pooled daemon client: %v", err)

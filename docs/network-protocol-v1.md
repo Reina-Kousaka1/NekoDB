@@ -342,11 +342,19 @@ connection is not reused afterwards. If identity rotation races with a new
 connection setup, the client returns `ErrTLSIdentityChanged` before writing a
 request, and it never retries automatically.
 
-The daemon command does not yet expose an operating-system signal or
-administrative endpoint for invoking the server's `ReloadTLS`; an embedding
-application must call the method, while the standalone daemon still requires
-controlled restart to apply changed TLS files. This library capability is not
-a zero-downtime or production-readiness claim.
+On non-Windows systems, the standalone daemon handles `SIGHUP` by reloading
+the configured server certificate/key, client CA bundle, and client
+revocation policy. Revocation serials can come from either
+`NEKODB_REVOKED_CLIENT_SERIALS` (comma-separated) or
+`NEKODB_REVOKED_CLIENT_SERIALS_FILE` (absolute path to a bounded, newline-
+separated file); configuring both is rejected. Replace certificate and policy
+files atomically before signaling. An invalid replacement is rejected while
+the active TLS state remains in use. On Windows, restart the daemon to apply
+TLS file changes. Existing connections are not interrupted, so revocation
+takes effect on new handshakes; retire established connections separately if
+needed. This is not an automated certificate issuance, zero-downtime, or
+production-readiness claim. The client must independently call its `ReloadTLS`
+method to trust a changed server CA or use a replacement client identity.
 
 The server library, daemon entry point, and multi-architecture container build
 definition exist, but there is no TLS certificate provisioning tool, persistent
