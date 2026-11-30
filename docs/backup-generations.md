@@ -2,8 +2,10 @@
 
 `Store.CreateBackupGeneration` and the offline `nekodb-admin backup-set`
 command maintain a bounded set of standalone compact backup artifacts. Each
-generation retains the database ID, committed sequence, current values, and
-all transaction idempotency receipts while omitting superseded raw WAL frames.
+generation retains the database ID, committed sequence, current values, all
+permanent or unexpired transaction idempotency receipts, and omits only
+explicitly TTL-scoped receipts past expiry. It also omits superseded raw WAL
+frames.
 Each artifact uses the existing versioned backup format and authenticated
 manifest. Use `nekodb-admin backup` without `--compact` when a complete raw WAL
 copy is specifically required.

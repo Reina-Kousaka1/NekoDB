@@ -1,12 +1,13 @@
-# Compact checkpoint format v2
+# Compact checkpoint formats v2 and v3
 
 `(*Store).CreateCheckpoint` writes a complete compact generation to a new path.
 `nekodb-admin checkpoint` and its `compact` alias expose the operation for an
 offline store. The source must be healthy and exclusively opened by the
 command; an occupied destination is never replaced. Before deriving the
 checkpoint, the engine synchronizes and replays a private copy of the source,
-then compares its database ID, sequence, current values, and every receipt
-against the opened in-memory state. Divergence or corruption stops creation.
+then compares its database ID, sequence, current values, and every currently
+retained receipt against the opened in-memory state. Divergence or corruption
+stops creation.
 
 `(*Store).Compact` and `nekodb-admin compact-active --store <path>` activate a
 verified checkpoint at the existing path. The implementation holds a stable
@@ -57,10 +58,16 @@ the complete v2 store file, so that artifact can be restored independently
 using the existing backup restore flow.
 
 This is a manually created compact generation, not active-file replacement,
-automatic checkpointing, generation rotation, or WAL pruning. It keeps the
-current key/value state and every idempotency receipt; it does not preserve
-superseded raw transaction frames. Do not delete the source, older snapshots,
-or journals based solely on successful checkpoint creation. No retention or
-recovery-coverage proof is implemented. Filesystem sync and no-replace
-publication are platform-specific; they do not establish survival of all
-power-loss, controller, or media failures.
+automatic checkpointing, generation rotation, or active-WAL pruning. Checkpoint
+v2 preserves every receipt. Checkpoint v3 keeps the current key/value state and
+every permanent or unexpired receipt; only explicitly TTL-scoped receipts past
+expiry are omitted. The v3 payload permits gaps in receipt sequence numbers
+because an expired retry receipt does not erase its committed value changes or
+advance the store sequence differently. Its header authentication and
+checkpoint encryption keys use the v3-specific HKDF domain.
+
+Neither format preserves superseded raw transaction frames. Do not delete the
+source, older snapshots, or journals based solely on successful checkpoint
+creation. No retention or recovery-coverage proof is implemented. Filesystem
+sync and no-replace publication are platform-specific; they do not establish
+survival of all power-loss, controller, or media failures.

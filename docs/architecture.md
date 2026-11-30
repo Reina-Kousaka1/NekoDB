@@ -49,13 +49,15 @@ and compatibility references only.
   store view and advances through expired entries without returning them.
 - Standalone backup v1 authenticates either a complete encrypted WAL artifact
   or a compact checkpoint payload and restores it to a new path after full
-  normal recovery/replay. Both preserve all transaction receipts and are
-  independent of the source path.
-- Compact checkpoint v2 writes the current complete key/value state and every
-  committed idempotency receipt into a separately encrypted generation. It
-  reopens and verifies the temporary generation before publishing it to a new,
-  previously unused path; the source store is never truncated or replaced.
-  Checkpoint details are documented in `docs/checkpoint-format.md`.
+  normal recovery/replay. Permanent and unexpired transaction receipts remain
+  available after restore; expired receipts are ignored by recovery. Artifacts
+  are independent of the source path.
+- Compact checkpoint v3 writes the current complete key/value state and all
+  permanent or unexpired idempotency receipts into a separately encrypted
+  generation. It reopens and verifies the temporary generation before
+  publishing it to a new, previously unused path; the source store is never
+  truncated or replaced. Checkpoint-v2 stores remain readable. See
+  `docs/checkpoint-format.md`.
 - `cmd/nekodb-admin` exposes offline bounded store statistics, backup,
   full restore-based verification, restore to a new path, retained backup
   generations, checkpoints, and compact rekey copies; it reads the 32-byte key
@@ -191,15 +193,20 @@ reopened before a retry. Recovery rejects partial, reordered, oversized,
 unauthenticated, or malformed records rather than silently truncating data.
 
 The initial store is capped at 256 MiB, individual transaction frames at 8
-MiB, live keys at 250,000, and retained idempotency receipts at 100,000. When a
-limit is reached, new writes fail closed. Offline compaction can publish a
-verified compact generation to a new path, and `Store.Compact` can replace the
-active WAL with a verified checkpoint while preserving every receipt. Store
-opens hold both the WAL lock and a stable sidecar lock for their lifetime so
+MiB, live keys at 250,000, and active idempotency receipts at 100,000. Permanent
+receipts remain the default. An explicit bounded receipt-TTL transaction API
+is available only on checkpoint-v3 stores for operations safe to repeat after
+expiry; it must not be used for economy mutations. Checkpoint v3 filters expired
+receipts while preserving every permanent and still-live receipt. See
+[`idempotency-retention.md`](idempotency-retention.md). Offline compaction can
+publish a verified compact generation to a new path, and `Store.Compact` can
+replace the active WAL with a verified checkpoint. Store opens hold both the
+WAL lock and a stable sidecar lock for their lifetime so
 new-version processes coordinate across atomic file replacement. Stop older
 NekoDB binaries before using active compaction; they do not acquire the
-sidecar lock. WAL and receipt pruning are not implemented, so operators must
-plan maintenance before those fixed bounds are reached.
+sidecar lock. Active-WAL pruning is not implemented. Expired receipt bytes are
+removed only by verified checkpointing or compaction; no automatic compaction
+is implied by the TTL feature.
 
 The local `Store.Stats` API and offline `nekodb-admin stats` report the
 authenticated header/checkpoint base separately from appended WAL frames and
@@ -254,7 +261,7 @@ fuzzing or recovery qualification under hardware failures.
 There is a multi-architecture Dockerfile, local Neko-Tori Compose stack, and
 CI image build, but no published package or local Docker runtime verification.
 There is no certificate provisioning, automated key rotation, MVCC, physical
-WAL or receipt pruning, or external rollback trust anchor. The server library
+active-WAL pruning, or external rollback trust anchor. The server library
 and official Go client expose validated in-process TLS identity reloads. On
 non-Windows systems, the standalone daemon also handles `SIGHUP` by reloading
 its configured server certificate/key, client CA bundle, and client revocation
@@ -287,7 +294,7 @@ header and frames; strict replay; sync before acknowledgment; unknown commit
 outcomes poison the handle; bounded record/file/key/receipt sizes; read-set
 validation for successful and rejected transactions; and no plaintext
 fallback. Remaining high-risk gaps include network-filesystem lock semantics,
-key provisioning and file permissions, WAL and receipt pruning, automated key
+key provisioning and file permissions, active-WAL pruning, automated key
 rotation, sustained protocol and WAL-recovery fuzzing, server lifecycle
 packaging, and recovery qualification under hardware failures.
 Active compaction uses an atomic same-directory replacement and stable sidecar

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // Compact replaces the active WAL with a verified encrypted checkpoint of the
@@ -125,17 +126,12 @@ func (s *Store) dbIDHex() string { return fmt.Sprintf("%x", s.dbID[:]) }
 
 func sameStoreState(left, right *Store) bool {
 	if left.dbID != right.dbID || left.sequence != right.sequence || right.format != checkpointVersion ||
-		len(left.values) != len(right.values) || len(left.receipts) != len(right.receipts) {
+		len(left.values) != len(right.values) || !sameReceiptsAt(left.receipts, right.receipts, time.Now().UTC()) {
 		return false
 	}
 	for key, value := range left.values {
 		other, ok := right.values[key]
 		if !ok || !bytes.Equal(value, other) {
-			return false
-		}
-	}
-	for id, receipt := range left.receipts {
-		if other, ok := right.receipts[id]; !ok || other != receipt {
 			return false
 		}
 	}
@@ -187,16 +183,11 @@ func (s *Store) reopenActiveLocked(masterKey []byte, uncertain bool) error {
 
 func sameLogicalState(left, right *Store) bool {
 	if left.dbID != right.dbID || left.sequence != right.sequence ||
-		len(left.values) != len(right.values) || len(left.receipts) != len(right.receipts) {
+		len(left.values) != len(right.values) || !sameReceiptsAt(left.receipts, right.receipts, time.Now().UTC()) {
 		return false
 	}
 	for key, value := range left.values {
 		if other, ok := right.values[key]; !ok || !bytes.Equal(value, other) {
-			return false
-		}
-	}
-	for id, receipt := range left.receipts {
-		if other, ok := right.receipts[id]; !ok || other != receipt {
 			return false
 		}
 	}

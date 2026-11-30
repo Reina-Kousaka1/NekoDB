@@ -22,44 +22,50 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
-	formatVersion         = uint16(1)
-	checkpointVersion     = uint16(2)
-	headerCoreSize        = 8 + 2 + 16
-	headerSize            = headerCoreSize + sha256.Size
-	framePrefixSize       = 4
-	sequenceSize          = 8
-	nonceSize             = 12
-	maxRecordBytes        = 8 << 20
-	maxStoreBytes         = 256 << 20
-	maxMutations          = 256
-	maxKeyBytes           = 512
-	maxValueBytes         = 1 << 20
-	maxTransactionIDSize  = 128
-	maxReceipts           = 100_000
-	maxLiveKeys           = 250_000
-	maxScanPage           = 1_000
-	maxTrackedReadKeys    = 8_192
-	maxTrackedScans       = 64
-	maxTransactionRetries = 64
-	maxStoreCreateRaces   = 32
-	maxActiveTransactions = 64
-	maxActiveTombstones   = maxLiveKeys
+	formatVersion           = uint16(1)
+	legacyCheckpointVersion = uint16(2)
+	checkpointVersion       = uint16(3)
+	minReceiptTTL           = time.Second
+	maxReceiptTTL           = 365 * 24 * time.Hour
+	headerCoreSize          = 8 + 2 + 16
+	headerSize              = headerCoreSize + sha256.Size
+	framePrefixSize         = 4
+	sequenceSize            = 8
+	nonceSize               = 12
+	maxRecordBytes          = 8 << 20
+	maxStoreBytes           = 256 << 20
+	maxMutations            = 256
+	maxKeyBytes             = 512
+	maxValueBytes           = 1 << 20
+	maxTransactionIDSize    = 128
+	maxReceipts             = 100_000
+	maxLiveKeys             = 250_000
+	maxScanPage             = 1_000
+	maxTrackedReadKeys      = 8_192
+	maxTrackedScans         = 64
+	maxTransactionRetries   = 64
+	maxStoreCreateRaces     = 32
+	maxActiveTransactions   = 64
+	maxActiveTombstones     = maxLiveKeys
 )
 
 var (
-	ErrInvalidKey          = errors.New("NekoDB requires a 32-byte master key")
-	ErrCorrupt             = errors.New("NekoDB store is corrupt or unsupported")
-	ErrClosed              = errors.New("NekoDB store is closed")
-	ErrOutcomeUnknown      = errors.New("NekoDB commit outcome is unknown; reopen before retrying")
-	ErrIdempotencyConflict = errors.New("idempotency key was already used with different operations")
-	ErrTransactionConflict = errors.New("transaction read set changed before commit")
-	ErrLimit               = errors.New("NekoDB storage limit exceeded")
-	ErrInvalidMutation     = errors.New("invalid NekoDB mutation")
-	ErrStoreLocked         = errors.New("NekoDB storage path is already open by another process")
-	ErrCompactConflict     = errors.New("NekoDB changed while active compaction was being prepared")
+	ErrInvalidKey                         = errors.New("NekoDB requires a 32-byte master key")
+	ErrCorrupt                            = errors.New("NekoDB store is corrupt or unsupported")
+	ErrClosed                             = errors.New("NekoDB store is closed")
+	ErrOutcomeUnknown                     = errors.New("NekoDB commit outcome is unknown; reopen before retrying")
+	ErrIdempotencyConflict                = errors.New("idempotency key was already used with different operations")
+	ErrTransactionConflict                = errors.New("transaction read set changed before commit")
+	ErrLimit                              = errors.New("NekoDB storage limit exceeded")
+	ErrInvalidMutation                    = errors.New("invalid NekoDB mutation")
+	ErrStoreLocked                        = errors.New("NekoDB storage path is already open by another process")
+	ErrCompactConflict                    = errors.New("NekoDB changed while active compaction was being prepared")
+	ErrInvalidReceiptTTL                  = errors.New("NekoDB receipt retention must be between one second and 365 days")
+	ErrReceiptRetentionRequiresCheckpoint = errors.New("NekoDB receipt retention requires a checkpoint-v3 store; compact the store first")
 )
 
 var fileMagic = [8]byte{'N', 'E', 'K', 'O', 'W', 'A', 'L', '1'}
@@ -108,15 +114,17 @@ type transactionPayload struct {
 }
 
 type diskTransaction struct {
-	ID            string     `json:"id"`
-	Digest        string     `json:"digest"`
-	RequestDigest string     `json:"request_digest"`
-	Mutations     []Mutation `json:"mutations"`
+	ID               string     `json:"id"`
+	Digest           string     `json:"digest"`
+	RequestDigest    string     `json:"request_digest"`
+	ReceiptExpiresAt time.Time  `json:"receipt_expires_at,omitempty"`
+	Mutations        []Mutation `json:"mutations"`
 }
 
 type priorReceipt struct {
 	requestDigest string
 	receipt       Receipt
+	expiresAt     time.Time
 }
 
 type readObservation struct {
@@ -523,7 +531,7 @@ func (s *Store) recover(masterKey []byte) error {
 		return ErrCorrupt
 	}
 	s.format = binary.BigEndian.Uint16(core[8:10])
-	if s.format != formatVersion && s.format != checkpointVersion {
+	if s.format != formatVersion && s.format != legacyCheckpointVersion && s.format != checkpointVersion {
 		return ErrCorrupt
 	}
 	copy(s.dbID[:], core[10:])
@@ -539,7 +547,7 @@ func (s *Store) recover(masterKey []byte) error {
 	if err := s.initializeAEAD(masterKey); err != nil {
 		return err
 	}
-	if s.format == checkpointVersion {
+	if s.format == legacyCheckpointVersion || s.format == checkpointVersion {
 		if err := s.recoverCheckpoint(masterKey); err != nil {
 			return err
 		}
@@ -583,18 +591,29 @@ func (s *Store) recover(masterKey []byte) error {
 		if decoder.Decode(&tx) != nil || decoder.Decode(new(any)) != io.EOF || validateTransaction(tx) != nil {
 			return ErrCorrupt
 		}
+		if s.format != checkpointVersion && !tx.ReceiptExpiresAt.IsZero() {
+			return ErrCorrupt
+		}
 		digest, err := digestMutations(tx.Mutations)
 		if err != nil || digest != tx.Digest {
 			return ErrCorrupt
 		}
-		if _, exists := s.receipts[tx.ID]; exists {
-			return ErrCorrupt
+		now := time.Now().UTC()
+		if prior, exists := s.receipts[tx.ID]; exists {
+			if prior.expiresAt.IsZero() || now.Before(prior.expiresAt) {
+				return ErrCorrupt
+			}
+			delete(s.receipts, tx.ID)
 		}
+		pruneExpiredReceipts(s.receipts, now)
 		if len(s.receipts) >= maxReceipts || wouldExceedLiveKeyLimit(s.values, tx.Mutations) {
 			return ErrCorrupt
 		}
 		s.apply(tx.Mutations, seq)
-		s.receipts[tx.ID] = priorReceipt{requestDigest: tx.RequestDigest, receipt: Receipt{ID: tx.ID, Sequence: seq, Digest: tx.Digest}}
+		if tx.ReceiptExpiresAt.IsZero() || now.Before(tx.ReceiptExpiresAt) {
+			s.receipts[tx.ID] = priorReceipt{requestDigest: tx.RequestDigest,
+				receipt: Receipt{ID: tx.ID, Sequence: seq, Digest: tx.Digest}, expiresAt: tx.ReceiptExpiresAt}
+		}
 		s.sequence = seq
 	}
 	return nil
@@ -647,7 +666,7 @@ func (s *Store) Commit(id string, mutations []Mutation) (Receipt, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.commitLocked(id, owned, digest, digest)
+	return s.commitLocked(id, owned, digest, digest, 0)
 }
 
 // Transact evaluates its callback without holding the store lock, then validates
@@ -661,8 +680,37 @@ func (s *Store) Commit(id string, mutations []Mutation) (Receipt, error) {
 // external side effects. requestDigest identifies the semantic request
 // independently of mutations.
 func (s *Store) Transact(id, requestDigest string, build func(ReadTx) ([]Mutation, error)) (Receipt, error) {
+	return s.transact(id, requestDigest, 0, build)
+}
+
+// TransactWithReceiptTTL stores a bounded retry receipt for ttl. It is only
+// available after the store has been compacted to checkpoint v3. Use this for
+// idempotent operations whose effects are harmless if replayed after the
+// retention window; durable business operations should use Transact instead.
+func (s *Store) TransactWithReceiptTTL(id, requestDigest string, ttl time.Duration,
+	build func(ReadTx) ([]Mutation, error)) (Receipt, error) {
+	if ttl < minReceiptTTL || ttl > maxReceiptTTL {
+		return Receipt{}, ErrInvalidReceiptTTL
+	}
+	if s == nil {
+		return Receipt{}, ErrClosed
+	}
+	s.mu.RLock()
+	format, closed := s.format, s.closed
+	s.mu.RUnlock()
+	if closed {
+		return Receipt{}, ErrClosed
+	}
+	if format != checkpointVersion {
+		return Receipt{}, ErrReceiptRetentionRequiresCheckpoint
+	}
+	return s.transact(id, requestDigest, ttl, build)
+}
+
+func (s *Store) transact(id, requestDigest string, receiptTTL time.Duration,
+	build func(ReadTx) ([]Mutation, error)) (Receipt, error) {
 	for attempt := 0; attempt < maxTransactionRetries; attempt++ {
-		receipt, err := s.transactAttempt(id, requestDigest, build)
+		receipt, err := s.transactAttempt(id, requestDigest, receiptTTL, build)
 		if !errors.Is(err, ErrTransactionConflict) {
 			return receipt, err
 		}
@@ -671,7 +719,8 @@ func (s *Store) Transact(id, requestDigest string, build func(ReadTx) ([]Mutatio
 	return Receipt{}, ErrTransactionConflict
 }
 
-func (s *Store) transactAttempt(id, requestDigest string, build func(ReadTx) ([]Mutation, error)) (Receipt, error) {
+func (s *Store) transactAttempt(id, requestDigest string, receiptTTL time.Duration,
+	build func(ReadTx) ([]Mutation, error)) (Receipt, error) {
 	if s == nil || build == nil || id == "" || len(id) > maxTransactionIDSize || strings.TrimSpace(id) != id {
 		return Receipt{}, ErrInvalidMutation
 	}
@@ -690,7 +739,7 @@ func (s *Store) transactAttempt(id, requestDigest string, build func(ReadTx) ([]
 		s.mu.Unlock()
 		return Receipt{}, ErrOutcomeUnknown
 	}
-	if prior, ok := s.receipts[id]; ok {
+	if prior, ok := s.receipts[id]; ok && !receiptExpired(prior, time.Now().UTC()) {
 		s.mu.Unlock()
 		if prior.requestDigest != requestDigest {
 			return Receipt{}, ErrIdempotencyConflict
@@ -698,6 +747,8 @@ func (s *Store) transactAttempt(id, requestDigest string, build func(ReadTx) ([]
 		receipt := prior.receipt
 		receipt.Duplicate = true
 		return receipt, nil
+	} else if ok {
+		delete(s.receipts, id)
 	}
 	tracker := &readTracker{startSequence: s.sequence, reads: make(map[string]readObservation)}
 	if s.activeTrackers == nil {
@@ -723,7 +774,7 @@ func (s *Store) transactAttempt(id, requestDigest string, build func(ReadTx) ([]
 		if s.poisoned {
 			return Receipt{}, ErrOutcomeUnknown
 		}
-		if prior, ok := s.receipts[id]; ok {
+		if prior, ok := s.receipts[id]; ok && !receiptExpired(prior, time.Now().UTC()) {
 			if prior.requestDigest != requestDigest {
 				return Receipt{}, ErrIdempotencyConflict
 			}
@@ -752,7 +803,7 @@ func (s *Store) transactAttempt(id, requestDigest string, build func(ReadTx) ([]
 	if s.poisoned {
 		return Receipt{}, ErrOutcomeUnknown
 	}
-	if prior, ok := s.receipts[id]; ok {
+	if prior, ok := s.receipts[id]; ok && !receiptExpired(prior, time.Now().UTC()) {
 		if prior.requestDigest != requestDigest {
 			return Receipt{}, ErrIdempotencyConflict
 		}
@@ -763,7 +814,7 @@ func (s *Store) transactAttempt(id, requestDigest string, build func(ReadTx) ([]
 	if err := tracker.validate(s.values, s.keyVersions, s.tombstones, s.sequence); err != nil {
 		return Receipt{}, err
 	}
-	return s.commitLocked(id, owned, digest, requestDigest)
+	return s.commitLocked(id, owned, digest, requestDigest, receiptTTL)
 }
 
 // View runs read-only work against one consistent in-memory store version.
@@ -780,20 +831,25 @@ func (s *Store) View(read func(ReadTx) error) error {
 	return read(ReadTx{values: s.values})
 }
 
-func (s *Store) commitLocked(id string, owned []Mutation, digest, requestDigest string) (Receipt, error) {
+func (s *Store) commitLocked(id string, owned []Mutation, digest, requestDigest string, receiptTTL time.Duration) (Receipt, error) {
 	if s.closed {
 		return Receipt{}, ErrClosed
 	}
 	if s.poisoned {
 		return Receipt{}, ErrOutcomeUnknown
 	}
-	if prior, ok := s.receipts[id]; ok {
+	if prior, ok := s.receipts[id]; ok && !receiptExpired(prior, time.Now().UTC()) {
 		if prior.requestDigest != requestDigest {
 			return Receipt{}, ErrIdempotencyConflict
 		}
 		receipt := prior.receipt
 		receipt.Duplicate = true
 		return receipt, nil
+	} else if ok {
+		delete(s.receipts, id)
+	}
+	if len(s.receipts) >= maxReceipts {
+		pruneExpiredReceipts(s.receipts, time.Now().UTC())
 	}
 	if len(s.receipts) >= maxReceipts || wouldExceedLiveKeyLimit(s.values, owned) {
 		return Receipt{}, ErrLimit
@@ -805,7 +861,15 @@ func (s *Store) commitLocked(id string, owned []Mutation, digest, requestDigest 
 	if s.additionalTombstones(owned, seq) > maxActiveTombstones-len(s.tombstones) {
 		return Receipt{}, ErrLimit
 	}
-	tx := diskTransaction{ID: id, Digest: digest, RequestDigest: requestDigest, Mutations: owned}
+	var expiresAt time.Time
+	if receiptTTL > 0 {
+		if s.format != checkpointVersion {
+			return Receipt{}, ErrReceiptRetentionRequiresCheckpoint
+		}
+		expiresAt = time.Now().UTC().Add(receiptTTL)
+	}
+	tx := diskTransaction{ID: id, Digest: digest, RequestDigest: requestDigest,
+		ReceiptExpiresAt: expiresAt, Mutations: owned}
 	plaintext, err := json.Marshal(tx)
 	if err != nil || len(plaintext)+sequenceSize+nonceSize+s.aead.Overhead() > maxRecordBytes {
 		return Receipt{}, ErrLimit
@@ -842,7 +906,7 @@ func (s *Store) commitLocked(id string, owned []Mutation, digest, requestDigest 
 	}
 	s.apply(owned, seq)
 	receipt := Receipt{ID: id, Sequence: seq, Digest: digest}
-	s.receipts[id] = priorReceipt{requestDigest: requestDigest, receipt: receipt}
+	s.receipts[id] = priorReceipt{requestDigest: requestDigest, receipt: receipt, expiresAt: expiresAt}
 	s.sequence = seq
 	return receipt, nil
 }
@@ -872,6 +936,9 @@ func (s *Store) Receipt(id string) (Receipt, bool, error) {
 		return Receipt{}, false, ErrClosed
 	}
 	prior, ok := s.receipts[id]
+	if ok && receiptExpired(prior, time.Now().UTC()) {
+		return Receipt{}, false, nil
+	}
 	return prior.receipt, ok, nil
 }
 
@@ -930,12 +997,30 @@ func (s *Store) Stats() (Stats, error) {
 		return Stats{}, ErrCorrupt
 	}
 	storageBytes := info.Size()
+	activeReceipts := 0
+	for _, prior := range s.receipts {
+		if !receiptExpired(prior, time.Now().UTC()) {
+			activeReceipts++
+		}
+	}
 	return Stats{
-		Sequence: s.sequence, LiveKeys: len(s.values), Receipts: len(s.receipts), BaseBytes: s.baseBytes,
+		Sequence: s.sequence, LiveKeys: len(s.values), Receipts: activeReceipts, BaseBytes: s.baseBytes,
 		WALBytes: storageBytes - s.baseBytes, StorageBytes: storageBytes,
 		MaxLiveKeys: maxLiveKeys, MaxReceipts: maxReceipts, MaxWALBytes: maxStoreBytes - s.baseBytes,
 		MaxStorageBytes: maxStoreBytes, Ready: !s.poisoned,
 	}, nil
+}
+
+func receiptExpired(prior priorReceipt, now time.Time) bool {
+	return !prior.expiresAt.IsZero() && !now.Before(prior.expiresAt)
+}
+
+func pruneExpiredReceipts(receipts map[string]priorReceipt, now time.Time) {
+	for id, prior := range receipts {
+		if receiptExpired(prior, now) {
+			delete(receipts, id)
+		}
+	}
 }
 
 // Close syncs and closes the WAL. Key material is held only in the AEAD object;
@@ -1040,6 +1125,9 @@ func validateMutationRequest(id string, mutations []Mutation) error {
 func validateTransaction(tx diskTransaction) error {
 	if tx.ID == "" || len(tx.ID) > maxTransactionIDSize || strings.TrimSpace(tx.ID) != tx.ID ||
 		len(tx.Digest) != sha256.Size*2 || len(tx.RequestDigest) != sha256.Size*2 {
+		return ErrCorrupt
+	}
+	if !tx.ReceiptExpiresAt.IsZero() && tx.ReceiptExpiresAt.Unix() <= 0 {
 		return ErrCorrupt
 	}
 	if _, err := hex.DecodeString(tx.Digest); err != nil {

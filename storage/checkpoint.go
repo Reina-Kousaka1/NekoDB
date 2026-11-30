@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 const (
@@ -46,9 +47,10 @@ type checkpointValue struct {
 }
 
 type checkpointReceipt struct {
-	ID            string  `json:"id"`
-	RequestDigest string  `json:"request_digest"`
-	Receipt       Receipt `json:"receipt"`
+	ID            string    `json:"id"`
+	RequestDigest string    `json:"request_digest"`
+	Receipt       Receipt   `json:"receipt"`
+	ExpiresAt     time.Time `json:"expires_at,omitempty"`
 }
 
 type checkpointPayload struct {
@@ -103,7 +105,7 @@ func (s *Store) CreateCheckpointWithKeys(destination string, sourceMasterKey, de
 	if err := s.verifyDiskStateLocked(sourceMasterKey); err != nil {
 		return CheckpointInfo{}, err
 	}
-	if s.sequence > maxReceipts || len(s.receipts) != int(s.sequence) {
+	if len(s.receipts) > maxReceipts {
 		return CheckpointInfo{}, ErrCorrupt
 	}
 
@@ -126,22 +128,25 @@ func (s *Store) CreateCheckpointWithKeys(destination string, sourceMasterKey, de
 	for _, key := range keys {
 		payload.Values = append(payload.Values, checkpointValue{Key: key, Value: append([]byte(nil), s.values[key]...)})
 	}
+	now := time.Now().UTC()
 	receiptIDs := make([]string, 0, len(s.receipts))
-	for id := range s.receipts {
-		receiptIDs = append(receiptIDs, id)
+	for id, prior := range s.receipts {
+		if !receiptExpired(prior, now) {
+			receiptIDs = append(receiptIDs, id)
+		}
 	}
 	sort.Strings(receiptIDs)
 	for _, id := range receiptIDs {
 		prior := s.receipts[id]
 		payload.Receipts = append(payload.Receipts, checkpointReceipt{
-			ID: id, RequestDigest: prior.requestDigest, Receipt: prior.receipt,
+			ID: id, RequestDigest: prior.requestDigest, Receipt: prior.receipt, ExpiresAt: prior.expiresAt,
 		})
 	}
 	plaintext, err := json.Marshal(payload)
 	if err != nil {
 		return CheckpointInfo{}, fmt.Errorf("encode checkpoint state: %w", err)
 	}
-	aead, err := newCheckpointAEAD(destinationMasterKey, s.dbID[:])
+	aead, err := newCheckpointAEAD(destinationMasterKey, s.dbID[:], checkpointVersion)
 	if err != nil {
 		return CheckpointInfo{}, err
 	}
@@ -242,19 +247,12 @@ func (s *Store) verifyDiskStateLocked(masterKey []byte) error {
 	if err != nil {
 		return ErrCorrupt
 	}
+	now := time.Now().UTC()
 	valid := verified.sequence == s.sequence && verified.dbID == s.dbID &&
-		len(verified.values) == len(s.values) && len(verified.receipts) == len(s.receipts)
+		len(verified.values) == len(s.values) && sameReceiptsAt(s.receipts, verified.receipts, now)
 	if valid {
 		for key, value := range s.values {
 			if other, ok := verified.values[key]; !ok || !bytes.Equal(other, value) {
-				valid = false
-				break
-			}
-		}
-	}
-	if valid {
-		for id, receipt := range s.receipts {
-			if other, ok := verified.receipts[id]; !ok || other != receipt {
 				valid = false
 				break
 			}
@@ -284,7 +282,7 @@ func (s *Store) recoverCheckpoint(masterKey []byte) error {
 	if _, err := io.ReadFull(s.file, ciphertext); err != nil {
 		return ErrCorrupt
 	}
-	aead, err := newCheckpointAEAD(masterKey, s.dbID[:])
+	aead, err := newCheckpointAEAD(masterKey, s.dbID[:], s.format)
 	if err != nil {
 		return err
 	}
@@ -296,7 +294,8 @@ func (s *Store) recoverCheckpoint(masterKey []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(plaintext))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&payload) != nil || decoder.Decode(new(any)) != io.EOF ||
-		payload.DatabaseID != hex.EncodeToString(s.dbID[:]) || payload.Sequence != sequence || validateCheckpointPayload(payload) != nil {
+		payload.DatabaseID != hex.EncodeToString(s.dbID[:]) || payload.Sequence != sequence ||
+		validateCheckpointPayload(payload, s.format) != nil {
 		return ErrCorrupt
 	}
 	for _, value := range payload.Values {
@@ -304,21 +303,26 @@ func (s *Store) recoverCheckpoint(masterKey []byte) error {
 		s.keyVersions[value.Key] = payload.Sequence
 	}
 	for _, record := range payload.Receipts {
-		s.receipts[record.ID] = priorReceipt{
-			requestDigest: record.RequestDigest,
-			receipt:       record.Receipt,
+		if record.ExpiresAt.IsZero() || time.Now().UTC().Before(record.ExpiresAt) {
+			s.receipts[record.ID] = priorReceipt{
+				requestDigest: record.RequestDigest,
+				receipt:       record.Receipt,
+				expiresAt:     record.ExpiresAt,
+			}
 		}
 	}
 	s.sequence = payload.Sequence
 	return nil
 }
 
-func validateCheckpointPayload(payload checkpointPayload) error {
+func validateCheckpointPayload(payload checkpointPayload, version uint16) error {
 	checkpointID, checkpointIDErr := hex.DecodeString(payload.CheckpointID)
 	dbID, err := hex.DecodeString(payload.DatabaseID)
-	if checkpointIDErr != nil || len(checkpointID) != 16 || err != nil || len(dbID) != 16 || payload.Sequence > maxReceipts ||
-		len(payload.Values) > maxLiveKeys || len(payload.Receipts) != int(payload.Sequence) ||
-		len(payload.Receipts) > maxReceipts {
+	if checkpointIDErr != nil || len(checkpointID) != 16 || err != nil || len(dbID) != 16 ||
+		len(payload.Values) > maxLiveKeys || len(payload.Receipts) > maxReceipts {
+		return ErrCheckpointCorrupt
+	}
+	if version == legacyCheckpointVersion && (payload.Sequence > maxReceipts || len(payload.Receipts) != int(payload.Sequence)) {
 		return ErrCheckpointCorrupt
 	}
 	previousKey := ""
@@ -335,7 +339,9 @@ func validateCheckpointPayload(payload checkpointPayload) error {
 		if record.ID == "" || len(record.ID) > maxTransactionIDSize || strings.TrimSpace(record.ID) != record.ID ||
 			record.ID <= previousID || record.Receipt.ID != record.ID || record.Receipt.Duplicate ||
 			record.Receipt.Sequence == 0 || record.Receipt.Sequence > payload.Sequence ||
-			!isDigest(record.RequestDigest) || !isDigest(record.Receipt.Digest) {
+			!isDigest(record.RequestDigest) || !isDigest(record.Receipt.Digest) ||
+			(version != checkpointVersion && !record.ExpiresAt.IsZero()) ||
+			(!record.ExpiresAt.IsZero() && record.ExpiresAt.Unix() <= 0) {
 			return ErrCheckpointCorrupt
 		}
 		if _, exists := seenSequences[record.Receipt.Sequence]; exists {
@@ -344,9 +350,11 @@ func validateCheckpointPayload(payload checkpointPayload) error {
 		seenSequences[record.Receipt.Sequence] = struct{}{}
 		previousID = record.ID
 	}
-	for sequence := uint64(1); sequence <= payload.Sequence; sequence++ {
-		if _, ok := seenSequences[sequence]; !ok {
-			return ErrCheckpointCorrupt
+	if version == legacyCheckpointVersion {
+		for sequence := uint64(1); sequence <= payload.Sequence; sequence++ {
+			if _, ok := seenSequences[sequence]; !ok {
+				return ErrCheckpointCorrupt
+			}
 		}
 	}
 	return nil
@@ -358,6 +366,34 @@ func isDigest(value string) bool {
 	}
 	_, err := hex.DecodeString(value)
 	return err == nil
+}
+
+func sameReceiptsAt(left, right map[string]priorReceipt, now time.Time) bool {
+	leftCount, rightCount := 0, 0
+	for _, receipt := range left {
+		if !receiptExpired(receipt, now) {
+			leftCount++
+		}
+	}
+	for _, receipt := range right {
+		if !receiptExpired(receipt, now) {
+			rightCount++
+		}
+	}
+	if leftCount != rightCount {
+		return false
+	}
+	for id, prior := range left {
+		if receiptExpired(prior, now) {
+			continue
+		}
+		other, ok := right[id]
+		if !ok || receiptExpired(other, now) || prior.requestDigest != other.requestDigest ||
+			prior.receipt != other.receipt || !prior.expiresAt.Equal(other.expiresAt) {
+			return false
+		}
+	}
+	return true
 }
 
 func makeStoreHeader(masterKey []byte, dbID [16]byte, version uint16) ([]byte, error) {
@@ -374,8 +410,8 @@ func makeStoreHeader(masterKey []byte, dbID [16]byte, version uint16) ([]byte, e
 	return append(core, mac.Sum(nil)...), nil
 }
 
-func newCheckpointAEAD(masterKey, dbID []byte) (cipher.AEAD, error) {
-	key, err := deriveKey(masterKey, dbID, "nekodb/v2/checkpoint-aes-256-gcm", 32)
+func newCheckpointAEAD(masterKey, dbID []byte, version uint16) (cipher.AEAD, error) {
+	key, err := deriveKey(masterKey, dbID, formatKeyInfo(version, "checkpoint-aes-256-gcm"), 32)
 	if err != nil {
 		return nil, err
 	}
@@ -409,7 +445,8 @@ func verifyCheckpointAgainst(path string, masterKey []byte, expected checkpointP
 	if valid {
 		for _, record := range expected.Receipts {
 			got, ok := verified.receipts[record.ID]
-			if !ok || got.requestDigest != record.RequestDigest || got.receipt != record.Receipt {
+			if !ok || got.requestDigest != record.RequestDigest || got.receipt != record.Receipt ||
+				!got.expiresAt.Equal(record.ExpiresAt) {
 				valid = false
 				break
 			}

@@ -75,8 +75,9 @@ stopping the service and following an operator-reviewed activation procedure.
 under an exclusive store lock. It verifies a temporary checkpoint, atomically
 replaces the active path, and reopens it before reporting success. Stop all
 older NekoDB binaries before upgrading; older versions do not coordinate using
-the stable sidecar lock. Active compaction preserves idempotency receipts but
-does not prune them or archive the superseded raw WAL. See
+the stable sidecar lock. Active compaction preserves permanent and unexpired
+idempotency receipts, omits only expired receipts created through the explicit
+TTL API, and does not archive the superseded raw WAL. See
 [`docs/checkpoint-format.md`](docs/checkpoint-format.md).
 
 `nekodb-admin keygen` creates a new OS-random 32-byte key file without
@@ -130,7 +131,7 @@ require explicit per-operation grants and durable idempotency keys; protocol
 reads remain bounded and scoped by application identity, namespace, and guild.
 
 Not implemented yet: MVCC,
-WAL and receipt pruning,
+active-WAL pruning,
 automated key rotation,
 Discord moderation actions, Discord-side moderation permission checks,
 automated case reconciliation, business command kinds beyond the current
@@ -138,8 +139,10 @@ economy and case-recording allowlist, and production deployment. NekoDB records
 an already-authorized moderation outcome; it does not perform Discord actions.
 Offline compact checkpoint creation is explicit. The daemon can also compact
 the active WAL only after publishing and verifying a scheduled independent
-backup; both paths preserve current state and all idempotency receipts but do
-not retain superseded raw WAL frames. Full-WAL backups remain available for
+backup; both paths preserve current state and permanent/unexpired idempotency
+receipts but do not retain superseded raw WAL frames. Explicitly expiring
+receipts are available only for operations safe to repeat after their configured
+window. Full-WAL backups remain available for
 operators who need the original frame history. The current format fails closed when recovery encounters
 corruption. Its configured lifecycle has been
 exercised locally with synthetic certificates, a temporary store, and no

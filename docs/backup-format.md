@@ -103,9 +103,10 @@ The version 1 outer binary artifact is the same for both modes:
    16-byte backup ID, 16-byte database ID, committed sequence (`u64`), and WAL
    payload length (`u64`).
 2. An authenticated encrypted NekoDB store payload. Full mode contains the
-   complete WAL, including transaction frames. Compact mode contains a v2
-   checkpoint with current values and all committed idempotency receipts, but
-   omits superseded WAL frames.
+   complete WAL, including transaction frames. Compact mode contains a v3
+   checkpoint with current values and all permanent or unexpired idempotency
+   receipts, but omits superseded WAL frames. Only receipts explicitly written
+   with the bounded TTL API may be omitted after expiry.
 3. A 32-byte HMAC-SHA-256 tag over the header and entire WAL payload.
 
 The HMAC key is derived from the caller-provided 32-byte master key and backup

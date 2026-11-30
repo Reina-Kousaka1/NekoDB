@@ -40,7 +40,8 @@ NEKODB_MASTER_KEY_FILE=/secure/nekodb-old.key nekodb-admin rekey \
 
 This is an offline re-encrypted **compact generation copy**, not an in-place
 key rotation or automatic activation. It preserves the logical key/value state
-and all committed idempotency receipts. It does not preserve the original raw
+and all permanent or unexpired idempotency receipts; expired TTL-scoped receipts
+are omitted under the documented retention contract. It does not preserve the original raw
 WAL frames; applications that require transaction history must store that
 history in the logical database state and verify it after migration. The
 source, old key, and any independent backups must remain available until the
