@@ -111,6 +111,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Download modules for the isolated client container
+        run: go mod download
       - name: Build isolated smoke image
         run: docker build --tag nekodb:ci-smoke .
       - name: Add the exec-form healthcheck used by Compose

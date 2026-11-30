@@ -132,11 +132,16 @@ wait_healthy() {
 wait_healthy
 run_round_trip() {
   local expected_duplicate=$1
+  local module_cache
+  module_cache=$(go env GOMODCACHE)
   docker run --rm --network "$network" \
     --mount "type=bind,source=${PWD},target=/src,readonly" \
     --mount "type=bind,source=${temp_dir},target=/run/smoke,readonly" \
+    --mount "type=bind,source=${module_cache},target=/go/pkg/mod,readonly" \
     --workdir /src \
     --env GOTOOLCHAIN=local \
+    --env GOMODCACHE=/go/pkg/mod \
+    --env GOPROXY=off \
     --env NEKODB_SMOKE_ADDRESS="${container}:8721" \
     --env NEKODB_SMOKE_CA_FILE=/run/smoke/server-ca.crt \
     --env NEKODB_SMOKE_CLIENT_CERT_FILE=/run/smoke/app.crt \
