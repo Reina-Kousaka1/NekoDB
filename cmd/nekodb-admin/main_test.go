@@ -381,6 +381,49 @@ func TestOfflineTransformationDefinitionRegistration(t *testing.T) {
 	}
 }
 
+func TestOfflinePersonaResponseDefinitionRegistration(t *testing.T) {
+	root := t.TempDir()
+	key := []byte("0123456789abcdef0123456789abcdef")
+	keyPath := filepath.Join(root, "test.key")
+	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
+	storePath := filepath.Join(root, "store.wal")
+	store, err := storage.Open(storePath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	responsesPath := filepath.Join(root, "responses.json")
+	responses := `[{"id":"boutique","context":"mention","text":"A fresh, configured line. ♡","weight":3}]`
+	if err := os.WriteFile(responsesPath, []byte(responses), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := run([]string{"command", "--store", storePath, "--application", "nekotori", "--namespace", "nekotori",
+		"--name", "persona-mention", "--version", "1", "--kind", command.KindPersonaResponse, "--responses-file", responsesPath}, &output); err != nil {
+		t.Fatalf("registration output=%q err=%v", output.String(), err)
+	}
+	store, err = storage.Open(storePath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := command.New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, found, err := engine.Definition("nekotori", "nekotori", "persona-mention")
+	if err != nil || !found || len(definition.ResponseVariants) != 1 || definition.ResponseVariants[0].Text != "A fresh, configured line. ♡" {
+		t.Fatalf("definition=%+v found=%t err=%v", definition, found, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestOfflineStatsRejectsMissingAndSymlinkTargets(t *testing.T) {
 	root := t.TempDir()
 	keyPath := filepath.Join(root, "test.key")

@@ -285,6 +285,11 @@ rejected. Responses contain no executable templates or interpolation. An
 authorized admin can publish a higher definition version and clients receive
 the new pool without a client rebuild. The response is read-only and does not
 persist user content or personal response history.
+The offline `nekodb-admin command` accepts these variants through
+`--responses-file` (strict JSON, maximum 8 KiB); operators must stop the
+database before registration and increase the definition version when changing
+the pool. The application identity can execute the named command only if its
+certificate policy grants `command-execute` for that namespace.
 
 Storage keys are scoped by both certificate identity and namespace. Two
 applications granted the same namespace still have separate key spaces.

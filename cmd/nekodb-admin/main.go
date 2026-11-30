@@ -347,9 +347,10 @@ func run(args []string, out io.Writer) error {
 		cooldownMS := flags.Int64("cooldown-ms", 0, "rolling reward cooldown in milliseconds")
 		productsFile := flags.String("products-file", "", "strict product or wardrobe definition JSON (maximum 8 KiB)")
 		transformationsFile := flags.String("transformations-file", "", "strict cosmetic transformation variants JSON (maximum 8 KiB)")
+		responsesFile := flags.String("responses-file", "", "strict persona response variants JSON (maximum 8 KiB)")
 		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *storePath == "" || *applicationID == "" ||
 			*namespace == "" || *name == "" || *version == 0 || *kind == "" {
-			return errors.New("usage: nekodb-admin command --store <existing-wal> --application <id> --namespace <name> --name <command> --version <n> --kind <built-in-kind> [--enabled=true] [--daily-reward <n>|--reward-amount <n> --cooldown-ms <n>|--products-file <definition.json>|--transformations-file <variants.json>]")
+			return errors.New("usage: nekodb-admin command --store <existing-wal> --application <id> --namespace <name> --name <command> --version <n> --kind <built-in-kind> [--enabled=true] [--daily-reward <n>|--reward-amount <n> --cooldown-ms <n>|--products-file <definition.json>|--transformations-file <variants.json>|--responses-file <variants.json>]")
 		}
 		products, err := readProducts(*productsFile)
 		if err != nil {
@@ -358,6 +359,10 @@ func run(args []string, out io.Writer) error {
 		transformations, err := readTransformations(*transformationsFile)
 		if err != nil {
 			return errors.New("transformation data is missing, invalid, or exceeds the 8 KiB limit")
+		}
+		responses, err := readPersonaResponses(*responsesFile)
+		if err != nil {
+			return errors.New("persona response data is missing, invalid, or exceeds the 8 KiB limit")
 		}
 		storeInfo, err := os.Lstat(*storePath)
 		if err != nil || !storeInfo.Mode().IsRegular() || storeInfo.Mode()&os.ModeSymlink != 0 {
@@ -373,7 +378,8 @@ func run(args []string, out io.Writer) error {
 			return errors.New("unable to initialize command registry")
 		}
 		definition := command.Definition{Name: *name, Version: *version, Kind: *kind, Enabled: *enabled,
-			DailyReward: *dailyReward, RewardAmount: *rewardAmount, CooldownMS: *cooldownMS, Products: products, Transformations: transformations}
+			DailyReward: *dailyReward, RewardAmount: *rewardAmount, CooldownMS: *cooldownMS, Products: products,
+			Transformations: transformations, ResponseVariants: responses}
 		duplicate, registerErr := engine.PutDefinition(*applicationID, *namespace, definition)
 		closeErr := store.Close()
 		if registerErr != nil || closeErr != nil {
@@ -424,6 +430,23 @@ func readTransformations(path string) ([]command.TransformationVariant, error) {
 	var variants []command.TransformationVariant
 	if decoder.Decode(&variants) != nil || decoder.Decode(new(any)) != io.EOF || len(variants) == 0 {
 		return nil, errors.New("invalid transformation variant JSON")
+	}
+	return variants, nil
+}
+
+func readPersonaResponses(path string) ([]command.PersonaResponseVariant, error) {
+	if path == "" {
+		return nil, nil
+	}
+	data, err := securefile.ReadBounded(path, 8<<10)
+	if err != nil || len(data) == 0 {
+		return nil, errors.New("unable to read persona responses")
+	}
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	decoder.DisallowUnknownFields()
+	var variants []command.PersonaResponseVariant
+	if decoder.Decode(&variants) != nil || decoder.Decode(new(any)) != io.EOF || len(variants) == 0 {
+		return nil, errors.New("invalid persona response JSON")
 	}
 	return variants, nil
 }

@@ -44,6 +44,9 @@ presets, nail-catalog metadata, read-only Fashion Calendar selection, collection
 catalog availability, and one-time purchase refunds.
 It can also serve bounded, weighted persona response pools from versioned
 definitions, allowing copy updates without recompiling clients.
+Operators can register a strict JSON response pool with
+`nekodb-admin command --kind persona.response.v1 --responses-file <path>` while
+the database is stopped; see `docs/backup-format.md` for the format and example.
 An explicit admin identity registers allowlisted definitions; application identities can
 execute them only with `command-execute`. A transfer commits both wallets, history, the
 idempotency result, and the rule version in one WAL transaction.
