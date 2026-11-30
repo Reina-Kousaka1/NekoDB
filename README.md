@@ -22,8 +22,9 @@ Implemented: an encrypted, bounded append-only WAL storage slice with atomic
 batch commits, serialized read/modify/write transactions, authenticated
 recovery, bounded prefix scans, operational counters, and durable idempotency
 receipts. A small guild-scoped virtual-economy slice supports daily, weekly,
-and work rewards with independent configured cooldowns, daily streaks, history,
-overflow protection, and idempotent retries. Versioned experience awards add
+work, weighted fishing, and weighted mining rewards with independent configured
+cooldowns, daily streaks, history, overflow protection, and idempotent retries.
+Versioned experience awards add
 guild-scoped XP and levels with a server-enforced cooldown. Catalog purchases
 atomically debit wallets, enforce optional per-guild limited stock, and support
 bounded sales-based prices alongside fixed prices. Purchases update inventories
@@ -37,7 +38,8 @@ versioned authenticated standalone backup artifacts and restore into a new
 path, including transaction receipts and the encrypted WAL history. Cryptography
 uses AES-256-GCM and HKDF-SHA-256 from Go's standard packages. The protocol
 also exposes a native, versioned data-only command engine for daily, weekly,
-and work rewards, experience awards, profile and balance reads, wallet transfers,
+work, weighted fishing and mining rewards, experience awards, profile and
+balance reads, wallet transfers,
 guild-bank deposits and withdrawals, catalog reads and purchases, inventory
 reads, guild-scoped wardrobe reads and equipped-slot changes, saved outfit
 presets, nail-catalog metadata, read-only Fashion Calendar selection, collection-gated

@@ -2,6 +2,7 @@ package command
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -29,6 +30,10 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 100, CooldownMS: int64(24 * time.Hour / time.Millisecond)},
 		{Name: "weekly", Version: 1, Kind: KindWeekly, Enabled: true, RewardAmount: 500, CooldownMS: int64(7 * 24 * time.Hour / time.Millisecond)},
 		{Name: "work", Version: 1, Kind: KindWork, Enabled: true, RewardAmount: 25, CooldownMS: int64(time.Hour / time.Millisecond)},
+		{Name: "fishing", Version: 1, Kind: KindFishing, Enabled: true, CooldownMS: 60000,
+			RewardOutcomes: []RewardOutcome{{ID: "common-catch", Name: "Silver Minnow", Amount: 3, Weight: 8}, {ID: "rare-catch", Name: "Moon Carp", Amount: 20, Weight: 1}}},
+		{Name: "mining", Version: 1, Kind: KindMining, Enabled: true, CooldownMS: 60000,
+			RewardOutcomes: []RewardOutcome{{ID: "copper", Name: "Copper Ore", Amount: 5, Weight: 1}}},
 		{Name: "balance", Version: 1, Kind: KindBalance, Enabled: true},
 		{Name: "profile", Version: 1, Kind: KindProfile, Enabled: true},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "tea-cup", Name: "Tea Cup", Price: 25}}},
@@ -66,6 +71,16 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		}},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "tea-cup", Name: "@everyone", Price: 1}}},
 		{Name: "weekly", Version: 1, Kind: KindWeekly, Enabled: true, RewardAmount: 0, CooldownMS: 1000},
+		{Name: "fishing", Version: 1, Kind: KindFishing, Enabled: true, CooldownMS: 1000,
+			RewardOutcomes: []RewardOutcome{{ID: "duplicate", Name: "Minnow", Amount: 1, Weight: 1}, {ID: "duplicate", Name: "Carp", Amount: 2, Weight: 1}}},
+		{Name: "fishing", Version: 1, Kind: KindFishing, Enabled: true, CooldownMS: 1000,
+			RewardOutcomes: []RewardOutcome{{ID: "bad-name", Name: "@everyone", Amount: 1, Weight: 1}}},
+		{Name: "mining", Version: 1, Kind: KindMining, Enabled: true, CooldownMS: 1000,
+			RewardOutcomes: []RewardOutcome{{ID: "zero-weight", Name: "Copper", Amount: 1, Weight: 0}}},
+		{Name: "mining", Version: 1, Kind: KindMining, Enabled: true, CooldownMS: 1000,
+			RewardOutcomes: []RewardOutcome{{ID: "too-heavy-a", Name: "Silver", Amount: 1, Weight: 65_535}, {ID: "too-heavy-b", Name: "Gold", Amount: 2, Weight: 1}}},
+		{Name: "balance", Version: 1, Kind: KindBalance, Enabled: true,
+			RewardOutcomes: []RewardOutcome{{ID: "unexpected", Name: "Unexpected", Amount: 1, Weight: 1}}},
 		{Name: "experience", Version: 1, Kind: KindExperience, Enabled: true, RewardAmount: 0, CooldownMS: 60000},
 		{Name: "experience", Version: 1, Kind: KindExperience, Enabled: true, RewardAmount: 10, CooldownMS: 59999},
 		{Name: "social", Version: 1, Kind: KindSocial, Enabled: true},
@@ -94,6 +109,166 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		if err := ValidateDefinition(definition); !errors.Is(err, ErrInvalid) {
 			t.Errorf("invalid definition %+v error=%v", definition, err)
 		}
+	}
+}
+
+func TestWeightedEconomyGamesPersistOutcomeAndEnforceGuildScopedCooldowns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "weighted-games.wal")
+	store := openCommandStore(t, path)
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	engine.now = func() time.Time { return now }
+	draws := []uint32{8, 0, 0, 0, 0}
+	engine.randomBelow = func(limit uint32) (uint32, error) {
+		if len(draws) == 0 || draws[0] >= limit {
+			return 0, ErrInvalid
+		}
+		draw := draws[0]
+		draws = draws[1:]
+		return draw, nil
+	}
+	fishing := Definition{Name: "fishing", Version: 1, Kind: KindFishing, Enabled: true, CooldownMS: 60_000,
+		RewardOutcomes: []RewardOutcome{{ID: "common-catch", Name: "Silver Minnow", Amount: 3, Weight: 8},
+			{ID: "rare-catch", Name: "Moon Carp", Amount: 20, Weight: 1}}}
+	if _, err := engine.PutDefinition("nekotori", "economy", fishing); err != nil {
+		t.Fatal(err)
+	}
+	base := Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "fishing", GuildID: "guild-1", UserID: "member-1"}
+	base.IdempotencyKey = "fish-1"
+	first, err := engine.Execute(base)
+	if err != nil || first.Reward == nil || first.Reward.Amount != 20 || first.Reward.OutcomeID != "rare-catch" || first.Reward.OutcomeName != "Moon Carp" || first.Duplicate {
+		t.Fatalf("first fishing result=%+v err=%v", first, err)
+	}
+	updatedFishing := fishing
+	updatedFishing.Version = 2
+	updatedFishing.RewardOutcomes = []RewardOutcome{{ID: "new-catch", Name: "Glass Koi", Amount: 1, Weight: 1}}
+	if _, err := engine.PutDefinition("nekotori", "economy", updatedFishing); err != nil {
+		t.Fatal(err)
+	}
+	engine.randomBelow = func(uint32) (uint32, error) { return 0, errors.New("synthetic entropy failure") }
+	replay, err := engine.Execute(base)
+	if err != nil || replay.Reward == nil || !replay.Duplicate || replay.DefinitionVersion != 1 || replay.Reward.Amount != 20 || replay.Reward.OutcomeID != "rare-catch" || replay.Reward.OutcomeName != "Moon Carp" {
+		t.Fatalf("fishing replay=%+v err=%v", replay, err)
+	}
+	engine.randomBelow = func(limit uint32) (uint32, error) {
+		if limit == 0 {
+			return 0, ErrInvalid
+		}
+		return 0, nil
+	}
+	blocked := base
+	blocked.IdempotencyKey = "fish-cooldown"
+	if _, err := engine.Execute(blocked); !errors.Is(err, economy.ErrCooldown) {
+		t.Fatalf("same-guild cooldown error=%v", err)
+	}
+	otherGuild := base
+	otherGuild.GuildID, otherGuild.IdempotencyKey = "guild-2", "fish-guild-2"
+	other, err := engine.Execute(otherGuild)
+	if err != nil || other.Reward == nil || other.Reward.Amount != 1 || other.Reward.OutcomeID != "new-catch" || other.Reward.Balance != 1 {
+		t.Fatalf("other-guild fishing result=%+v err=%v", other, err)
+	}
+	engine.randomBelow = func(uint32) (uint32, error) { return 0, errors.New("synthetic entropy failure") }
+	entropyRequest := Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "fishing", GuildID: "guild-3",
+		UserID: "member-1", IdempotencyKey: "fish-entropy-failure"}
+	if _, err := engine.Execute(entropyRequest); err == nil {
+		t.Fatal("an entropy failure was accepted as a reward claim")
+	}
+	engine.randomBelow = func(uint32) (uint32, error) { return 0, nil }
+	if retried, err := engine.Execute(entropyRequest); err != nil || retried.Reward == nil || retried.Duplicate || retried.Reward.Amount != 1 {
+		t.Fatalf("claim after entropy recovery=%+v err=%v", retried, err)
+	}
+	mining := Definition{Name: "mining", Version: 1, Kind: KindMining, Enabled: true, CooldownMS: 60_000,
+		RewardOutcomes: []RewardOutcome{{ID: "copper", Name: "Copper Ore", Amount: 5, Weight: 1}}}
+	if _, err := engine.PutDefinition("nekotori", "economy", mining); err != nil {
+		t.Fatal(err)
+	}
+	fishClaim := base
+	base.Name, base.IdempotencyKey = "mining", "mine-1"
+	mined, err := engine.Execute(base)
+	if err != nil || mined.Reward == nil || mined.Reward.Kind != "mining" || mined.Reward.Amount != 5 || mined.Reward.OutcomeName != "Copper Ore" {
+		t.Fatalf("mining result=%+v err=%v", mined, err)
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "fishing",
+		GuildID: "guild-1", UserID: "member-1"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("missing idempotency key error=%v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := openCommandStore(t, path)
+	defer reopened.Close()
+	recoveredEngine, err := New(reopened)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recoveredEngine.randomBelow = func(limit uint32) (uint32, error) { return limit - 1, nil }
+	recovered, err := recoveredEngine.Execute(fishClaim)
+	if err != nil || recovered.Reward == nil || !recovered.Duplicate || recovered.Reward.OutcomeID != "rare-catch" || recovered.Reward.Amount != 20 {
+		t.Fatalf("recovered replay=%+v err=%v", recovered, err)
+	}
+}
+
+func TestConcurrentFishingClaimsCreditOncePerGuildCooldown(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "concurrent-fishing.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine.now = func() time.Time { return time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC) }
+	engine.randomBelow = func(limit uint32) (uint32, error) {
+		if limit != 3 {
+			return 0, ErrInvalid
+		}
+		return 0, nil
+	}
+	definitions := []Definition{
+		{Name: "fishing", Version: 1, Kind: KindFishing, Enabled: true, CooldownMS: 60_000,
+			RewardOutcomes: []RewardOutcome{{ID: "minnow", Name: "Silver Minnow", Amount: 2, Weight: 2},
+				{ID: "carp", Name: "Moon Carp", Amount: 20, Weight: 1}}},
+		{Name: "balance", Version: 1, Kind: KindBalance, Enabled: true},
+	}
+	for _, definition := range definitions {
+		if _, err := engine.PutDefinition("nekotori", "economy", definition); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const claims = 24
+	var wait sync.WaitGroup
+	results := make(chan error, claims)
+	for i := range claims {
+		wait.Add(1)
+		go func(i int) {
+			defer wait.Done()
+			_, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "fishing",
+				GuildID: "guild-1", UserID: "member-1", IdempotencyKey: fmt.Sprintf("fish-race-%d", i)})
+			results <- err
+		}(i)
+	}
+	wait.Wait()
+	close(results)
+	credited, cooledDown := 0, 0
+	for err := range results {
+		switch {
+		case err == nil:
+			credited++
+		case errors.Is(err, economy.ErrCooldown):
+			cooledDown++
+		default:
+			t.Fatalf("unexpected concurrent fishing result: %v", err)
+		}
+	}
+	if credited != 1 || cooledDown != claims-1 {
+		t.Fatalf("concurrent claims credited=%d cooldown=%d; want 1 and %d", credited, cooledDown, claims-1)
+	}
+	profile, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "balance",
+		GuildID: "guild-1", UserID: "member-1"})
+	if err != nil || profile.Balance == nil || *profile.Balance != 2 {
+		t.Fatalf("wallet after concurrent claims=%+v err=%v", profile, err)
 	}
 }
 

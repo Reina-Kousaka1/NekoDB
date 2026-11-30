@@ -3,6 +3,7 @@ package command
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"regexp"
 	"sort"
 	"strings"
@@ -33,6 +35,10 @@ const (
 	KindWeekly = "economy.weekly.v1"
 	// KindWork identifies the compiled work-reward operation.
 	KindWork = "economy.work.v1"
+	// KindFishing identifies the compiled weighted fishing-reward operation.
+	KindFishing = "economy.fishing.v1"
+	// KindMining identifies the compiled weighted mining-reward operation.
+	KindMining = "economy.mining.v1"
 	// KindBalance identifies the compiled balance-read operation.
 	KindBalance = "economy.balance.v1"
 	// KindProfile identifies the compiled guild-scoped economy profile read.
@@ -104,8 +110,18 @@ type Definition struct {
 	Calendar              *FashionCalendar         `json:"calendar,omitempty"`
 	Transformations       []TransformationVariant  `json:"transformations,omitempty"`
 	ResponseVariants      []PersonaResponseVariant `json:"response_variants,omitempty"`
+	RewardOutcomes        []RewardOutcome          `json:"reward_outcomes,omitempty"`
 	TranscriptRetentionMS int64                    `json:"transcript_retention_ms,omitempty"`
 	SocialCooldownMS      int64                    `json:"social_cooldown_ms,omitempty"`
+}
+
+// RewardOutcome is one validated, data-only result for a fishing or mining
+// reward. Weight is relative to the other outcomes in the same definition.
+type RewardOutcome struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Amount int64  `json:"amount"`
+	Weight uint16 `json:"weight"`
 }
 
 // Product defines a fixed or stock-dependent catalog entry for a purchase command.
@@ -233,16 +249,28 @@ type Result struct {
 // Engine stores command definitions and delegates execution only to its
 // compiled, typed allowlist of business operations.
 type Engine struct {
-	store *storage.Store
-	mu    sync.RWMutex
-	now   func() time.Time
+	store       *storage.Store
+	mu          sync.RWMutex
+	now         func() time.Time
+	randomBelow func(uint32) (uint32, error)
 }
 
 func New(store *storage.Store) (*Engine, error) {
 	if store == nil {
 		return nil, ErrInvalid
 	}
-	return &Engine{store: store, now: time.Now}, nil
+	return &Engine{store: store, now: time.Now, randomBelow: secureRandomBelow}, nil
+}
+
+func secureRandomBelow(limit uint32) (uint32, error) {
+	if limit == 0 {
+		return 0, ErrInvalid
+	}
+	value, err := rand.Int(rand.Reader, new(big.Int).SetUint64(uint64(limit)))
+	if err != nil {
+		return 0, err
+	}
+	return uint32(value.Uint64()), nil
 }
 
 // ValidateDefinition checks the supported data-only command schema.
@@ -269,6 +297,9 @@ func ValidateDefinition(definition Definition) error {
 	if definition.Kind != KindPersonaResponse && len(definition.ResponseVariants) != 0 {
 		return ErrInvalid
 	}
+	if definition.Kind != KindFishing && definition.Kind != KindMining && len(definition.RewardOutcomes) != 0 {
+		return ErrInvalid
+	}
 	switch definition.Kind {
 	case KindDaily:
 		if definition.DailyReward <= 0 || definition.RewardAmount != 0 || len(definition.Products) != 0 || definition.CooldownMS < 1 ||
@@ -279,6 +310,26 @@ func ValidateDefinition(definition Definition) error {
 		if definition.DailyReward != 0 || definition.RewardAmount <= 0 || len(definition.Products) != 0 || definition.CooldownMS < 1 ||
 			definition.CooldownMS > int64((365*24*time.Hour)/time.Millisecond) {
 			return ErrInvalid
+		}
+	case KindFishing, KindMining:
+		if definition.DailyReward != 0 || definition.RewardAmount != 0 || len(definition.Products) != 0 || definition.CooldownMS < 1 ||
+			definition.CooldownMS > int64((365*24*time.Hour)/time.Millisecond) || len(definition.RewardOutcomes) == 0 || len(definition.RewardOutcomes) > 32 {
+			return ErrInvalid
+		}
+		seen := make(map[string]struct{}, len(definition.RewardOutcomes))
+		var totalWeight uint32
+		for _, outcome := range definition.RewardOutcomes {
+			if !productID.MatchString(outcome.ID) || !validProductName(outcome.Name) || outcome.Amount <= 0 || outcome.Weight == 0 {
+				return ErrInvalid
+			}
+			if _, exists := seen[outcome.ID]; exists {
+				return ErrInvalid
+			}
+			seen[outcome.ID] = struct{}{}
+			totalWeight += uint32(outcome.Weight)
+			if totalWeight > 65_535 {
+				return ErrInvalid
+			}
 		}
 	case KindExperience:
 		if definition.DailyReward != 0 || definition.RewardAmount <= 0 || len(definition.Products) != 0 || definition.CooldownMS < int64(time.Minute/time.Millisecond) ||
@@ -456,6 +507,31 @@ func selectPersonaResponse(definition Definition, invocation Invocation) (string
 		choice -= weight
 	}
 	return "", false
+}
+
+func selectRewardOutcome(engine *Engine, outcomes []RewardOutcome) (RewardOutcome, error) {
+	var total uint32
+	for _, outcome := range outcomes {
+		total += uint32(outcome.Weight)
+	}
+	if total == 0 || engine == nil || engine.randomBelow == nil {
+		return RewardOutcome{}, ErrInvalid
+	}
+	selection, err := engine.randomBelow(total)
+	if err != nil {
+		return RewardOutcome{}, err
+	}
+	if selection >= total {
+		return RewardOutcome{}, ErrInvalid
+	}
+	for _, outcome := range outcomes {
+		weight := uint32(outcome.Weight)
+		if selection < weight {
+			return outcome, nil
+		}
+		selection -= weight
+	}
+	return RewardOutcome{}, ErrInvalid
 }
 
 func validNailEnum(value string, allowed ...string) bool {
@@ -1142,6 +1218,25 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		reward, err := economyEngine.ClaimReward(rewardKind, invocation.GuildID, invocation.UserID, invocation.IdempotencyKey,
 			economy.RewardConfig{Amount: definition.RewardAmount, Cooldown: time.Duration(definition.CooldownMS) * time.Millisecond,
 				DefinitionVersion: definition.Version})
+		if err != nil {
+			return Result{}, err
+		}
+		result.DefinitionVersion = reward.DefinitionVersion
+		result.Duplicate, result.Reward = reward.Duplicate, &reward
+	case KindFishing, KindMining:
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
+			return Result{}, ErrInvalid
+		}
+		rewardKind := "fishing"
+		if definition.Kind == KindMining {
+			rewardKind = "mining"
+		}
+		reward, err := economyEngine.ClaimReward(rewardKind, invocation.GuildID, invocation.UserID, invocation.IdempotencyKey,
+			economy.RewardConfig{Cooldown: time.Duration(definition.CooldownMS) * time.Millisecond,
+				DefinitionVersion: definition.Version, SelectOutcome: func() (int64, string, string, error) {
+					outcome, err := selectRewardOutcome(e, definition.RewardOutcomes)
+					return outcome.Amount, outcome.ID, outcome.Name, err
+				}})
 		if err != nil {
 			return Result{}, err
 		}

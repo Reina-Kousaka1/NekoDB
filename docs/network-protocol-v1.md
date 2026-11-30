@@ -91,6 +91,16 @@ reject insufficient funds and overflow, and cannot cross guild boundaries.
 Replaying a transfer with the same idempotency key returns the original result;
 reusing that key for a different transfer is rejected.
 
+The `economy.fishing.v1` and `economy.mining.v1` command kinds accept between
+1 and 32 configured outcomes. Each outcome has a unique bounded ID, a safe
+display name, a positive integer Ribbon amount, and a positive relative weight;
+the total weight is at most 65,535. NekoDB selects an outcome with
+`crypto/rand`, then atomically commits the selected outcome, wallet credit,
+rolling per-kind cooldown, history, and idempotency receipt. A retry returns
+the original committed outcome even if the command definition is later
+updated. The two activities have independent cooldowns. They are virtual
+rewards only and have no real-money conversion.
+
 Sorted-set operations derive their persistent identity from the authenticated
 application certificate, authorized namespace, guild ID, and set key. Clients
 cannot select another application's storage scope. `sorted-set-read` supports

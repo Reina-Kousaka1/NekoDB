@@ -65,7 +65,8 @@ and compatibility references only.
   it reads the 32-byte key only from a file and does not print stored keys or
   values.
 - The initial economy slice provides guild/user-scoped daily rewards,
-  fixed-amount rolling-cooldown rewards, transaction history, and idempotency
+  fixed-amount rolling-cooldown rewards, weighted fishing and mining outcomes,
+  transaction history, and idempotency
   results in one storage transaction. Daily streaks reset after more than two
   configured cooldown periods without a claim. Weekly and work rewards use
   separate explicitly configured cooldowns; no calendar reset is implied.
@@ -150,7 +151,8 @@ and compatibility references only.
   never retries a mutation automatically.
 - Protocol v1 offers direct daily-reward, balance, and guild-scoped transfer
   operations through explicit principal grants. Versioned command execution
-  also supports configured daily, weekly, and work rewards, profile reads,
+  also supports configured daily, weekly, work, fishing, and mining rewards,
+  profile reads,
   balance reads, transfers, catalog reads, fixed or sales-priced purchases, inventory
   reads, one-time purchase refunds, XP awards, and moderation case recording. The guild ID is separate
   from the app policy namespace. Economy mutations atomically write affected
@@ -160,8 +162,9 @@ and compatibility references only.
   earlier unscoped economy key layout; an explicit data-mapping migration is
   required before serving such a store.
 - The native command engine stores versioned, application-and-namespace-scoped
-  data-only definitions. Its compiled allowlist contains daily, weekly, and
-  work rewards, XP awards, profile and balance reads, wallet transfers,
+  data-only definitions. Its compiled allowlist contains daily, weekly, work,
+  fishing and mining rewards, XP awards, profile and balance reads, wallet
+  transfers,
   guild-bank deposits and withdrawals, catalog purchases, inventory reads,
   one-time purchase refunds, moderation case recording, and bounded weighted
   persona response pools;

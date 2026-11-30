@@ -63,11 +63,14 @@ type DailyResult struct {
 	Duplicate         bool      `json:"-"`
 }
 
-// RewardConfig defines a fixed-amount reward with a rolling cooldown.
+// RewardConfig defines a fixed reward or a lazily selected outcome with a rolling cooldown.
 type RewardConfig struct {
 	Amount            int64
 	Cooldown          time.Duration
 	DefinitionVersion uint64
+	// SelectOutcome is called only while preparing a new transaction. Its result
+	// is persisted with the wallet update and never called for an idempotent replay.
+	SelectOutcome func() (amount int64, outcomeID, outcomeName string, err error)
 }
 
 // RewardResult records one committed reward claim other than a daily claim.
@@ -76,6 +79,8 @@ type RewardResult struct {
 	GuildID           string    `json:"guild_id"`
 	UserID            string    `json:"user_id"`
 	Amount            int64     `json:"amount"`
+	OutcomeID         string    `json:"outcome_id,omitempty"`
+	OutcomeName       string    `json:"outcome_name,omitempty"`
 	Balance           int64     `json:"balance"`
 	ClaimedAt         time.Time `json:"claimed_at"`
 	DefinitionVersion uint64    `json:"definition_version,omitempty"`
@@ -453,12 +458,20 @@ func (e *Engine) loadDuplicate(resultKey, fingerprint string) (DailyResult, erro
 	return prior.Result, nil
 }
 
-// ClaimReward atomically credits a fixed reward with a separate rolling
-// cooldown for each kind, guild, and user. The account, cooldown, history, and
-// idempotency receipt are committed together.
+func validRewardOutcomeName(name string) bool {
+	lower := strings.ToLower(name)
+	return len(name) > 0 && len(name) <= 64 && utf8.ValidString(name) && strings.TrimSpace(name) == name &&
+		strings.IndexFunc(name, unicode.IsControl) < 0 && !strings.Contains(lower, "@everyone") &&
+		!strings.Contains(lower, "@here") && !strings.Contains(name, "<@")
+}
+
+// ClaimReward atomically credits a fixed reward or a lazily selected outcome
+// with a separate rolling cooldown for each kind, guild, and user. Outcome
+// selection runs only for a new transaction, so retries need no fresh entropy.
 func (e *Engine) ClaimReward(kind, guildID, userID, requestID string, config RewardConfig) (RewardResult, error) {
 	if e == nil || e.store == nil || !rewardKindPattern.MatchString(kind) || !safeID.MatchString(guildID) ||
-		!safeID.MatchString(userID) || !safeID.MatchString(requestID) || config.Amount <= 0 ||
+		!safeID.MatchString(userID) || !safeID.MatchString(requestID) ||
+		(config.Amount <= 0 && config.SelectOutcome == nil) || (config.Amount > 0 && config.SelectOutcome != nil) ||
 		config.Cooldown.Milliseconds() < 1 || config.Cooldown > maxCooldown {
 		return RewardResult{}, ErrInvalidRequest
 	}
@@ -493,12 +506,24 @@ func (e *Engine) ClaimReward(kind, guildID, userID, requestID string, config Rew
 				return nil, ErrCooldown
 			}
 		}
-		if current.Balance > math.MaxInt64-config.Amount {
+		amount, outcomeID, outcomeName := config.Amount, "", ""
+		if config.SelectOutcome != nil {
+			var selectErr error
+			amount, outcomeID, outcomeName, selectErr = config.SelectOutcome()
+			if selectErr != nil {
+				return nil, selectErr
+			}
+			if amount <= 0 || !safeID.MatchString(outcomeID) || !validRewardOutcomeName(outcomeName) {
+				return nil, ErrInvalidRequest
+			}
+		}
+		if current.Balance > math.MaxInt64-amount {
 			return nil, ErrOverflow
 		}
-		current.Balance += config.Amount
+		current.Balance += amount
 		cooldown.LastClaimMS = nowMS
-		result = RewardResult{Kind: kind, GuildID: guildID, UserID: userID, Amount: config.Amount,
+		result = RewardResult{Kind: kind, GuildID: guildID, UserID: userID, Amount: amount,
+			OutcomeID: outcomeID, OutcomeName: outcomeName,
 			Balance: current.Balance, ClaimedAt: now, DefinitionVersion: config.DefinitionVersion}
 		accountBytes, err := json.Marshal(current)
 		if err != nil {
@@ -517,7 +542,7 @@ func (e *Engine) ClaimReward(kind, guildID, userID, requestID string, config Rew
 			return nil, storage.ErrCorrupt
 		}
 		ledger, err := e.ledgerMutations(tx, LedgerEntry{ID: hashID(txID), GuildID: guildID, UserID: userID,
-			Kind: "reward", WalletDelta: config.Amount, WalletBalance: current.Balance, BankBalance: current.BankBalance,
+			Kind: "reward", WalletDelta: amount, WalletBalance: current.Balance, BankBalance: current.BankBalance,
 			Reference: hashID(txID), OccurredAt: now})
 		if err != nil {
 			return nil, err
