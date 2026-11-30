@@ -277,6 +277,66 @@ func TestOfflineStoreVerificationRequiresExistingLockSidecar(t *testing.T) {
 	}
 }
 
+func TestKeyringCheckVerifiesStoreReadOnly(t *testing.T) {
+	directory := t.TempDir()
+	keyDirectory := filepath.Join(directory, "keys")
+	if err := os.Mkdir(keyDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	key := []byte("0123456789abcdef0123456789abcdef")
+	if err := os.WriteFile(filepath.Join(keyDirectory, "admin-check-1.key"), key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ring, err := storage.NewKeyring("admin-check-1", map[string][]byte{"admin-check-1": key}, "")
+	if err != nil {
+		t.Fatal("create test keyring:", err)
+	}
+	storePath := filepath.Join(directory, "store.wal")
+	store, err := storage.OpenWithKeyring(storePath, ring)
+	if err != nil {
+		t.Fatal("create keyed test store:", err)
+	}
+	if _, err := store.Commit("keyring-check-seed", []storage.Mutation{{Key: "test/key", Value: []byte("value")}}); err != nil {
+		t.Fatal("seed keyed store:", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal("close keyed store:", err)
+	}
+	before, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatal("read store before verification:", err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", "")
+	t.Setenv("NEKODB_KEYRING_DIRECTORY", keyDirectory)
+	t.Setenv("NEKODB_ACTIVE_KEY_ID", "admin-check-1")
+	t.Setenv("NEKODB_LEGACY_KEY_ID", "")
+	var output bytes.Buffer
+	if err := run([]string{"keyring-check", "--store", storePath}, &output); err != nil {
+		t.Fatal("verify store with keyring:", err)
+	}
+	if !strings.Contains(output.String(), "key_id=admin-check-1") || !strings.Contains(output.String(), "sequence=1") {
+		t.Fatalf("keyring-check output is incomplete: %q", output.String())
+	}
+	after, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatal("read store after verification:", err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("keyring-check modified the store")
+	}
+
+	if err := os.Remove(filepath.Join(keyDirectory, "admin-check-1.key")); err != nil {
+		t.Fatal("remove test key:", err)
+	}
+	output.Reset()
+	if err := run([]string{"keyring-check", "--store", storePath}, &output); err == nil {
+		t.Fatal("keyring-check accepted a missing key")
+	}
+	if strings.Contains(output.String(), string(key)) {
+		t.Fatal("keyring-check exposed key material")
+	}
+}
+
 func TestKeygenCreatesPrivateKeyWithoutMasterKeyAndNeverReplaces(t *testing.T) {
 	t.Setenv("NEKODB_MASTER_KEY_FILE", "")
 	path := filepath.Join(t.TempDir(), "master.key")

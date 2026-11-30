@@ -122,8 +122,10 @@ securely erase the old generation, and it does not preserve raw WAL frames.
 Review [`docs/key-migration.md`](docs/key-migration.md) before using it. The
 daemon can load authenticated storage keys from a bounded, read-only keyring
 directory; the offline admin CLI still accepts one selected key file per
-operation. Service-managed key activation and automated rotation remain
-unimplemented. See [`docs/keyring.md`](docs/keyring.md).
+operation. Its read-only `keyring-check` command verifies a stopped store and
+its declared indexes against the configured keyring without modifying data.
+Service-managed key activation and automated rotation remain unimplemented.
+See [`docs/keyring.md`](docs/keyring.md).
 
 `nekodb-admin backup --compact` creates an independently restorable compact
 backup. `nekodb-admin backup` without that flag retains the full encrypted WAL.

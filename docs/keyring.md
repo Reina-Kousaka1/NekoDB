@@ -43,8 +43,11 @@ This is not automated key rotation. A rotation remains an offline procedure:
 keep both key files available, create and verify a new checkpoint/backup with
 the replacement key ID, reopen and verify the resulting generation, then
 perform a separately controlled store cutover and restart. The old key must be
-retained until backups and recovery procedures no longer need it. The admin
-CLI still takes one explicitly selected key file per operation.
+retained until backups and recovery procedures no longer need it. The offline
+admin CLI still takes one explicitly selected key file for backup, restore,
+and rekey operations. `nekodb-admin keyring-check --store <stopped-store>` is
+read-only and verifies a store plus declared document indexes using the
+configured keyring; it reports the authenticated key ID but no key material.
 
 Key IDs do not prevent a complete local rollback of a store and its keyring.
 An independently protected trust anchor is still required for that threat.

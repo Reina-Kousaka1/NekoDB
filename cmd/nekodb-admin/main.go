@@ -18,6 +18,7 @@ import (
 	"github.com/Reina-Kousaka1/NekoDB/command"
 	"github.com/Reina-Kousaka1/NekoDB/document"
 	"github.com/Reina-Kousaka1/NekoDB/economy"
+	"github.com/Reina-Kousaka1/NekoDB/internal/keyconfig"
 	"github.com/Reina-Kousaka1/NekoDB/internal/securefile"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
@@ -31,10 +32,13 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if out == nil || len(args) == 0 {
-		return errors.New("usage: nekodb-admin <keygen|stats|verify-store|reconcile|economy-export|economy-import|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
+		return errors.New("usage: nekodb-admin <keygen|keyring-check|stats|verify-store|reconcile|economy-export|economy-import|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
 	}
 	if args[0] == "keygen" {
 		return runKeygen(args[1:], out)
+	}
+	if args[0] == "keyring-check" {
+		return runKeyringCheck(args[1:], out)
 	}
 	key, err := readMasterKey(os.Getenv("NEKODB_MASTER_KEY_FILE"))
 	if err != nil {
@@ -599,8 +603,43 @@ func run(args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "Command definition bundle stored: definitions=%d duplicate=%t\n", len(definitions), duplicate)
 		return err
 	default:
-		return errors.New("usage: nekodb-admin <keygen|stats|verify-store|reconcile|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
+		return errors.New("usage: nekodb-admin <keygen|keyring-check|stats|verify-store|reconcile|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
 	}
+}
+
+func runKeyringCheck(args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("keyring-check", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	storePath := flags.String("store", "", "existing stopped NekoDB store file")
+	if flags.Parse(args) != nil || flags.NArg() != 0 || *storePath == "" {
+		return errors.New("usage: nekodb-admin keyring-check --store <stopped-store>")
+	}
+	info, err := os.Lstat(*storePath)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("keyring-check target must be an existing regular store file")
+	}
+	directory := os.Getenv("NEKODB_KEYRING_DIRECTORY")
+	if os.Getenv("NEKODB_MASTER_KEY_FILE") != "" || directory == "" {
+		return errors.New("keyring-check requires keyring mode and no single-key file")
+	}
+	ring, err := keyconfig.Load(directory, os.Getenv("NEKODB_ACTIVE_KEY_ID"), os.Getenv("NEKODB_LEGACY_KEY_ID"))
+	if err != nil {
+		return errors.New("NekoDB keyring is missing or invalid")
+	}
+	store, err := storage.OpenReadOnlyWithKeyring(*storePath, ring)
+	if err != nil {
+		return errors.New("store could not be opened with the configured keyring")
+	}
+	indexes, verifyErr := document.VerifyAllIndexes(store)
+	stats, statsErr := store.Stats()
+	keyID := store.KeyID()
+	closeErr := store.Close()
+	if verifyErr != nil || statsErr != nil || closeErr != nil {
+		return errors.New("store or declared document indexes failed integrity verification")
+	}
+	_, err = fmt.Fprintf(out, "Keyring store verified: key_id=%s sequence=%d keys=%d receipts=%d collections=%d documents=%d storage_bytes=%d\n",
+		keyID, stats.Sequence, stats.LiveKeys, stats.Receipts, indexes.Collections, indexes.Documents, stats.StorageBytes)
+	return err
 }
 
 func runKeygen(args []string, out io.Writer) error {
