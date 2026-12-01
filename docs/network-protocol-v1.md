@@ -159,6 +159,23 @@ purchase again. Refunding a limited-stock purchase also returns one unit to
 its guild stock counter in that transaction. A reference is not a bearer credential: callers are still
 scoped by their authenticated application identity and the supplied guild/user.
 Refunds are not available through the legacy `economy-purchase` operation.
+The `economy.marketplace.v1` command is a separate guild-scoped player market.
+Register `market` with one to 64 canonical products containing only safe item
+IDs and display names; client requests cannot supply or override item names.
+`marketplace_action` supports `browse`, `list`, `buy`, and `cancel`. Browse
+accepts an optional `marketplace_cursor` and returns at most eight offers from
+the command engine. List accepts a configured `item_id`, positive `quantity`
+(at most 10,000), positive per-item `amount`, and an idempotency key. It moves
+owned, unequipped copies into escrow atomically. Buy accepts a `listing_id`,
+quantity, and idempotency key; buyer debit, seller credit, item transfer,
+remaining-offer update, both wallet ledger entries, and the durable result are
+one transaction. Cancel is seller-only and returns remaining escrow atomically.
+Offers cannot cross guild boundaries, members cannot buy their own offer, and
+the per-guild active-offer limit is 500. Mutations use durable receipts;
+reusing a key with a changed payload is rejected. The official Go client
+exposes `ExecuteMarketplace` and does not retry writes automatically. See
+[`marketplace.md`](marketplace.md) for the definition and full behavior.
+
 The `economy.inventory.v1` command reads a consistent, sorted inventory with
 at most 64 distinct item IDs. Reaching that bound fails closed; entries are
 never silently truncated. Purchases and inventory are isolated by application,

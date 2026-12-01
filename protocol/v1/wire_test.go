@@ -133,6 +133,42 @@ func TestBankCommandFieldsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestMarketplaceRequestAndResponseRoundTripAndBounds(t *testing.T) {
+	request := Request{Version: Version, RequestID: "market-buy", Operation: "command-execute", Command: "market",
+		Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678",
+		MarketplaceAction: "buy", ListingID: "market-listing-1", Quantity: 2, IdempotencyKey: "market-buy-1"}
+	var frame bytes.Buffer
+	if err := WriteRequest(&frame, request); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadRequest(&frame)
+	if err != nil || decoded.MarketplaceAction != request.MarketplaceAction || decoded.ListingID != request.ListingID || decoded.Quantity != request.Quantity {
+		t.Fatalf("market request=%+v err=%v", decoded, err)
+	}
+	response := Response{Version: Version, RequestID: request.RequestID, OK: true, CommandResult: &CommandResult{
+		Name: "market", Kind: "economy.marketplace.v1", MarketPurchase: &MarketPurchaseResult{
+			GuildID: request.GuildID, BuyerID: request.UserID, SellerID: "323456789012345678", ListingID: request.ListingID,
+			ItemID: "silver-bell", Name: "Silver Bell", Quantity: 2, UnitPrice: 15, Total: 30,
+			BuyerBalance: 70, SellerBalance: 130, PurchasedAt: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}}}
+	frame.Reset()
+	if err := WriteResponse(&frame, response); err != nil {
+		t.Fatal(err)
+	}
+	decodedResponse, err := ReadResponse(&frame)
+	if err != nil || decodedResponse.CommandResult == nil || decodedResponse.CommandResult.MarketPurchase == nil ||
+		decodedResponse.CommandResult.MarketPurchase.Total != 30 {
+		t.Fatalf("market response=%+v err=%v", decodedResponse.CommandResult, err)
+	}
+	request.Quantity = -1
+	if err := ValidateRequest(request); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("negative market quantity error=%v", err)
+	}
+	request.Quantity, request.MarketplaceAction = 1, strings.Repeat("a", 17)
+	if err := ValidateRequest(request); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("oversized marketplace action error=%v", err)
+	}
+}
+
 func TestWeightedRewardOutcomeResponseRoundTrip(t *testing.T) {
 	response := Response{Version: Version, RequestID: "fishing-result", OK: true, CommandResult: &CommandResult{
 		Name: "fishing", DefinitionVersion: 3, Kind: "economy.fishing.v1", Duplicate: true,

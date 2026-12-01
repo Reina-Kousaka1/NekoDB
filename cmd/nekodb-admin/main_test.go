@@ -1583,3 +1583,52 @@ func TestOfflinePurchaseCatalogRegistrationIsValidatedAndDurable(t *testing.T) {
 		t.Fatal("unsafe product name was accepted")
 	}
 }
+
+func TestCommandRegistersCanonicalMarketplaceDefinition(t *testing.T) {
+	root := t.TempDir()
+	keyPath := filepath.Join(root, "test.key")
+	const key = "0123456789abcdef0123456789abcdef"
+	if err := os.WriteFile(keyPath, []byte(key), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
+	storePath := filepath.Join(root, "store.wal")
+	store, err := storage.Open(storePath, []byte(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	productsPath := filepath.Join(root, "market-products.json")
+	if err := os.WriteFile(productsPath, []byte(`[{"id":"silver-bell","name":"Silver Bell"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"command", "--store", storePath, "--application", "nekotori-local", "--namespace", "nekotori",
+		"--name", "market", "--version", "1", "--kind", command.KindMarketplace, "--products-file", productsPath}
+	if err := run(args, &bytes.Buffer{}); err != nil {
+		t.Fatalf("register marketplace: %v", err)
+	}
+	store, err = storage.Open(storePath, []byte(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := command.New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, found, err := engine.Definition("nekotori-local", "nekotori", "market")
+	if err != nil || !found || definition.Kind != command.KindMarketplace || len(definition.Products) != 1 ||
+		definition.Products[0].ID != "silver-bell" || definition.Products[0].Name != "Silver Bell" || definition.Products[0].Price != 0 {
+		t.Fatalf("stored marketplace definition=%+v found=%v err=%v", definition, found, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(productsPath, []byte(`[{"id":"silver-bell","name":"Silver Bell","price":1}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(args, &bytes.Buffer{}); err == nil {
+		t.Fatal("marketplace definition with a mutable price was accepted")
+	}
+}

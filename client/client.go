@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"regexp"
 	"strings"
@@ -33,6 +34,8 @@ const (
 
 var applicationIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 var capabilityOperationPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
+var marketplaceListingPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+var marketplaceCursorPattern = regexp.MustCompile(`^[0-9]{1,13}:[a-f0-9]{64}$`)
 
 var ErrTLSIdentityChanged = errors.New("NekoDB client TLS identity changed during connection setup; retry with the same idempotency key")
 
@@ -994,6 +997,107 @@ func (c *Client) ApplySocialAction(ctx context.Context, namespace, guildID, acto
 func (c *Client) ExecuteCommandWithItem(ctx context.Context, namespace, name, guildID, userID, itemID,
 	requestID, idempotencyKey string) (v1.CommandResult, error) {
 	return c.executeCommand(ctx, namespace, name, guildID, userID, "", itemID, 0, requestID, idempotencyKey)
+}
+
+// ExecuteMarketplace invokes one bounded marketplace operation. Mutations are
+// never retried automatically; callers must retain the same idempotency key
+// when resolving an unknown transport outcome.
+func (c *Client) ExecuteMarketplace(ctx context.Context, namespace, guildID, userID, action, cursor, itemID, listingID string,
+	quantity, unitPrice int64, requestID, idempotencyKey string) (v1.CommandResult, error) {
+	if c == nil || !applicationIDPattern.MatchString(namespace) || !validEconomyID(guildID) || !validEconomyID(userID) ||
+		requestID == "" || len(requestID) > 128 {
+		return v1.CommandResult{}, v1.ErrInvalidFrame
+	}
+	switch action {
+	case "browse":
+		if cursor != "" && !marketplaceCursorPattern.MatchString(cursor) || itemID != "" || listingID != "" || quantity != 0 || unitPrice != 0 || idempotencyKey != "" {
+			return v1.CommandResult{}, v1.ErrInvalidFrame
+		}
+	case "list":
+		if cursor != "" || !validEconomyID(itemID) || listingID != "" || quantity < 1 || quantity > 10_000 ||
+			unitPrice < 1 || idempotencyKey == "" || len(idempotencyKey) > 128 {
+			return v1.CommandResult{}, v1.ErrInvalidFrame
+		}
+	case "buy":
+		if cursor != "" || itemID != "" || !marketplaceListingPattern.MatchString(listingID) || quantity < 1 || quantity > 10_000 ||
+			unitPrice != 0 || idempotencyKey == "" || len(idempotencyKey) > 128 {
+			return v1.CommandResult{}, v1.ErrInvalidFrame
+		}
+	case "cancel":
+		if cursor != "" || itemID != "" || !marketplaceListingPattern.MatchString(listingID) || quantity != 0 || unitPrice != 0 ||
+			idempotencyKey == "" || len(idempotencyKey) > 128 {
+			return v1.CommandResult{}, v1.ErrInvalidFrame
+		}
+	default:
+		return v1.CommandResult{}, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "command-execute",
+		Command: "market", Namespace: namespace, GuildID: guildID, UserID: userID, MarketplaceAction: action,
+		MarketplaceCursor: cursor, ItemID: itemID, ListingID: listingID, Quantity: quantity, Amount: unitPrice,
+		IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.CommandResult{}, err
+	}
+	if !response.OK || response.CommandResult == nil || response.CommandResult.Name != "market" ||
+		response.CommandResult.Kind != "economy.marketplace.v1" {
+		return v1.CommandResult{}, fmt.Errorf("NekoDB marketplace request was rejected: %s", response.Code)
+	}
+	result := *response.CommandResult
+	switch action {
+	case "browse":
+		if result.MarketListings == nil || len(result.MarketListings) > 25 || result.MarketListing != nil || result.MarketPurchase != nil {
+			return v1.CommandResult{}, v1.ErrInvalidFrame
+		}
+		seen := make(map[string]struct{}, len(result.MarketListings))
+		for _, listing := range result.MarketListings {
+			if !validMarketListing(listing, guildID) {
+				return v1.CommandResult{}, v1.ErrInvalidFrame
+			}
+			if _, exists := seen[listing.ID]; exists {
+				return v1.CommandResult{}, v1.ErrInvalidFrame
+			}
+			seen[listing.ID] = struct{}{}
+		}
+		if result.MarketMore != (result.MarketCursor != "") || result.MarketCursor != "" && !marketplaceCursorPattern.MatchString(result.MarketCursor) {
+			return v1.CommandResult{}, v1.ErrInvalidFrame
+		}
+	case "list", "cancel":
+		if result.MarketListing == nil || result.MarketPurchase != nil || len(result.MarketListings) != 0 ||
+			!validMarketListing(result.MarketListing.Listing, guildID) || result.MarketListing.Cancelled != (action == "cancel") {
+			return v1.CommandResult{}, v1.ErrInvalidFrame
+		}
+	case "buy":
+		purchase := result.MarketPurchase
+		if purchase == nil || result.MarketListing != nil || len(result.MarketListings) != 0 || purchase.GuildID != guildID ||
+			purchase.BuyerID != userID || !validEconomyID(purchase.SellerID) || purchase.ListingID != listingID ||
+			!validEconomyID(purchase.ItemID) || !validMarketplaceName(purchase.Name) || purchase.Quantity != quantity ||
+			purchase.UnitPrice <= 0 || purchase.Quantity > math.MaxInt64/purchase.UnitPrice ||
+			purchase.Total != purchase.UnitPrice*purchase.Quantity || purchase.BuyerBalance < 0 || purchase.SellerBalance < 0 || purchase.PurchasedAt.IsZero() {
+			return v1.CommandResult{}, v1.ErrInvalidFrame
+		}
+	}
+	return result, nil
+}
+
+func validMarketListing(listing v1.MarketListing, guildID string) bool {
+	return marketplaceListingPattern.MatchString(listing.ID) && listing.GuildID == guildID && validEconomyID(listing.SellerID) &&
+		validEconomyID(listing.ItemID) && validMarketplaceName(listing.Name) && listing.UnitPrice > 0 &&
+		listing.Quantity > 0 && listing.Quantity <= 10_000 && !listing.CreatedAt.IsZero()
+}
+
+func validMarketplaceName(name string) bool {
+	if len(name) == 0 || len(name) > 64 || !((name[0] >= 'A' && name[0] <= 'Z') ||
+		(name[0] >= 'a' && name[0] <= 'z') || (name[0] >= '0' && name[0] <= '9')) {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		char := name[i]
+		if !(char >= 'A' && char <= 'Z' || char >= 'a' && char <= 'z' || char >= '0' && char <= '9' ||
+			strings.ContainsRune(" _-.'!?+", rune(char))) {
+			return false
+		}
+	}
+	return true
 }
 
 // Wardrobe reads a bounded guild-scoped view of equipped cosmetic items.

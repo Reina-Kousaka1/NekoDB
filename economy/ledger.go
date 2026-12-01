@@ -291,7 +291,8 @@ func ledgerKey(prefix string, sequence uint64) string {
 
 func validLedgerKind(kind string) bool {
 	switch kind {
-	case "daily", "reward", "career", "purchase", "refund", "transfer", "bank", "adjustment":
+	case "daily", "reward", "career", "purchase", "refund", "transfer", "bank", "adjustment",
+		"market-list", "market-cancel", "market-buy", "market-sale":
 		return true
 	default:
 		return false

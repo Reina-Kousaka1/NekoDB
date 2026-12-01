@@ -526,7 +526,8 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
 		req.ModmailMessageID != "" || req.ModmailDirection != "" || req.ModmailContent != "" || req.ModmailGeneration != 0 || req.ModmailCursor != "" || req.ModerationPhase != "" ||
 		req.ModmailDelivery != nil || req.ModmailClaimID != "" || req.ModmailChannelID != "" || req.ModmailChannelMessageID != "" ||
-		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0) {
+		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0 ||
+		req.MarketplaceAction != "" || req.MarketplaceCursor != "" || req.ListingID != "" || req.Quantity != 0) {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
 	}
@@ -776,7 +777,9 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		}
 		result, err := s.commands.Execute(command.Invocation{ApplicationID: appID, Namespace: req.Namespace,
 			Name: req.Command, GuildID: req.GuildID, UserID: req.UserID, RecipientID: req.RecipientID, ItemID: req.ItemID,
-			Slot: req.Slot, PresetAction: req.PresetAction, PresetName: req.PresetName, TransformationAction: req.TransformationAction,
+			ListingID: req.ListingID, MarketplaceCursor: req.MarketplaceCursor, MarketplaceAction: req.MarketplaceAction,
+			Quantity: req.Quantity,
+			Slot:     req.Slot, PresetAction: req.PresetAction, PresetName: req.PresetName, TransformationAction: req.TransformationAction,
 			SocialAction: req.SocialAction,
 			CareerAction: req.CareerAction, CareerCode: req.CareerCode, CareerActivity: req.CareerActivity,
 			PurchaseReference: req.PurchaseReference,
@@ -818,6 +821,14 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				response.Code, response.Message = "ALREADY_REFUNDED", "purchase was already refunded"
 			case errors.Is(err, economy.ErrItemEquipped):
 				response.Code, response.Message = "ITEM_EQUIPPED", "unequip this cosmetic item before refunding its last copy"
+			case errors.Is(err, economy.ErrMarketListingNotFound):
+				response.Code, response.Message = "MARKET_LISTING_NOT_FOUND", "marketplace listing is unavailable in this server"
+			case errors.Is(err, economy.ErrMarketOwnListing):
+				response.Code, response.Message = "MARKET_OWN_LISTING", "you cannot buy your own marketplace listing"
+			case errors.Is(err, economy.ErrMarketQuantity):
+				response.Code, response.Message = "MARKET_QUANTITY_UNAVAILABLE", "the requested listing quantity is unavailable"
+			case errors.Is(err, economy.ErrMarketFull):
+				response.Code, response.Message = "MARKET_LIMIT_REACHED", "this server's marketplace listing limit has been reached"
 			case errors.Is(err, economy.ErrWardrobePresetNotFound):
 				response.Code, response.Message = "PRESET_NOT_FOUND", "wardrobe preset is not available for this user"
 			case errors.Is(err, economy.ErrWardrobePresetLimit):
@@ -927,6 +938,28 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				StockLimit: result.Purchase.StockLimit, RemainingStock: result.Purchase.RemainingStock,
 				Balance: result.Purchase.Balance, Quantity: result.Purchase.Quantity,
 				PurchasedAt: result.Purchase.PurchasedAt, DefinitionVersion: result.Purchase.DefinitionVersion}
+		}
+		if result.MarketListings != nil {
+			response.CommandResult.MarketListings = make([]v1.MarketListing, len(result.MarketListings))
+			for i, item := range result.MarketListings {
+				response.CommandResult.MarketListings[i] = v1.MarketListing{ID: item.ID, GuildID: item.GuildID,
+					SellerID: item.SellerID, ItemID: item.ItemID, Name: item.Name, UnitPrice: item.UnitPrice,
+					Quantity: item.Quantity, CreatedAt: item.CreatedAt}
+			}
+			response.CommandResult.MarketCursor = result.MarketCursor
+			response.CommandResult.MarketMore = result.MarketMore
+		}
+		if result.MarketListing != nil {
+			item := result.MarketListing.Listing
+			response.CommandResult.MarketListing = &v1.MarketListingResult{Listing: v1.MarketListing{ID: item.ID,
+				GuildID: item.GuildID, SellerID: item.SellerID, ItemID: item.ItemID, Name: item.Name,
+				UnitPrice: item.UnitPrice, Quantity: item.Quantity, CreatedAt: item.CreatedAt}, Cancelled: result.MarketListing.Cancelled}
+		}
+		if item := result.MarketPurchase; item != nil {
+			response.CommandResult.MarketPurchase = &v1.MarketPurchaseResult{GuildID: item.GuildID, BuyerID: item.BuyerID,
+				SellerID: item.SellerID, ListingID: item.ListingID, ItemID: item.ItemID, Name: item.Name,
+				Quantity: item.Quantity, UnitPrice: item.UnitPrice, Total: item.Total, BuyerBalance: item.BuyerBalance,
+				SellerBalance: item.SellerBalance, PurchasedAt: item.PurchasedAt}
 		}
 		if result.Refund != nil {
 			response.CommandResult.Refund = &v1.RefundResult{GuildID: result.Refund.GuildID, UserID: result.Refund.UserID,

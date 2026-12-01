@@ -537,7 +537,7 @@ func run(args []string, out io.Writer) error {
 		dailyReward := flags.Int64("daily-reward", 0, "daily reward amount")
 		rewardAmount := flags.Int64("reward-amount", 0, "weekly or work reward amount")
 		cooldownMS := flags.Int64("cooldown-ms", 0, "rolling reward cooldown in milliseconds")
-		productsFile := flags.String("products-file", "", "strict product or wardrobe definition JSON (maximum 8 KiB)")
+		productsFile := flags.String("products-file", "", "strict purchase, marketplace, or wardrobe definition JSON (maximum 8 KiB)")
 		transformationsFile := flags.String("transformations-file", "", "strict cosmetic transformation variants JSON (maximum 8 KiB)")
 		responsesFile := flags.String("responses-file", "", "strict persona response variants JSON (maximum 8 KiB)")
 		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *storePath == "" || *applicationID == "" ||

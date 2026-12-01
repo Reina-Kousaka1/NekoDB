@@ -44,6 +44,9 @@ guild-bank deposits and withdrawals, catalog reads and purchases, inventory
 reads, guild-scoped wardrobe reads and equipped-slot changes, saved outfit
 presets, nail-catalog metadata, read-only Fashion Calendar selection, collection-gated
 catalog availability, and one-time purchase refunds.
+The `economy.marketplace.v1` command adds guild-scoped player listings with
+item escrow, atomic Royal Ribbons settlement, durable idempotency, and seller
+cancellation; see [`docs/marketplace.md`](docs/marketplace.md).
 It can also serve bounded, weighted persona response pools from versioned
 definitions, allowing copy updates without recompiling clients.
 Operators can register a strict JSON response pool with

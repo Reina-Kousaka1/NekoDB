@@ -45,6 +45,8 @@ const (
 	KindProfile = "economy.profile.v1"
 	// KindPurchase identifies a catalog-backed atomic wallet purchase.
 	KindPurchase = "economy.purchase.v1"
+	// KindMarketplace identifies guild-scoped, escrow-backed member listings.
+	KindMarketplace = "economy.marketplace.v1"
 	// KindInventory identifies a bounded guild-scoped inventory read.
 	KindInventory = "economy.inventory.v1"
 	// KindExperience identifies an idempotent guild-scoped XP award.
@@ -217,6 +219,10 @@ type Invocation struct {
 	UserID                  string
 	RecipientID             string
 	ItemID                  string
+	ListingID               string
+	MarketplaceCursor       string
+	MarketplaceAction       string
+	Quantity                int64
 	Slot                    string
 	PresetAction            string
 	PresetName              string
@@ -266,6 +272,11 @@ type Result struct {
 	Reward               *economy.RewardResult         `json:"reward,omitempty"`
 	Profile              *economy.Profile              `json:"profile,omitempty"`
 	Purchase             *economy.PurchaseResult       `json:"purchase,omitempty"`
+	MarketListings       []economy.MarketListing       `json:"market_listings,omitempty"`
+	MarketCursor         string                        `json:"market_cursor,omitempty"`
+	MarketMore           bool                          `json:"market_more,omitempty"`
+	MarketListing        *economy.MarketListingResult  `json:"market_listing,omitempty"`
+	MarketPurchase       *economy.MarketPurchaseResult `json:"market_purchase,omitempty"`
 	Refund               *economy.RefundResult         `json:"refund,omitempty"`
 	Inventory            []economy.InventoryEntry      `json:"inventory,omitempty"`
 	Catalog              []CatalogEntry                `json:"catalog,omitempty"`
@@ -455,6 +466,23 @@ func ValidateDefinition(definition Definition) error {
 		}
 		if hasExclusiveProduct != (definition.CalendarCommand != "") {
 			return ErrInvalid
+		}
+	case KindMarketplace:
+		if definition.CalendarCommand != "" || definition.Calendar != nil || definition.DailyReward != 0 || definition.RewardAmount != 0 ||
+			definition.CooldownMS != 0 || len(definition.Products) == 0 || len(definition.Products) > 64 {
+			return ErrInvalid
+		}
+		seen := make(map[string]struct{}, len(definition.Products))
+		for _, product := range definition.Products {
+			if !productID.MatchString(product.ID) || !validProductName(product.Name) || product.Price != 0 || product.StockLimit != 0 ||
+				product.Pricing != nil || product.CollectionID != "" || product.Slot != "" || product.Category != "" ||
+				product.NailDesign != nil || product.PreviewURL != "" {
+				return ErrInvalid
+			}
+			if _, exists := seen[product.ID]; exists {
+				return ErrInvalid
+			}
+			seen[product.ID] = struct{}{}
 		}
 	case KindWardrobe:
 		if definition.CalendarCommand != "" || definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 ||
@@ -858,6 +886,10 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 	if definition.Kind != KindBank && invocation.BankAction != "" {
 		return Result{}, ErrInvalid
 	}
+	if definition.Kind != KindMarketplace && (invocation.MarketplaceAction != "" || invocation.ListingID != "" ||
+		invocation.MarketplaceCursor != "" || invocation.Quantity != 0) {
+		return Result{}, ErrInvalid
+	}
 	result := Result{Name: definition.Name, DefinitionVersion: definition.Version, Kind: definition.Kind}
 	activeCollectionID := ""
 	if definition.Kind == KindPurchase && definition.CalendarCommand != "" {
@@ -1206,6 +1238,64 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		result.DefinitionVersion = purchase.DefinitionVersion
 		result.Duplicate, result.Purchase = purchase.Duplicate, &purchase
+	case KindMarketplace:
+		switch invocation.MarketplaceAction {
+		case "browse":
+			if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.ListingID != "" ||
+				invocation.Amount != 0 || invocation.Quantity != 0 || invocation.IdempotencyKey != "" {
+				return Result{}, ErrInvalid
+			}
+			listings, cursor, more, browseErr := economyEngine.ListMarketListings(invocation.GuildID, invocation.MarketplaceCursor, 8)
+			if browseErr != nil {
+				return Result{}, browseErr
+			}
+			result.MarketListings, result.MarketCursor, result.MarketMore = listings, cursor, more
+		case "list":
+			if invocation.RecipientID != "" || invocation.MarketplaceCursor != "" || !productID.MatchString(invocation.ItemID) || invocation.ListingID != "" || invocation.Amount <= 0 ||
+				invocation.Quantity < 1 || invocation.Quantity > 10_000 || !identifier.MatchString(invocation.IdempotencyKey) {
+				return Result{}, ErrInvalid
+			}
+			var selected *Product
+			for i := range definition.Products {
+				if definition.Products[i].ID == invocation.ItemID {
+					selected = &definition.Products[i]
+					break
+				}
+			}
+			if selected == nil {
+				return Result{}, economy.ErrItemNotFound
+			}
+			listing, listErr := economyEngine.CreateMarketListing(invocation.GuildID, invocation.UserID,
+				selected.ID, selected.Name, invocation.Quantity, invocation.Amount, invocation.IdempotencyKey)
+			if listErr != nil {
+				return Result{}, listErr
+			}
+			result.Duplicate, result.MarketListing = listing.Duplicate, &listing
+		case "buy":
+			if invocation.RecipientID != "" || invocation.MarketplaceCursor != "" || !entityID.MatchString(invocation.ListingID) || invocation.ItemID != "" || invocation.Amount != 0 ||
+				invocation.Quantity < 1 || invocation.Quantity > 10_000 || !identifier.MatchString(invocation.IdempotencyKey) {
+				return Result{}, ErrInvalid
+			}
+			purchase, buyErr := economyEngine.BuyMarketListing(invocation.GuildID, invocation.UserID,
+				invocation.ListingID, invocation.Quantity, invocation.IdempotencyKey)
+			if buyErr != nil {
+				return Result{}, buyErr
+			}
+			result.Duplicate, result.MarketPurchase = purchase.Duplicate, &purchase
+		case "cancel":
+			if invocation.RecipientID != "" || invocation.MarketplaceCursor != "" || !entityID.MatchString(invocation.ListingID) || invocation.ItemID != "" || invocation.Amount != 0 ||
+				invocation.Quantity != 0 || !identifier.MatchString(invocation.IdempotencyKey) {
+				return Result{}, ErrInvalid
+			}
+			listing, cancelErr := economyEngine.CancelMarketListing(invocation.GuildID, invocation.UserID,
+				invocation.ListingID, invocation.IdempotencyKey)
+			if cancelErr != nil {
+				return Result{}, cancelErr
+			}
+			result.Duplicate, result.MarketListing = listing.Duplicate, &listing
+		default:
+			return Result{}, ErrInvalid
+		}
 	case KindRefund:
 		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.PurchaseReference == "" ||
 			invocation.Amount != 0 || invocation.IdempotencyKey == "" {

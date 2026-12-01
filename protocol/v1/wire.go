@@ -41,6 +41,10 @@ type Request struct {
 	ActorID                 string                  `json:"actor_id,omitempty"`
 	RecipientID             string                  `json:"recipient_id,omitempty"`
 	ItemID                  string                  `json:"item_id,omitempty"`
+	ListingID               string                  `json:"listing_id,omitempty"`
+	MarketplaceCursor       string                  `json:"marketplace_cursor,omitempty"`
+	MarketplaceAction       string                  `json:"marketplace_action,omitempty"`
+	Quantity                int64                   `json:"quantity,omitempty"`
 	Slot                    string                  `json:"slot,omitempty"`
 	PresetAction            string                  `json:"preset_action,omitempty"`
 	PresetName              string                  `json:"preset_name,omitempty"`
@@ -354,6 +358,11 @@ type CommandResult struct {
 	Reward               *RewardResult          `json:"reward,omitempty"`
 	Profile              *ProfileResult         `json:"profile,omitempty"`
 	Purchase             *PurchaseResult        `json:"purchase,omitempty"`
+	MarketListings       []MarketListing        `json:"market_listings,omitempty"`
+	MarketCursor         string                 `json:"market_cursor,omitempty"`
+	MarketMore           bool                   `json:"market_more,omitempty"`
+	MarketListing        *MarketListingResult   `json:"market_listing,omitempty"`
+	MarketPurchase       *MarketPurchaseResult  `json:"market_purchase,omitempty"`
 	Refund               *RefundResult          `json:"refund,omitempty"`
 	Inventory            []InventoryItem        `json:"inventory,omitempty"`
 	Catalog              []CatalogProduct       `json:"catalog,omitempty"`
@@ -695,6 +704,40 @@ type PurchaseResult struct {
 	DefinitionVersion uint64    `json:"definition_version,omitempty"`
 }
 
+// MarketListing is one guild-scoped offer with its remaining escrowed quantity.
+type MarketListing struct {
+	ID        string    `json:"id"`
+	GuildID   string    `json:"guild_id"`
+	SellerID  string    `json:"seller_id"`
+	ItemID    string    `json:"item_id"`
+	Name      string    `json:"name"`
+	UnitPrice int64     `json:"unit_price"`
+	Quantity  int64     `json:"quantity"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// MarketListingResult reports one committed listing or cancellation.
+type MarketListingResult struct {
+	Listing   MarketListing `json:"listing"`
+	Cancelled bool          `json:"cancelled,omitempty"`
+}
+
+// MarketPurchaseResult reports an atomic item-for-currency marketplace sale.
+type MarketPurchaseResult struct {
+	GuildID       string    `json:"guild_id"`
+	BuyerID       string    `json:"buyer_id"`
+	SellerID      string    `json:"seller_id"`
+	ListingID     string    `json:"listing_id"`
+	ItemID        string    `json:"item_id"`
+	Name          string    `json:"name"`
+	Quantity      int64     `json:"quantity"`
+	UnitPrice     int64     `json:"unit_price"`
+	Total         int64     `json:"total"`
+	BuyerBalance  int64     `json:"buyer_balance"`
+	SellerBalance int64     `json:"seller_balance"`
+	PurchasedAt   time.Time `json:"purchased_at"`
+}
+
 // RefundResult is the committed result of reversing one guild-scoped purchase.
 type RefundResult struct {
 	GuildID    string    `json:"guild_id"`
@@ -804,7 +847,8 @@ func ValidateRequest(req Request) error {
 		req.Operation == "" || len(req.Operation) > 32 || len(req.Command) > 32 || len(req.ResponseContext) > 32 || len(req.ResponseLocale) > 35 || len(req.TargetApplicationID) > maxNameBytes || len(req.Namespace) > maxNameBytes ||
 		len(req.Key) > maxKeyBytes || len(req.GuildID) > maxNameBytes || len(req.UserID) > maxNameBytes || len(req.ActorID) > maxNameBytes ||
 		len(req.RecipientID) > maxNameBytes ||
-		len(req.ItemID) > 32 || len(req.Slot) > 16 || len(req.PresetAction) > 8 || len(req.PresetName) > 24 || len(req.DataTypeAction) > 16 ||
+		len(req.ItemID) > 32 || len(req.ListingID) > maxIDBytes || len(req.MarketplaceCursor) > maxIDBytes || len(req.MarketplaceAction) > 16 || req.Quantity < 0 ||
+		len(req.Slot) > 16 || len(req.PresetAction) > 8 || len(req.PresetName) > 24 || len(req.DataTypeAction) > 16 ||
 		len(req.Member) > 192 || len(req.BankAction) > 8 ||
 		req.Limit < 0 || req.Limit > maxLimit ||
 		len(req.ModerationAction) > 32 || len(req.ModerationPhase) > 16 || len(req.ModerationOutcome) > 16 || len(req.AutoModAction) > 24 || len(req.ModmailAction) > 24 ||

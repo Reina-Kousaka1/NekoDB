@@ -222,6 +222,15 @@ func TestValidCommandExecutionAcceptsPurgeIntent(t *testing.T) {
 	}
 }
 
+func TestMarketplaceFieldsAreRejectedOutsideCommandExecution(t *testing.T) {
+	s := &Server{config: Config{RequestsPerMinute: 100}, buckets: make(map[string]bucket)}
+	response := s.handle("nekotori", Principal{Role: RoleApplication, Operations: []string{"health"}},
+		v1.Request{Version: v1.Version, RequestID: "health-market-fields", Operation: "health", MarketplaceAction: "browse"})
+	if response.OK || response.Code != "INVALID_REQUEST" {
+		t.Fatalf("health accepted marketplace payload: %+v", response)
+	}
+}
+
 func TestAutoModProtocolIsGuildScopedOptInAndAudited(t *testing.T) {
 	store, err := storage.Open(filepath.Join(t.TempDir(), "automod-protocol.wal"), make([]byte, 32))
 	if err != nil {
