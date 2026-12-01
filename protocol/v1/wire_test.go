@@ -72,6 +72,41 @@ func TestPersonaResponseLocaleRoundTripAndBounds(t *testing.T) {
 	}
 }
 
+func TestRelationshipActionAndResultRoundTrip(t *testing.T) {
+	request := Request{Version: Version, RequestID: "relationship-propose", Operation: "command-execute",
+		Command: "relationship", Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678",
+		RecipientID: "323456789012345678", RelationshipAction: "propose", IdempotencyKey: "relationship-request"}
+	var frame bytes.Buffer
+	if err := WriteRequest(&frame, request); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadRequest(&frame)
+	if err != nil || decoded.RelationshipAction != request.RelationshipAction || decoded.RecipientID != request.RecipientID {
+		t.Fatalf("relationship request round trip=%+v err=%v", decoded, err)
+	}
+
+	response := Response{Version: Version, RequestID: request.RequestID, OK: true, CommandResult: &CommandResult{
+		Name: "relationship", Kind: "social.relationship.v1", Relationship: &RelationshipResult{
+			ID: "relationship-id", GuildID: request.GuildID, ProposerID: request.UserID, RecipientID: request.RecipientID,
+			Status: "pending", ProposedAt: time.Unix(1_800_000_000, 0).UTC(),
+		},
+	}}
+	frame.Reset()
+	if err := WriteResponse(&frame, response); err != nil {
+		t.Fatal(err)
+	}
+	decodedResponse, err := ReadResponse(&frame)
+	if err != nil || decodedResponse.CommandResult == nil || decodedResponse.CommandResult.Relationship == nil ||
+		decodedResponse.CommandResult.Relationship.Status != "pending" || decodedResponse.CommandResult.Relationship.ProposerID != request.UserID {
+		t.Fatalf("relationship response round trip=%+v err=%v", decodedResponse, err)
+	}
+
+	request.RelationshipAction = strings.Repeat("a", 17)
+	if err := ValidateRequest(request); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("oversized relationship action validation error=%v", err)
+	}
+}
+
 func TestStorageStatsPreserveHardCapacityBounds(t *testing.T) {
 	response := Response{Version: Version, RequestID: "stats-1", OK: true, Stats: &StorageStats{
 		Sequence: 9, LiveKeys: 4, Receipts: 9, WALBytes: 4096,

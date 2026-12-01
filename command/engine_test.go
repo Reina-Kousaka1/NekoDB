@@ -58,6 +58,7 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "moderation-case", Version: 1, Kind: KindModerationCase, Enabled: true},
 		{Name: "modmail", Version: 1, Kind: KindModmailSession, Enabled: true},
 		{Name: "social", Version: 1, Kind: KindSocial, Enabled: true, SocialCooldownMS: 10000},
+		{Name: "relationship", Version: 1, Kind: KindRelationship, Enabled: true},
 	}
 	for _, definition := range valid {
 		if err := ValidateDefinition(definition); err != nil {
@@ -93,6 +94,7 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 			Careers: []CareerTrack{{Code: "ballet", Name: "@everyone", Actions: []CareerAction{{Code: "class", Name: "Class", Experience: 10, Reward: 1, CooldownMS: 60000}}}}},
 		{Name: "social", Version: 1, Kind: KindSocial, Enabled: true},
 		{Name: "social", Version: 1, Kind: KindSocial, Enabled: true, SocialCooldownMS: int64(25 * time.Hour / time.Millisecond)},
+		{Name: "relationship", Version: 1, Kind: KindRelationship, Enabled: true, SocialCooldownMS: 1000},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "limited", Name: "Limited Item", Price: 1, StockLimit: -1}}},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true,
 			Products: []Product{{ID: "limited", Name: "Limited Item", Price: 1, StockLimit: economy.MaxCatalogStockLimit + 1}}},
@@ -426,6 +428,65 @@ func TestSocialCommandRequiresBothOptInsAndPersistsIdempotentActions(t *testing.
 	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "social", Name: "social", GuildID: "guild-b",
 		UserID: "actor", RecipientID: "recipient", SocialAction: "hug", IdempotencyKey: "other-guild-action"}); !errors.Is(err, social.ErrConsentRequired) {
 		t.Fatalf("consent leaked between guilds: %v", err)
+	}
+}
+
+func TestRelationshipCommandRequiresRecipientConsentAndPersistsLifecycle(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "relationship-command.wal")
+	store := openCommandStore(t, path)
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.PutDefinition("nekotori", "social", Definition{Name: "relationship", Version: 1,
+		Kind: KindRelationship, Enabled: true}); err != nil {
+		t.Fatal("register relationship command:", err)
+	}
+	proposalRequest := Invocation{ApplicationID: "nekotori", Namespace: "social", Name: "relationship",
+		GuildID: "guild-a", UserID: "proposer", RecipientID: "recipient", RelationshipAction: "propose", IdempotencyKey: "proposal-1"}
+	proposal, err := engine.Execute(proposalRequest)
+	if err != nil || proposal.Relationship == nil || !proposal.Relationship.Found || proposal.Relationship.Relationship.Status != "pending" {
+		t.Fatalf("proposal=%+v err=%v", proposal, err)
+	}
+	replay, err := engine.Execute(proposalRequest)
+	if err != nil || replay.Relationship == nil || !replay.Relationship.Duplicate ||
+		replay.Relationship.Relationship.ID != proposal.Relationship.Relationship.ID {
+		t.Fatalf("proposal replay=%+v err=%v", replay, err)
+	}
+	status, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "social", Name: "relationship",
+		GuildID: "guild-a", UserID: "recipient", RelationshipAction: "get"})
+	if err != nil || status.Relationship == nil || !status.Relationship.Found || status.Relationship.Relationship.Status != "pending" {
+		t.Fatalf("recipient status=%+v err=%v", status, err)
+	}
+	accepted, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "social", Name: "relationship",
+		GuildID: "guild-a", UserID: "recipient", RelationshipAction: "accept", IdempotencyKey: "accept-1"})
+	if err != nil || accepted.Relationship == nil || accepted.Relationship.Relationship.Status != "married" {
+		t.Fatalf("acceptance=%+v err=%v", accepted, err)
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "social", Name: "relationship",
+		GuildID: "guild-b", UserID: "proposer", RelationshipAction: "get"}); err != nil {
+		t.Fatal("guild-isolated status read:", err)
+	}
+	if state, _ := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "social", Name: "relationship",
+		GuildID: "guild-b", UserID: "proposer", RelationshipAction: "get"}); state.Relationship == nil || state.Relationship.Found {
+		t.Fatalf("relationship leaked between guilds: %+v", state)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal("close store:", err)
+	}
+	store, err = storage.Open(path, []byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal("reopen store:", err)
+	}
+	defer store.Close()
+	engine, err = New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err = engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "social", Name: "relationship",
+		GuildID: "guild-a", UserID: "proposer", RelationshipAction: "get"})
+	if err != nil || status.Relationship == nil || status.Relationship.Relationship.Status != "married" {
+		t.Fatalf("reopened relationship=%+v err=%v", status, err)
 	}
 }
 

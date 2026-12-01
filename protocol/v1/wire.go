@@ -77,6 +77,7 @@ type Request struct {
 	ModmailChannelID        string                  `json:"modmail_channel_id,omitempty"`
 	ModmailChannelMessageID string                  `json:"modmail_channel_message_id,omitempty"`
 	SocialAction            string                  `json:"social_action,omitempty"`
+	RelationshipAction      string                  `json:"relationship_action,omitempty"`
 	CareerAction            string                  `json:"career_action,omitempty"`
 	CareerCode              string                  `json:"career_code,omitempty"`
 	CareerActivity          string                  `json:"career_activity,omitempty"`
@@ -393,6 +394,7 @@ type CommandResult struct {
 	ModmailAffected      int                    `json:"modmail_affected,omitempty"`
 	SocialConsent        *SocialConsentResult   `json:"social_consent,omitempty"`
 	SocialAction         *SocialActionResult    `json:"social_action,omitempty"`
+	Relationship         *RelationshipResult    `json:"relationship,omitempty"`
 	CareerProfile        *CareerProfile         `json:"career_profile,omitempty"`
 	Career               *CareerResult          `json:"career,omitempty"`
 	PersonaResponse      string                 `json:"persona_response,omitempty"`
@@ -467,6 +469,18 @@ type SocialActionResult struct {
 	RecipientID string    `json:"recipient_id"`
 	Action      string    `json:"action"`
 	OccurredAt  time.Time `json:"occurred_at"`
+}
+
+// RelationshipResult is the current pending or accepted relationship state.
+type RelationshipResult struct {
+	ID          string    `json:"id"`
+	GuildID     string    `json:"guild_id"`
+	ProposerID  string    `json:"proposer_id"`
+	RecipientID string    `json:"recipient_id"`
+	Status      string    `json:"status"`
+	ProposedAt  time.Time `json:"proposed_at"`
+	RespondedAt time.Time `json:"responded_at,omitempty"`
+	EndedAt     time.Time `json:"ended_at,omitempty"`
 }
 
 // ModmailTranscriptPage is bounded private transcript data for an authorized caller.
@@ -864,7 +878,7 @@ func ValidateRequest(req Request) error {
 		len(req.ModerationAction) > 32 || len(req.ModerationPhase) > 16 || len(req.ModerationOutcome) > 16 || len(req.AutoModAction) > 24 || len(req.ModmailAction) > 24 ||
 		len(req.ModmailMessageID) > maxIDBytes || len(req.ModmailDirection) > 16 || len(req.ModmailContent) > 12<<10 || len(req.ModmailCursor) > maxKeyBytes ||
 		len(req.ModmailClaimID) > 64 || len(req.ModmailChannelID) > maxIDBytes || len(req.ModmailChannelMessageID) > maxIDBytes ||
-		len(req.SocialAction) > 16 || len(req.CareerAction) > 16 || len(req.CareerCode) > 24 || len(req.CareerActivity) > 24 ||
+		len(req.SocialAction) > 16 || len(req.RelationshipAction) > 16 || len(req.CareerAction) > 16 || len(req.CareerCode) > 24 || len(req.CareerActivity) > 24 ||
 		len(req.TargetID) > maxNameBytes || len(req.Reason) > 512 || req.DurationMS < 0 ||
 		req.PurgeLimit < 0 || req.PurgeLimit > 100 ||
 		len(req.Value) > maxValueBytes || len(req.IdempotencyKey) > maxIDBytes {

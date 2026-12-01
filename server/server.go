@@ -31,6 +31,7 @@ import (
 	"github.com/Reina-Kousaka1/NekoDB/moderation"
 	"github.com/Reina-Kousaka1/NekoDB/modmail"
 	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
+	"github.com/Reina-Kousaka1/NekoDB/relationship"
 	"github.com/Reina-Kousaka1/NekoDB/social"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
@@ -523,7 +524,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		response.Code, response.Message = "FORBIDDEN", "operation is not authorized"
 		return response
 	}
-	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
+	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.RelationshipAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
 		req.ModmailMessageID != "" || req.ModmailDirection != "" || req.ModmailContent != "" || req.ModmailGeneration != 0 || req.ModmailCursor != "" || req.ModerationPhase != "" ||
 		req.ModmailDelivery != nil || req.ModmailClaimID != "" || req.ModmailChannelID != "" || req.ModmailChannelMessageID != "" ||
 		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0 ||
@@ -792,7 +793,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			ListingID: req.ListingID, MarketplaceCursor: req.MarketplaceCursor, MarketplaceAction: req.MarketplaceAction,
 			Quantity: req.Quantity,
 			Slot:     req.Slot, PresetAction: req.PresetAction, PresetName: req.PresetName, TransformationAction: req.TransformationAction,
-			SocialAction: req.SocialAction,
+			SocialAction: req.SocialAction, RelationshipAction: req.RelationshipAction,
 			CareerAction: req.CareerAction, CareerCode: req.CareerCode, CareerActivity: req.CareerActivity,
 			PurchaseReference: req.PurchaseReference,
 			BankAction:        req.BankAction, Amount: req.Amount, ModerationAction: req.ModerationAction, ModerationPhase: req.ModerationPhase,
@@ -867,6 +868,14 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				response.Code, response.Message = "COOLDOWN", "social interaction is on cooldown"
 			case errors.Is(err, social.ErrIdempotency):
 				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
+			case errors.Is(err, relationship.ErrConflict):
+				response.Code, response.Message = "RELATIONSHIP_CONFLICT", "one participant already has an active relationship in this server"
+			case errors.Is(err, relationship.ErrNoProposal):
+				response.Code, response.Message = "NO_PENDING_PROPOSAL", "there is no matching pending proposal for this action"
+			case errors.Is(err, relationship.ErrNotMarried):
+				response.Code, response.Message = "NOT_MARRIED", "there is no active relationship to end"
+			case errors.Is(err, relationship.ErrIdempotency):
+				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
 			case errors.Is(err, modmail.ErrIdempotency):
 				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
 			case errors.Is(err, modmail.ErrOutboxConflict):
@@ -875,7 +884,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				response.Code, response.Message = "QUEUE_FULL", "Modmail delivery queue is full"
 			case errors.Is(err, storage.ErrOutcomeUnknown):
 				response.Code, response.Message = "COMMIT_UNKNOWN", "commit outcome is unknown; retry only with the same idempotency key"
-			case errors.Is(err, command.ErrInvalid), errors.Is(err, economy.ErrInvalidRequest), errors.Is(err, moderation.ErrInvalidRequest), errors.Is(err, modmail.ErrInvalidRequest), errors.Is(err, social.ErrInvalid):
+			case errors.Is(err, command.ErrInvalid), errors.Is(err, economy.ErrInvalidRequest), errors.Is(err, moderation.ErrInvalidRequest), errors.Is(err, modmail.ErrInvalidRequest), errors.Is(err, social.ErrInvalid), errors.Is(err, relationship.ErrInvalid):
 				response.Code, response.Message = "INVALID_REQUEST", "command invocation is invalid"
 			default:
 				response.Code, response.Message = "UNAVAILABLE", "command execution is unavailable"
@@ -898,6 +907,18 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			response.CommandResult.SocialAction = &v1.SocialActionResult{GuildID: result.SocialAction.GuildID,
 				ActorID: result.SocialAction.ActorID, RecipientID: result.SocialAction.RecipientID,
 				Action: result.SocialAction.Action, OccurredAt: result.SocialAction.OccurredAt}
+		}
+		if result.Relationship != nil {
+			item := result.Relationship.Relationship
+			if item != nil {
+				response.CommandResult.Relationship = &v1.RelationshipResult{ID: item.ID, GuildID: item.GuildID,
+					ProposerID: item.ProposerID, RecipientID: item.RecipientID, Status: item.Status,
+					ProposedAt: item.ProposedAt, RespondedAt: item.RespondedAt, EndedAt: item.EndedAt}
+			}
+			response.CommandResult.Duplicate = result.Relationship.Duplicate
+			if !result.Relationship.Found {
+				response.CommandResult.Relationship = nil
+			}
 		}
 		if result.CareerProfile != nil {
 			response.CommandResult.CareerProfile = careerProfileToProtocol(result.CareerProfile)
@@ -1922,7 +1943,7 @@ func validEconomyTransferRequest(req v1.Request) bool {
 
 func validCommandRegistration(req v1.Request) bool {
 	return appIDPattern.MatchString(req.TargetApplicationID) && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) &&
-		req.ResponseLocale == "" && req.TransformationAction == "" && req.SocialAction == "" && req.CareerAction == "" && req.CareerCode == "" && req.CareerActivity == "" &&
+		req.ResponseLocale == "" && req.TransformationAction == "" && req.SocialAction == "" && req.RelationshipAction == "" && req.CareerAction == "" && req.CareerCode == "" && req.CareerActivity == "" &&
 		req.ItemID == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && req.Key == "" && req.GuildID == "" && req.UserID == "" && req.RecipientID == "" && req.Amount == 0 &&
 		req.ModerationAction == "" && req.TargetID == "" && req.Reason == "" && req.DurationMS == 0 && req.PurgeLimit == 0 &&
 		req.ModerationPhase == "" && req.ModerationOutcome == "" && req.ModmailDelivery == nil && req.ModmailClaimID == "" &&
@@ -1939,12 +1960,14 @@ func validCommandExecution(req v1.Request) bool {
 		req.ModerationPhase != "reconcile" && req.ModerationCaseNumber == 0
 	validSocialAction := req.SocialAction == "" || req.SocialAction == "opt-in" || req.SocialAction == "opt-out" ||
 		social.SupportedAction(req.SocialAction)
+	validRelationshipAction := req.RelationshipAction == "" || req.RelationshipAction == "get" || req.RelationshipAction == "propose" ||
+		req.RelationshipAction == "accept" || req.RelationshipAction == "decline" || req.RelationshipAction == "cancel" || req.RelationshipAction == "divorce"
 	return req.TargetApplicationID == "" && (req.ItemID == "" || productIDPattern.MatchString(req.ItemID)) && len(req.Slot) <= 16 && len(req.PresetAction) <= 8 && len(req.PresetName) <= 24 && len(req.TransformationAction) <= 8 && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) && req.Key == "" && len(req.Value) == 0 &&
 		len(req.PurchaseReference) <= 64 && len(req.ResponseContext) <= 32 && len(req.ResponseLocale) <= 35 &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
 		validModerationPhase && validModerationOutcome && validModerationCaseNumber && len(req.BankAction) <= 8 && len(req.ModerationAction) <= 32 && len(req.TargetID) <= 64 &&
 		len(req.Reason) <= 512 && req.DurationMS >= 0 && req.DurationMS <= int64((28*24*time.Hour)/time.Millisecond) && req.PurgeLimit >= 0 && req.PurgeLimit <= 100 &&
-		validSocialAction && len(req.CareerAction) <= 16 && len(req.CareerCode) <= 24 && len(req.CareerActivity) <= 24 &&
+		validSocialAction && validRelationshipAction && len(req.CareerAction) <= 16 && len(req.CareerCode) <= 24 && len(req.CareerActivity) <= 24 &&
 		(req.ModmailAction == "" || req.ModmailAction == "get" || req.ModmailAction == "receive" || req.ModmailAction == "assign" ||
 			req.ModmailAction == "release" || req.ModmailAction == "close" || req.ModmailAction == "reopen" || req.ModmailAction == "append" ||
 			req.ModmailAction == "read" || req.ModmailAction == "prune" || req.ModmailAction == "enqueue" || req.ModmailAction == "claim" ||

@@ -24,6 +24,7 @@ import (
 	"github.com/Reina-Kousaka1/NekoDB/moderation"
 	"github.com/Reina-Kousaka1/NekoDB/modmail"
 	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
+	"github.com/Reina-Kousaka1/NekoDB/relationship"
 	"github.com/Reina-Kousaka1/NekoDB/social"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
@@ -77,7 +78,9 @@ const (
 	// store until delivery is resolved or the bounded retention period expires.
 	KindModmailOutbox = "modmail.delivery.v1"
 	// KindSocial provides consent-gated, guild-scoped social interactions.
-	KindSocial         = "social.interaction.v1"
+	KindSocial = "social.interaction.v1"
+	// KindRelationship manages a mutually confirmed guild-scoped relationship.
+	KindRelationship   = "social.relationship.v1"
 	maxDefinitionBytes = 8 << 10
 	// MaxDefinitionBundleCount bounds the number of definitions changed atomically.
 	MaxDefinitionBundleCount = 64
@@ -261,6 +264,7 @@ type Invocation struct {
 	ResponseLocale          string
 	SelectionKey            string
 	SocialAction            string
+	RelationshipAction      string
 	CareerAction            string
 	CareerCode              string
 	CareerActivity          string
@@ -304,6 +308,7 @@ type Result struct {
 	ModmailAffected      int                           `json:"modmail_affected,omitempty"`
 	SocialConsent        *social.ConsentResult         `json:"social_consent,omitempty"`
 	SocialAction         *social.ActionResult          `json:"social_action,omitempty"`
+	Relationship         *relationship.Result          `json:"relationship,omitempty"`
 	PersonaResponse      string                        `json:"persona_response,omitempty"`
 	CareerProfile        *economy.CareerProfile        `json:"career_profile,omitempty"`
 	Career               *economy.CareerResult         `json:"career,omitempty"`
@@ -588,6 +593,12 @@ func ValidateDefinition(definition Definition) error {
 		if definition.CalendarCommand != "" || definition.Calendar != nil || definition.DailyReward != 0 || definition.RewardAmount != 0 ||
 			len(definition.Products) != 0 || len(definition.Transformations) != 0 || definition.SocialCooldownMS < int64(time.Second/time.Millisecond) ||
 			definition.SocialCooldownMS > int64((24*time.Hour)/time.Millisecond) {
+			return ErrInvalid
+		}
+	case KindRelationship:
+		if definition.CalendarCommand != "" || definition.Calendar != nil || definition.DailyReward != 0 || definition.RewardAmount != 0 ||
+			definition.CooldownMS != 0 || len(definition.Products) != 0 || len(definition.Transformations) != 0 ||
+			definition.SocialCooldownMS != 0 {
 			return ErrInvalid
 		}
 	case KindModmailSession:
@@ -883,6 +894,9 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindSocial && invocation.SocialAction != "" {
+		return Result{}, ErrInvalid
+	}
+	if definition.Kind != KindRelationship && invocation.RelationshipAction != "" {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindCareer && (invocation.CareerAction != "" || invocation.CareerCode != "" || invocation.CareerActivity != "") {
@@ -1652,6 +1666,36 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 				return Result{}, err
 			}
 			result.Duplicate, result.SocialAction = action.Duplicate, &action
+		}
+	case KindRelationship:
+		if invocation.ItemID != "" || invocation.Amount != 0 || invocation.BankAction != "" || invocation.PurchaseReference != "" ||
+			invocation.TransformationAction != "" || invocation.ModerationAction != "" || invocation.ModmailAction != "" ||
+			invocation.SocialAction != "" || invocation.RelationshipAction == "" {
+			return Result{}, ErrInvalid
+		}
+		engine, err := relationship.New(e.store, invocation.ApplicationID, invocation.Namespace)
+		if err != nil {
+			return Result{}, ErrInvalid
+		}
+		if invocation.RelationshipAction == "get" {
+			if invocation.RecipientID != "" || invocation.IdempotencyKey != "" {
+				return Result{}, ErrInvalid
+			}
+			state, getErr := engine.Get(invocation.GuildID, invocation.UserID)
+			if getErr != nil {
+				return Result{}, getErr
+			}
+			result.Relationship = &state
+		} else {
+			if invocation.IdempotencyKey == "" {
+				return Result{}, ErrInvalid
+			}
+			state, changeErr := engine.Change(invocation.GuildID, invocation.UserID, invocation.RecipientID,
+				invocation.RelationshipAction, invocation.IdempotencyKey)
+			if changeErr != nil {
+				return Result{}, changeErr
+			}
+			result.Duplicate, result.Relationship = state.Duplicate, &state
 		}
 	default:
 		return Result{}, storage.ErrCorrupt

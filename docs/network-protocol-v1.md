@@ -68,7 +68,7 @@ corpus through `go test` and does not run a sustained fuzz campaign.
 | `moderation-history` | explicitly granted application namespace, `guild_id`, and either `limit` from 1 to 20 or one positive `moderation_case_number` | Returns newest cases for the guild or one exact guild-scoped case; exact lookup uses no `limit`. This operation is not granted to read-only or controller roles. |
 | `moderation-automod` | explicitly granted application namespace, `guild_id`, action-specific fields | Reads or version-updates one guild's detection-only policy, records one content-free detection, or reads up to 20 recent events. It is not granted to read-only or controller roles. |
 | `command-register` | admin-granted namespace, target application ID, command name, versioned definition JSON | Atomically installs or updates one allowlisted data-only command definition. Definition version and content form its idempotency identity. |
-| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases require `item_id`; wardrobe changes use `slot` and optional `item_id`; refunds require `purchase_reference`; social commands use `social_action` and, for an interaction, `recipient_id`; mutations require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog reads and purchases, inventory and wardrobe reads, wardrobe changes, one-time purchase refunds, moderation-case recording, bounded Modmail lifecycle actions, encrypted Modmail transcript and delivery-outbox operations, and consent-gated social actions. |
+| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases require `item_id`; wardrobe changes use `slot` and optional `item_id`; refunds require `purchase_reference`; social commands use `social_action` and, for an interaction, `recipient_id`; relationship commands use `relationship_action` and a target `recipient_id` for proposals; mutations require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog reads and purchases, inventory and wardrobe reads, wardrobe changes, one-time purchase refunds, moderation-case recording, bounded Modmail lifecycle actions, encrypted Modmail transcript and delivery-outbox operations, consent-gated social actions, and guild-scoped relationship lifecycle transitions. |
 
 `economy.bank.v1` definitions implement `deposit` and `withdraw` through
 `command-execute` using the bounded `bank_action` field and positive integer
@@ -545,9 +545,31 @@ request reports the current stored consent and update time without reapplying
 the original setting. Consent receipts remain permanent: expiring them without
 a protocol-level stale-request rejection guarantee could let an old opt-in be
 reapplied after opt-out. The feature stores no message text or queryable
-interaction timeline and does not create relationships.
+interaction timeline. Relationship lifecycle is a separate command kind.
 See [`social-interactions.md`](social-interactions.md) for capacity and
 Discord-side validation boundaries.
+
+## Guild-scoped relationship lifecycle
+
+The `social.relationship.v1` command definition is named `relationship`.
+`relationship_action` accepts `get`, `propose`, `accept`, `decline`, `cancel`,
+or `divorce`. `get` returns only the caller's current pending or accepted
+relationship and requires no idempotency key. A proposal supplies the target in
+`recipient_id`; the caller must verify that the target is currently a member of
+the guild before submitting it. The database never calls Discord. The target
+must accept the proposal before it becomes active. Only the recipient may
+accept or decline, only the proposer may cancel, and either participant may
+divorce an accepted relationship. Each member can have at most one active
+relationship per guild.
+
+Each mutation requires a stable idempotency key. State, both participants'
+guild-scoped references, and the durable result receipt are written in one
+transaction. Replays return the original result, while a changed request under
+the same key is rejected. Declined, cancelled, and divorced relationships are
+removed from the current-state records; permanent receipts retain enough result
+data for safe retries, but there is no queryable relationship history. This
+feature does not affect the economy. It is an additive protocol-v1 field and
+does not change the encrypted storage format.
 
 ## Modmail session lifecycle
 

@@ -132,7 +132,11 @@ and compatibility references only.
   members have opted in. Consent, per-actor cooldown, and action idempotency
   are checked transactionally. It stores no message content or relationship
   timeline; records remain bounded by the Store's existing limits. It is not a
-  marriage or relationship system.
+  queryable interaction timeline. Relationship lifecycle is provided
+  separately by `social.relationship.v1` with guild-scoped proposals,
+  recipient acceptance/decline, proposer cancellation, and participant-initiated divorce,
+  atomic participant indexing. Ended relationships leave current state while
+  permanent idempotency receipts preserve request replay results.
 - Purchase catalog definitions may carry validated, versioned nail design
   metadata (colors, shape, length, design, finish, rarity, and optional season).
   Catalog reads expose this data to clients; inventory ownership, purchase

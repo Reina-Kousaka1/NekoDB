@@ -28,8 +28,19 @@ closed. A moderator or bot must check actual guild membership and present the
 result to Discord; NekoDB does not contact Discord or decide whether a member
 is still in a guild.
 
-The operation is a small social-action foundation, not a marriage or
-relationship system. There is no real-money or balance effect. Deployments
-must provision the `social` definition and grant the application
-`command-execute` for its namespace. See the protocol-v1 command table for the
-request and response fields.
+The separate `social.relationship.v1` command supports a guild-scoped,
+consent-based relationship lifecycle: propose, accept, decline, cancel, and
+divorce, plus a private current-state read. Only the recipient may accept or
+decline, only the proposer may cancel, and either participant may end an
+accepted relationship. Each participant can have at most one active
+relationship per guild. Both participant references and the transition are
+written atomically. Mutations require stable idempotency keys; reusing a key
+with a changed payload is rejected. Ended relationships are removed from the
+current-state index, while durable receipts retain the original result for
+retries. This is not a queryable relationship-history feature and has no
+real-money or balance effect.
+
+Deployments must provision the `social` and `relationship` definitions and
+grant the application `command-execute` for the namespace. Clients must verify
+current Discord guild membership before proposing; NekoDB does not contact
+Discord. See the protocol-v1 command table for request and response fields.
