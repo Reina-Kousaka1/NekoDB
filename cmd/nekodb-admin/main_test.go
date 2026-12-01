@@ -117,6 +117,34 @@ func TestOfflineIndexRebuildPublishesVerifiedGenerationAndRetainsSource(t *testi
 	}
 }
 
+func TestPKICommandsProvisionNekoDBServerAndClientIdentities(t *testing.T) {
+	dir := t.TempDir()
+	caCertificate, caKey := filepath.Join(dir, "ca.crt"), filepath.Join(dir, "ca.key")
+	var output bytes.Buffer
+	if err := run([]string{"pki-ca", "--certificate", caCertificate, "--private-key", caKey}, &output); err != nil {
+		t.Fatalf("generate CA: %v", err)
+	}
+	clientCertificate, clientKey := filepath.Join(dir, "client.crt"), filepath.Join(dir, "client.key")
+	if err := run([]string{"pki-client", "--ca-certificate", caCertificate, "--ca-private-key", caKey,
+		"--application", "nekotori", "--certificate", clientCertificate, "--private-key", clientKey}, &output); err != nil {
+		t.Fatalf("issue client identity: %v", err)
+	}
+	serverCertificate, serverKey := filepath.Join(dir, "server.crt"), filepath.Join(dir, "server.key")
+	if err := run([]string{"pki-server", "--ca-certificate", caCertificate, "--ca-private-key", caKey,
+		"--dns-name", "nekodb.example.test", "--certificate", serverCertificate, "--private-key", serverKey}, &output); err != nil {
+		t.Fatalf("issue server identity: %v", err)
+	}
+	text := output.String()
+	if !strings.Contains(text, "spiffe://nekodb.local/apps/nekotori") || strings.Contains(text, "PRIVATE KEY") {
+		t.Fatalf("PKI command output exposed a secret or omitted client identity: %q", text)
+	}
+	for _, path := range []string{caCertificate, caKey, clientCertificate, clientKey, serverCertificate, serverKey} {
+		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+			t.Fatalf("generated certificate file %q missing or invalid: info=%v err=%v", filepath.Base(path), info, err)
+		}
+	}
+}
+
 func TestOfflineIndexRebuildRejectsOversizedCandidateWithoutPublishing(t *testing.T) {
 	root := t.TempDir()
 	key := []byte("0123456789abcdef0123456789abcdef")

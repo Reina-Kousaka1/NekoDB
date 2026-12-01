@@ -319,8 +319,11 @@ verified digests or full commit SHAs, with readable upstream version comments.
 Updating a base image or action requires reviewing the upstream version and
 new immutable reference together, then passing CI. Updating either base image
 also requires the multi-architecture Docker build to pass.
-There is no certificate provisioning, automated key rotation, physical
-active-WAL pruning, or external rollback trust anchor. The server library
+Offline ECDSA P-256 CA and leaf-certificate provisioning is available through
+`nekodb-admin pki-ca`, `pki-server`, and `pki-client`; CA custody, automated
+issuance and renewal, service cutover, and revocation distribution remain
+operator responsibilities. Automated key rotation, physical active-WAL
+pruning, and an external rollback trust anchor are not implemented. The server library
 and official Go client expose validated in-process TLS identity reloads. On
 non-Windows systems, the standalone daemon also handles `SIGHUP` by reloading
 its principal policy, server certificate/key, client CA bundle, and client

@@ -14,11 +14,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Reina-Kousaka1/NekoDB/command"
 	"github.com/Reina-Kousaka1/NekoDB/document"
 	"github.com/Reina-Kousaka1/NekoDB/economy"
 	"github.com/Reina-Kousaka1/NekoDB/internal/keyconfig"
+	"github.com/Reina-Kousaka1/NekoDB/internal/pki"
 	"github.com/Reina-Kousaka1/NekoDB/internal/securefile"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
@@ -32,7 +34,16 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if out == nil || len(args) == 0 {
-		return errors.New("usage: nekodb-admin <keygen|keyring-check|keyring-backup-set|keyring-restore|keyring-rekey|keyring-rotate|stats|verify-store|reconcile|economy-export|economy-import|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
+		return errors.New("usage: nekodb-admin <pki-ca|pki-server|pki-client|keygen|keyring-check|keyring-backup-set|keyring-restore|keyring-rekey|keyring-rotate|stats|verify-store|reconcile|economy-export|economy-import|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
+	}
+	if args[0] == "pki-ca" {
+		return runPKICA(args[1:], out)
+	}
+	if args[0] == "pki-server" {
+		return runPKIServer(args[1:], out)
+	}
+	if args[0] == "pki-client" {
+		return runPKIClient(args[1:], out)
 	}
 	if args[0] == "keygen" {
 		return runKeygen(args[1:], out)
@@ -935,6 +946,67 @@ func runKeygen(args []string, out io.Writer) error {
 		return errors.New("unable to create a private master key file")
 	}
 	_, err := fmt.Fprintln(out, "Generated a new 32-byte master key file; store it securely outside the repository.")
+	return err
+}
+
+func runPKICA(args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("pki-ca", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	certificate := flags.String("certificate", "", "absolute path for a new CA certificate PEM file")
+	privateKey := flags.String("private-key", "", "absolute path for a new CA private key PEM file")
+	if flags.Parse(args) != nil || flags.NArg() != 0 || !filepath.IsAbs(*certificate) || !filepath.IsAbs(*privateKey) {
+		return errors.New("usage: nekodb-admin pki-ca --certificate <absolute-new-ca.pem> --private-key <absolute-new-ca-key.pem>")
+	}
+	info, err := pki.GenerateAuthority(*certificate, *privateKey, time.Now())
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "Generated an offline ECDSA P-256 CA: serial=%s not_after=%s; protect its private key and keep it outside the running service\n",
+		info.Serial, info.NotAfter.UTC().Format(time.RFC3339))
+	return err
+}
+
+func runPKIServer(args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("pki-server", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	caCertificate := flags.String("ca-certificate", "", "CA certificate PEM file")
+	caPrivateKey := flags.String("ca-private-key", "", "offline CA private key PEM file")
+	dnsName := flags.String("dns-name", "", "DNS SAN used by NekoDB clients")
+	certificate := flags.String("certificate", "", "absolute path for a new server certificate PEM file")
+	privateKey := flags.String("private-key", "", "absolute path for a new server private key PEM file")
+	validFor := flags.Duration("valid-for", 90*24*time.Hour, "leaf certificate validity from 1h through 397d, for example 2160h")
+	if flags.Parse(args) != nil || flags.NArg() != 0 || *caCertificate == "" || *caPrivateKey == "" || *dnsName == "" ||
+		!filepath.IsAbs(*certificate) || !filepath.IsAbs(*privateKey) {
+		return errors.New("usage: nekodb-admin pki-server --ca-certificate <ca.pem> --ca-private-key <ca-key.pem> --dns-name <dns-name> --certificate <absolute-new-cert.pem> --private-key <absolute-new-key.pem> [--valid-for 2160h]")
+	}
+	info, err := pki.IssueServer(*caCertificate, *caPrivateKey, *dnsName, *certificate, *privateKey, *validFor, time.Now())
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "Issued NekoDB TLS server certificate: dns=%s serial=%s not_after=%s\n",
+		info.Identity, info.Serial, info.NotAfter.UTC().Format(time.RFC3339))
+	return err
+}
+
+func runPKIClient(args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("pki-client", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	caCertificate := flags.String("ca-certificate", "", "CA certificate PEM file")
+	caPrivateKey := flags.String("ca-private-key", "", "offline CA private key PEM file")
+	applicationID := flags.String("application", "", "NekoDB application identity")
+	certificate := flags.String("certificate", "", "absolute path for a new client certificate PEM file")
+	privateKey := flags.String("private-key", "", "absolute path for a new client private key PEM file")
+	validFor := flags.Duration("valid-for", 90*24*time.Hour, "leaf certificate validity from 1h through 397d, for example 2160h")
+	if flags.Parse(args) != nil || flags.NArg() != 0 || *caCertificate == "" || *caPrivateKey == "" || *applicationID == "" ||
+		!filepath.IsAbs(*certificate) || !filepath.IsAbs(*privateKey) {
+		return errors.New("usage: nekodb-admin pki-client --ca-certificate <ca.pem> --ca-private-key <ca-key.pem> --application <id> --certificate <absolute-new-cert.pem> --private-key <absolute-new-key.pem> [--valid-for 2160h]")
+	}
+	info, err := pki.IssueClient(*caCertificate, *caPrivateKey, *applicationID, *certificate, *privateKey, *validFor, time.Now())
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "Issued NekoDB TLS client certificate: identity=%s serial=%s not_after=%s\n",
+		info.Identity, info.Serial, info.NotAfter.UTC().Format(time.RFC3339))
 	return err
 }
 

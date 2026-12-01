@@ -247,6 +247,10 @@ Automated key rotation and WAL pruning remain open. See
 [`docs/backup-format.md`](docs/backup-format.md) for backup
 scope and restore guarantees, and [`docs/documents.md`](docs/documents.md) for
 the current collection and index contract.
+Offline ECDSA P-256 CA, server, and per-application client certificate
+provisioning is available through `nekodb-admin pki-ca`, `pki-server`, and
+`pki-client`. It does not automate CA custody, renewal, revocation distribution,
+or service cutover. See [`docs/certificate-provisioning.md`](docs/certificate-provisioning.md).
 Do not use production data or secrets with this development slice. See
 [`SECURITY.md`](SECURITY.md), [`docs/architecture.md`](docs/architecture.md),
 and [`docs/network-protocol-v1.md`](docs/network-protocol-v1.md).
