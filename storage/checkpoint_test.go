@@ -51,6 +51,40 @@ func TestCompactionMetricsTrackOutcomeAndResetOnReopen(t *testing.T) {
 	}
 }
 
+func TestTransactionCommitMetricsTrackOutcomeAndResetOnReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "transaction-metrics.wal")
+	key := testKey()
+	store, err := Open(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Commit("metrics-success", []Mutation{{Key: "account", Value: []byte("42")}}); err != nil {
+		t.Fatal("successful commit:", err)
+	}
+	store.appendFrameForTest = func([]byte) error { return errors.New("injected append failure") }
+	if _, err := store.Commit("metrics-failure", []Mutation{{Key: "account", Value: []byte("43")}}); !errors.Is(err, ErrOutcomeUnknown) {
+		t.Fatalf("failed append result=%v", err)
+	}
+	stats, err := store.Stats()
+	if err != nil || stats.TransactionCommitAttempts != 2 || stats.TransactionCommitFailures != 1 ||
+		stats.TransactionCommitDurationNanosTotal == 0 || stats.LastTransactionCommitAt.IsZero() {
+		t.Fatalf("transaction commit metrics=%+v err=%v", stats, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = Open(path, key)
+	if err != nil {
+		t.Fatal("reopen store:", err)
+	}
+	defer store.Close()
+	reopened, err := store.Stats()
+	if err != nil || reopened.TransactionCommitAttempts != 0 || reopened.TransactionCommitFailures != 0 ||
+		reopened.TransactionCommitDurationNanosTotal != 0 || !reopened.LastTransactionCommitAt.IsZero() {
+		t.Fatalf("transaction commit metrics persisted across process boundary: %+v err=%v", reopened, err)
+	}
+}
+
 func TestActiveCompactPreservesValuesAndReceiptsAcrossReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "active.wal")
 	key := testKey()

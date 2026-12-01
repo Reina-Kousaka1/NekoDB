@@ -452,6 +452,9 @@ func (c *Client) RuntimeMetrics(ctx context.Context, requestID string) (v1.Runti
 		metrics.CommandDurationNanosTotal > metrics.RequestDurationNanosTotal || metrics.Goroutines < 1 ||
 		metrics.StorageBytes < 0 || metrics.MaxStorageBytes < 1 || metrics.StorageBytes > metrics.MaxStorageBytes ||
 		metrics.WALBytes < 0 || metrics.MaxWALBytes < 0 || metrics.WALBytes > metrics.MaxWALBytes ||
+		metrics.TransactionCommitFailures > metrics.TransactionCommitAttempts ||
+		(metrics.TransactionCommitAttempts == 0 && metrics.LastTransactionCommitAt != nil) ||
+		(metrics.TransactionCommitAttempts > metrics.TransactionCommitFailures && metrics.LastTransactionCommitAt == nil) ||
 		metrics.CompactionFailures > metrics.CompactionAttempts ||
 		(metrics.CompactionAttempts == 0 && metrics.LastCompactionAt != nil) ||
 		(metrics.CompactionAttempts > metrics.CompactionFailures && metrics.LastCompactionAt == nil) {

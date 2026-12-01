@@ -434,13 +434,17 @@ The `metrics` operation is process-local and aggregate-only. It reports
 completed request and command counts with accumulated durations, accepted and
 active connections, the durable store sequence, current and maximum storage
 and WAL bytes, successful and failed compaction attempts with accumulated
-duration and the last successful compaction time, uptime, Go heap allocation
-and system bytes, goroutine count, and GC count. Compaction metrics reset when
-the process reopens the store; they are not persisted. It has no per-principal
-or per-namespace labels. The metrics request is recorded after its response, so
-it does not appear in its own snapshot. These counters are not a durable audit
-log or a latency histogram. `controller` and `read-only` principals may call it
-only when explicitly granted.
+duration and the last successful compaction time, serialized transaction
+commit attempts and failures with accumulated duration and the last successful
+commit time, uptime, Go heap allocation and system bytes, goroutine count, and
+GC count. Transaction commit counters include idempotent replays that reach the
+serialized commit path; invalid requests rejected earlier are not counted.
+Transaction and compaction metrics reset when the process reopens the store;
+they are not persisted. It has no per-principal or per-namespace labels. The
+metrics request is recorded after its response, so it does not appear in its
+own snapshot. These counters are not a durable audit log or a latency
+histogram. `controller` and `read-only` principals may call it only when
+explicitly granted.
 
 ## Certificate lifecycle and remaining boundaries
 

@@ -1105,6 +1105,8 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		runtimeMetrics.CommandExecutionsTotal == 0 || runtimeMetrics.TransactionsCommitted == 0 ||
 		runtimeMetrics.StorageBytes <= 0 || runtimeMetrics.MaxStorageBytes <= runtimeMetrics.StorageBytes ||
 		runtimeMetrics.WALBytes < 0 || runtimeMetrics.MaxWALBytes <= 0 || runtimeMetrics.WALBytes > runtimeMetrics.MaxWALBytes ||
+		runtimeMetrics.TransactionCommitAttempts == 0 || runtimeMetrics.TransactionCommitFailures > runtimeMetrics.TransactionCommitAttempts ||
+		runtimeMetrics.TransactionCommitDurationNanosTotal == 0 || runtimeMetrics.LastTransactionCommitAt == nil ||
 		runtimeMetrics.CompactionFailures > runtimeMetrics.CompactionAttempts ||
 		(runtimeMetrics.CompactionAttempts > runtimeMetrics.CompactionFailures && runtimeMetrics.LastCompactionAt == nil) ||
 		runtimeMetrics.HeapAllocBytes == 0 || runtimeMetrics.Goroutines < 1 {

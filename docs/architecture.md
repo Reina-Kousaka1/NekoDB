@@ -281,8 +281,9 @@ zero WAL bytes before its next committed transaction. Protocol v1 `stats`
 continues to expose its existing storage fields. Its separate, explicitly
 granted `metrics` operation reports aggregate process counters, command and
 request durations, connections, store sequence, current and maximum total-store
-and WAL bytes, compaction attempts/failures/duration/last success, and Go heap
-usage without identity labels or stored content. Compaction counters are
+and WAL bytes, transaction commit attempts/failures/duration/last success,
+compaction attempts/failures/duration/last success, and Go heap usage without
+identity labels or stored content. Transaction and compaction counters are
 process-local and reset when a process opens the store. The snapshot is
 in-memory and resets on restart; it is neither an audit log nor a latency
 histogram.

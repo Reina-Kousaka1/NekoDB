@@ -96,7 +96,7 @@ separate wallet reconciliation command.
 `nekodb-admin rebuild-indexes --source <stopped-store> --output <new-generation>` repairs declared document indexes on an isolated checkpoint, verifies the complete result, and publishes only a new generation; it never rewrites the source. Rebuilds that exceed the per-collection 256-mutation atomic limit fail without publishing. See [`docs/documents.md`](docs/documents.md).
 The authenticated protocol also provides an explicitly granted `metrics`
 operation for aggregate process, request, command, connection, memory, storage,
-WAL, and compaction counters, and `capabilities` discovery for a
+WAL, transaction commit, and compaction counters, and `capabilities` discovery for a
 principal's role-filtered grants without revealing namespace names; see
 [`docs/network-protocol-v1.md`](docs/network-protocol-v1.md).
 Purchase definitions load a strict JSON catalog with `--products-file`
