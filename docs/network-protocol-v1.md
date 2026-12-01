@@ -20,6 +20,12 @@ It is an early development protocol, not a stable compatibility promise.
 
 The official client reuses up to four idle authenticated connections by
 default; `MaxIdleConnections` can set a smaller or larger bound (maximum 64).
+It also limits active requests to 32 by default; `MaxConcurrentRequests` can
+set a smaller or larger bound (maximum 256). Calls above that limit fail fast
+with `client.ErrClientBusy` before a connection is opened or request bytes are
+sent. They may be retried by the caller because the operation was not
+submitted; retries after any transport error still require the same
+idempotency key for mutations because the commit outcome may be unknown.
 Call `Client.Close` during application shutdown to close idle sockets. Active
 requests finish normally and their connections are discarded if the client is
 closed before they return. A stale pooled connection can fail a request; the

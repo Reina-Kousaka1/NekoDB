@@ -26,10 +26,12 @@ import (
 )
 
 const (
-	maxServerCAPEM          = 1 << 20
-	maxServerCARoots        = 128
-	maxClientCertificatePEM = 64 << 10
-	maxClientPrivateKeyPEM  = 64 << 10
+	maxServerCAPEM               = 1 << 20
+	maxServerCARoots             = 128
+	maxClientCertificatePEM      = 64 << 10
+	maxClientPrivateKeyPEM       = 64 << 10
+	defaultMaxConcurrentRequests = 32
+	maxConcurrentRequests        = 256
 )
 
 var applicationIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
@@ -37,7 +39,11 @@ var capabilityOperationPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
 var marketplaceListingPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var marketplaceCursorPattern = regexp.MustCompile(`^[0-9]{1,13}:[a-f0-9]{64}$`)
 
-var ErrTLSIdentityChanged = errors.New("NekoDB client TLS identity changed during connection setup; retry with the same idempotency key")
+var (
+	ErrTLSIdentityChanged = errors.New("NekoDB client TLS identity changed during connection setup; retry with the same idempotency key")
+	// ErrClientBusy means the request was rejected before opening a connection.
+	ErrClientBusy = errors.New("NekoDB client concurrency limit reached; request was not sent")
+)
 
 type Config struct {
 	Address    string
@@ -49,6 +55,10 @@ type Config struct {
 	// MaxIdleConnections bounds reusable authenticated connections. Zero selects
 	// the default of four; values above 64 are rejected.
 	MaxIdleConnections int
+	// MaxConcurrentRequests bounds requests that may be active at once. Zero
+	// selects the default of 32; values above 256 are rejected. Excess requests
+	// fail immediately with ErrClientBusy before any bytes are sent.
+	MaxConcurrentRequests int
 }
 
 type Client struct {
@@ -60,6 +70,7 @@ type Client struct {
 	idle          []pooledConnection
 	tlsGeneration uint64
 	maxIdle       int
+	requestSlots  chan struct{}
 	closed        bool
 }
 
@@ -70,19 +81,25 @@ type pooledConnection struct {
 
 func New(cfg Config) (*Client, error) {
 	if cfg.Address == "" || cfg.ServerName == "" || cfg.CAFile == "" || cfg.ClientCert == "" ||
-		cfg.ClientKey == "" || cfg.Timeout <= 0 || cfg.Timeout > 2*time.Minute || cfg.MaxIdleConnections < 0 || cfg.MaxIdleConnections > 64 {
+		cfg.ClientKey == "" || cfg.Timeout <= 0 || cfg.Timeout > 2*time.Minute || cfg.MaxIdleConnections < 0 || cfg.MaxIdleConnections > 64 ||
+		cfg.MaxConcurrentRequests < 0 || cfg.MaxConcurrentRequests > maxConcurrentRequests {
 		return nil, errors.New("invalid NekoDB client configuration")
 	}
 	maxIdle := cfg.MaxIdleConnections
 	if maxIdle == 0 {
 		maxIdle = 4
 	}
+	maxConcurrent := cfg.MaxConcurrentRequests
+	if maxConcurrent == 0 {
+		maxConcurrent = defaultMaxConcurrentRequests
+	}
 	tlsConfig, err := loadTLSConfig(cfg.ServerName, cfg.CAFile, cfg.ClientCert, cfg.ClientKey)
 	if err != nil {
 		return nil, err
 	}
 	return &Client{address: cfg.Address, serverName: cfg.ServerName, timeout: cfg.Timeout, maxIdle: maxIdle,
-		tls: tlsConfig, tlsGeneration: 1}, nil
+		requestSlots: make(chan struct{}, maxConcurrent),
+		tls:          tlsConfig, tlsGeneration: 1}, nil
 }
 
 // ReloadTLS validates and atomically installs a new server trust bundle and
@@ -215,6 +232,13 @@ func (c *Client) Do(ctx context.Context, request v1.Request) (v1.Response, error
 	if c == nil || ctx == nil || v1.ValidateRequest(request) != nil {
 		return v1.Response{}, v1.ErrInvalidFrame
 	}
+	if err := ctx.Err(); err != nil {
+		return v1.Response{}, err
+	}
+	if err := c.reserveRequest(); err != nil {
+		return v1.Response{}, err
+	}
+	defer c.releaseRequest()
 	dialCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	conn, generation, err := c.acquire(dialCtx)
@@ -250,6 +274,32 @@ func (c *Client) Do(ctx context.Context, request v1.Request) (v1.Response, error
 	}
 	reusable = true
 	return response, nil
+}
+
+func (c *Client) reserveRequest() error {
+	c.mu.Lock()
+	closed := c.closed
+	c.mu.Unlock()
+	if closed {
+		return errors.New("NekoDB client is closed")
+	}
+	select {
+	case c.requestSlots <- struct{}{}:
+	default:
+		return ErrClientBusy
+	}
+	c.mu.Lock()
+	closed = c.closed
+	c.mu.Unlock()
+	if closed {
+		c.releaseRequest()
+		return errors.New("NekoDB client is closed")
+	}
+	return nil
+}
+
+func (c *Client) releaseRequest() {
+	<-c.requestSlots
 }
 
 func (c *Client) acquire(ctx context.Context) (net.Conn, uint64, error) {
