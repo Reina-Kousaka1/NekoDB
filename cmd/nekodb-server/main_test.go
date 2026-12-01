@@ -22,6 +22,7 @@ import (
 
 	"github.com/Reina-Kousaka1/NekoDB/client"
 	"github.com/Reina-Kousaka1/NekoDB/internal/keyconfig"
+	"github.com/Reina-Kousaka1/NekoDB/internal/securefile"
 	protocol "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 	"github.com/Reina-Kousaka1/NekoDB/server"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
@@ -47,7 +48,7 @@ func TestConfiguredDaemonLifecycleUsesAuthenticatedProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 	masterKey := make([]byte, 32)
-	if err := os.WriteFile(filepath.Join(keyringDirectory, "runtime-1.key"), masterKey, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(filepath.Join(keyringDirectory, "runtime-1.key"), masterKey); err != nil {
 		t.Fatal(err)
 	}
 	policyPath := filepath.Join(dir, "principals.json")
@@ -185,7 +186,10 @@ func TestConfiguredDaemonLifecycleUsesAuthenticatedProtocol(t *testing.T) {
 	if err := os.WriteFile(serverCert, rotatedCertPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(serverKey, rotatedKeyPEM, 0o600); err != nil {
+	if err := os.Remove(serverKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := securefile.WritePrivateNew(serverKey, rotatedKeyPEM); err != nil {
 		t.Fatal(err)
 	}
 	clear(rotatedKeyPEM)
@@ -274,7 +278,7 @@ func TestStorageKeyMaterialSelectsAuthenticatedKeyForBackup(t *testing.T) {
 	newKey := make([]byte, 32)
 	newKey[0] = 9
 	for name, key := range map[string][]byte{"old.key": oldKey, "new.key": newKey} {
-		if err := os.WriteFile(filepath.Join(directory, name), key, 0o600); err != nil {
+		if err := securefile.WritePrivateNew(filepath.Join(directory, name), key); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -377,7 +381,14 @@ func writeTestLeaf(t *testing.T, dir, name string, ca *x509.Certificate, caKey *
 
 func writePEM(t *testing.T, path, kind string, der []byte) {
 	t.Helper()
-	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der}), 0o600); err != nil {
+	data := pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der})
+	var err error
+	if kind == "PRIVATE KEY" {
+		err = securefile.WritePrivateNew(path, data)
+	} else {
+		err = os.WriteFile(path, data, 0o600)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 }
@@ -478,7 +489,7 @@ func TestScheduledBackupCreatesIndependentRestorableCompactGeneration(t *testing
 	}
 	key := []byte("0123456789abcdef0123456789abcdef")
 	keyPath := filepath.Join(root, "master.key")
-	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(keyPath, key); err != nil {
 		t.Fatal(err)
 	}
 	store, err := storage.Open(dataPath, key)
@@ -559,7 +570,7 @@ func TestScheduledBackupCanPublishInitialEmptyStoreGeneration(t *testing.T) {
 	}
 	key := []byte("abcdefghijklmnopqrstuvwxyz123456")
 	keyPath := filepath.Join(root, "master.key")
-	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(keyPath, key); err != nil {
 		t.Fatal(err)
 	}
 	store, err := storage.Open(dataPath, key)

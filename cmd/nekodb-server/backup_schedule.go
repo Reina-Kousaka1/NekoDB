@@ -139,7 +139,7 @@ func createScheduledBackup(store *storage.Store, cfg backupScheduleConfig, logge
 		masterKey := append([]byte(nil), cfg.masterKey...)
 		if len(masterKey) == 0 {
 			var err error
-			masterKey, err = securefile.ReadBounded(cfg.keyFile, 32)
+			masterKey, err = securefile.ReadPrivate(cfg.keyFile, 32)
 			if err != nil || len(masterKey) != 32 {
 				clear(masterKey)
 				return errors.New("configured backup key is unavailable")

@@ -1,9 +1,10 @@
 package keyconfig
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/Reina-Kousaka1/NekoDB/internal/securefile"
 )
 
 func TestLoadBoundedKeyring(t *testing.T) {
@@ -11,10 +12,10 @@ func TestLoadBoundedKeyring(t *testing.T) {
 	active := make([]byte, 32)
 	legacy := make([]byte, 32)
 	legacy[0] = 1
-	if err := os.WriteFile(filepath.Join(directory, "active-2.key"), active, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(filepath.Join(directory, "active-2.key"), active); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(directory, "legacy-1.key"), legacy, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(filepath.Join(directory, "legacy-1.key"), legacy); err != nil {
 		t.Fatal(err)
 	}
 	ring, err := Load(directory, "active-2", "legacy-1")
@@ -47,7 +48,7 @@ func TestLoadRejectsInvalidKeyringInputs(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			current := t.TempDir()
-			if err := os.WriteFile(filepath.Join(current, test.filename), test.keyBytes, 0o600); err != nil {
+			if err := securefile.WritePrivateNew(filepath.Join(current, test.filename), test.keyBytes); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := Load(current, test.activeID, test.legacyID); err == nil {

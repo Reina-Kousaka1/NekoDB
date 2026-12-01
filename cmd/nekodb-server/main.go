@@ -263,7 +263,7 @@ func loadConfig() (server.Config, string, storageKeyMaterial, error) {
 	if !filepath.IsAbs(keyPath) {
 		return cfg, "", storageKeyMaterial{}, errors.New("master key file path must be absolute")
 	}
-	masterKey, err := securefile.ReadBounded(keyPath, 32)
+	masterKey, err := securefile.ReadPrivate(keyPath, 32)
 	if err != nil || len(masterKey) != 32 {
 		clear(masterKey)
 		return cfg, "", storageKeyMaterial{}, errors.New("master key file is missing or invalid")

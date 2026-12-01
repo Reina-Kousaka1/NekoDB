@@ -131,7 +131,7 @@ func loadTLSConfig(serverName, caFile, clientCertFile, clientKeyFile string) (*t
 	if err != nil {
 		return nil, errors.New("unable to load NekoDB client certificate")
 	}
-	privateKeyPEM, err := securefile.ReadBounded(clientKeyFile, maxClientPrivateKeyPEM)
+	privateKeyPEM, err := securefile.ReadPrivate(clientKeyFile, maxClientPrivateKeyPEM)
 	if err != nil {
 		clear(certificatePEM)
 		return nil, errors.New("unable to load NekoDB client certificate")

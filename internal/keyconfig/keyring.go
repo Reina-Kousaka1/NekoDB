@@ -46,7 +46,7 @@ func Load(directory, activeID, legacyID string) (*storage.Keyring, error) {
 		if _, duplicate := keys[id]; duplicate {
 			return nil, errors.New("keyring contains a duplicate key ID")
 		}
-		key, readErr := securefile.ReadBounded(filepath.Join(directory, name), 32)
+		key, readErr := securefile.ReadPrivate(filepath.Join(directory, name), 32)
 		if readErr != nil || len(key) != 32 {
 			clear(key)
 			return nil, errors.New("keyring contains a missing or invalid key file")

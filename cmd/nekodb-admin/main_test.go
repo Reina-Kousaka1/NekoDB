@@ -15,6 +15,7 @@ import (
 	"github.com/Reina-Kousaka1/NekoDB/command"
 	"github.com/Reina-Kousaka1/NekoDB/document"
 	"github.com/Reina-Kousaka1/NekoDB/economy"
+	"github.com/Reina-Kousaka1/NekoDB/internal/securefile"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
 
@@ -22,7 +23,7 @@ func TestOfflineIndexRebuildPublishesVerifiedGenerationAndRetainsSource(t *testi
 	root := t.TempDir()
 	key := []byte("0123456789abcdef0123456789abcdef")
 	keyPath := filepath.Join(root, "test.key")
-	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(keyPath, key); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
@@ -149,7 +150,7 @@ func TestOfflineIndexRebuildRejectsOversizedCandidateWithoutPublishing(t *testin
 	root := t.TempDir()
 	key := []byte("0123456789abcdef0123456789abcdef")
 	keyPath := filepath.Join(root, "test.key")
-	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(keyPath, key); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
@@ -207,7 +208,7 @@ func TestOfflineStoreVerificationChecksIndexesWithoutMutation(t *testing.T) {
 	root := t.TempDir()
 	key := []byte("0123456789abcdef0123456789abcdef")
 	keyPath := filepath.Join(root, "test.key")
-	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(keyPath, key); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
@@ -288,7 +289,7 @@ func TestOfflineStoreVerificationRequiresExistingLockSidecar(t *testing.T) {
 	root := t.TempDir()
 	key := []byte("0123456789abcdef0123456789abcdef")
 	keyPath := filepath.Join(root, "test.key")
-	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(keyPath, key); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
@@ -312,7 +313,7 @@ func TestKeyringCheckVerifiesStoreReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := []byte("0123456789abcdef0123456789abcdef")
-	if err := os.WriteFile(filepath.Join(keyDirectory, "admin-check-1.key"), key, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(filepath.Join(keyDirectory, "admin-check-1.key"), key); err != nil {
 		t.Fatal(err)
 	}
 	ring, err := storage.NewKeyring("admin-check-1", map[string][]byte{"admin-check-1": key}, "")
@@ -377,7 +378,7 @@ func TestKeyringBackupSetUsesTheStoreKeyID(t *testing.T) {
 	oldKey := []byte("0123456789abcdef0123456789abcdef")
 	activeKey := []byte("abcdef0123456789abcdef0123456789")
 	for name, key := range map[string][]byte{"old-1.key": oldKey, "active-2.key": activeKey} {
-		if err := os.WriteFile(filepath.Join(keyDirectory, name), key, 0o600); err != nil {
+		if err := securefile.WritePrivateNew(filepath.Join(keyDirectory, name), key); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -449,7 +450,7 @@ func TestKeyringRestoreSelectsEmbeddedKeyAndPreservesIdempotency(t *testing.T) {
 	oldKey := []byte("0123456789abcdef0123456789abcdef")
 	activeKey := []byte("abcdef0123456789abcdef0123456789")
 	for name, key := range map[string][]byte{"old-1.key": oldKey, "active-2.key": activeKey} {
-		if err := os.WriteFile(filepath.Join(keyDirectory, name), key, 0o600); err != nil {
+		if err := securefile.WritePrivateNew(filepath.Join(keyDirectory, name), key); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -528,12 +529,12 @@ func TestKeyringRekeyUsesAuthenticatedSourceAndConfiguredReplacement(t *testing.
 	activeKey := []byte("abcdef0123456789abcdef0123456789")
 	newKey := []byte("fedcba9876543210fedcba9876543210")
 	for name, key := range map[string][]byte{"old-1.key": oldKey, "active-2.key": activeKey, "new-3.key": newKey} {
-		if err := os.WriteFile(filepath.Join(keyDirectory, name), key, 0o600); err != nil {
+		if err := securefile.WritePrivateNew(filepath.Join(keyDirectory, name), key); err != nil {
 			t.Fatal(err)
 		}
 	}
 	newKeyPath := filepath.Join(root, "replacement.key")
-	if err := os.WriteFile(newKeyPath, newKey, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(newKeyPath, newKey); err != nil {
 		t.Fatal(err)
 	}
 	oldRing, err := storage.NewKeyring("old-1", map[string][]byte{"old-1": oldKey}, "")
@@ -631,7 +632,7 @@ func TestKeyringRotateReplacesStoppedStoreAndKeepsVerifiedRollback(t *testing.T)
 	oldKey := []byte("0123456789abcdef0123456789abcdef")
 	newKey := []byte("fedcba9876543210fedcba9876543210")
 	for name, key := range map[string][]byte{"old-1.key": oldKey, "new-2.key": newKey} {
-		if err := os.WriteFile(filepath.Join(keyDirectory, name), key, 0o600); err != nil {
+		if err := securefile.WritePrivateNew(filepath.Join(keyDirectory, name), key); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -727,7 +728,7 @@ func TestKeyringRotateFailsClosedWhileStoreIsOpen(t *testing.T) {
 	oldKey := []byte("0123456789abcdef0123456789abcdef")
 	newKey := []byte("fedcba9876543210fedcba9876543210")
 	for name, key := range map[string][]byte{"old-1.key": oldKey, "new-2.key": newKey} {
-		if err := os.WriteFile(filepath.Join(keyDirectory, name), key, 0o600); err != nil {
+		if err := securefile.WritePrivateNew(filepath.Join(keyDirectory, name), key); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -816,7 +817,7 @@ func TestOfflineEconomyReconciliationCommand(t *testing.T) {
 	root := t.TempDir()
 	key := []byte("0123456789abcdef0123456789abcdef")
 	keyPath := filepath.Join(root, "test.key")
-	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(keyPath, key); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
@@ -849,7 +850,7 @@ func TestOfflineEconomyExportImportPreservesLedgerAndIdempotencyWithoutSource(t 
 	root := t.TempDir()
 	key := []byte("0123456789abcdef0123456789abcdef")
 	keyPath := filepath.Join(root, "test.key")
-	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(keyPath, key); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
@@ -945,7 +946,7 @@ func TestActiveCompactCommand(t *testing.T) {
 	root := t.TempDir()
 	key := []byte("0123456789abcdef0123456789abcdef")
 	keyPath := filepath.Join(root, "test.key")
-	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(keyPath, key); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
@@ -982,7 +983,7 @@ func TestActiveCompactCommand(t *testing.T) {
 func TestActiveCompactRejectsMissingStoreWithoutCreatingIt(t *testing.T) {
 	root := t.TempDir()
 	keyPath := filepath.Join(root, "test.key")
-	if err := os.WriteFile(keyPath, []byte("0123456789abcdef0123456789abcdef"), 0o600); err != nil {
+	if err := securefile.WritePrivateNew(keyPath, []byte("0123456789abcdef0123456789abcdef")); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
@@ -1002,7 +1003,7 @@ func TestOfflineBackupVerifyAndRestoreCommands(t *testing.T) {
 		t.Fatalf("test key length=%d", len(key))
 	}
 	keyPath := filepath.Join(root, "test.key")
-	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(keyPath, key); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
@@ -1090,7 +1091,7 @@ func TestOfflineBackupSetCommandCreatesVerifiedGeneration(t *testing.T) {
 	root := t.TempDir()
 	key := []byte("0123456789abcdef0123456789abcdef")
 	keyPath := filepath.Join(root, "test.key")
-	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(keyPath, key); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
@@ -1139,7 +1140,7 @@ func TestOfflineBackupSetCommandCreatesVerifiedGeneration(t *testing.T) {
 
 func TestBackupCommandDoesNotCreateMissingSource(t *testing.T) {
 	keyPath := filepath.Join(t.TempDir(), "test.key")
-	if err := os.WriteFile(keyPath, make([]byte, 32), 0o600); err != nil {
+	if err := securefile.WritePrivateNew(keyPath, make([]byte, 32)); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
@@ -1158,7 +1159,7 @@ func TestOfflineStatsReportsBoundedCountersWithoutStoreContents(t *testing.T) {
 	root := t.TempDir()
 	key := []byte("0123456789abcdef0123456789abcdef")
 	keyPath := filepath.Join(root, "test.key")
-	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(keyPath, key); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
@@ -1195,7 +1196,7 @@ func TestOfflineTransformationDefinitionRegistration(t *testing.T) {
 	root := t.TempDir()
 	key := []byte("0123456789abcdef0123456789abcdef")
 	keyPath := filepath.Join(root, "test.key")
-	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(keyPath, key); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
@@ -1248,7 +1249,7 @@ func TestOfflinePersonaResponseDefinitionRegistration(t *testing.T) {
 	root := t.TempDir()
 	key := []byte("0123456789abcdef0123456789abcdef")
 	keyPath := filepath.Join(root, "test.key")
-	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(keyPath, key); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
@@ -1290,7 +1291,7 @@ func TestOfflinePersonaResponseDefinitionRegistration(t *testing.T) {
 func TestOfflineStatsRejectsMissingAndSymlinkTargets(t *testing.T) {
 	root := t.TempDir()
 	keyPath := filepath.Join(root, "test.key")
-	if err := os.WriteFile(keyPath, make([]byte, 32), 0o600); err != nil {
+	if err := securefile.WritePrivateNew(keyPath, make([]byte, 32)); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
@@ -1314,7 +1315,7 @@ func TestOfflineCheckpointCommandPublishesVerifiedReopenableStore(t *testing.T) 
 	root := t.TempDir()
 	key := []byte("0123456789abcdef0123456789abcdef")
 	keyPath := filepath.Join(root, "test.key")
-	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(keyPath, key); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
@@ -1366,10 +1367,10 @@ func TestOfflineRekeyPublishesNewGenerationAndRetainsSource(t *testing.T) {
 	newKey := []byte("abcdef0123456789abcdef0123456789")
 	oldKeyPath := filepath.Join(root, "old.key")
 	newKeyPath := filepath.Join(root, "new.key")
-	if err := os.WriteFile(oldKeyPath, oldKey, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(oldKeyPath, oldKey); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(newKeyPath, newKey, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(newKeyPath, newKey); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NEKODB_MASTER_KEY_FILE", oldKeyPath)
@@ -1457,7 +1458,7 @@ func TestOfflineRekeyPublishesNewGenerationAndRetainsSource(t *testing.T) {
 func TestOfflineRekeyRejectsTheCurrentKeyAsReplacement(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "key")
 	key := []byte("0123456789abcdef0123456789abcdef")
-	if err := os.WriteFile(path, key, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(path, key); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NEKODB_MASTER_KEY_FILE", path)
@@ -1473,7 +1474,7 @@ func TestOfflineCommandDefinitionRegistrationIsVersionedAndDurable(t *testing.T)
 	root := t.TempDir()
 	key := []byte("0123456789abcdef0123456789abcdef")
 	keyPath := filepath.Join(root, "test.key")
-	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(keyPath, key); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
@@ -1547,7 +1548,7 @@ func TestOfflineCommandBundleRegistrationIsAtomicAndReplaySafe(t *testing.T) {
 	root := t.TempDir()
 	key := []byte("0123456789abcdef0123456789abcdef")
 	keyPath := filepath.Join(root, "test.key")
-	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(keyPath, key); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
@@ -1644,7 +1645,7 @@ func TestCommandDefinitionBundleReaderRejectsUnknownFieldsAndOversize(t *testing
 func TestOfflinePurchaseCatalogRegistrationIsValidatedAndDurable(t *testing.T) {
 	root := t.TempDir()
 	keyPath := filepath.Join(root, "test.key")
-	if err := os.WriteFile(keyPath, []byte("0123456789abcdef0123456789abcdef"), 0o600); err != nil {
+	if err := securefile.WritePrivateNew(keyPath, []byte("0123456789abcdef0123456789abcdef")); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
@@ -1692,7 +1693,7 @@ func TestCommandRegistersCanonicalMarketplaceDefinition(t *testing.T) {
 	root := t.TempDir()
 	keyPath := filepath.Join(root, "test.key")
 	const key = "0123456789abcdef0123456789abcdef"
-	if err := os.WriteFile(keyPath, []byte(key), 0o600); err != nil {
+	if err := securefile.WritePrivateNew(keyPath, []byte(key)); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)

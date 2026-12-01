@@ -1080,7 +1080,7 @@ func readMasterKey(path string) ([]byte, error) {
 	if path == "" {
 		return nil, errors.New("missing key path")
 	}
-	key, err := securefile.ReadBounded(path, 32)
+	key, err := securefile.ReadPrivate(path, 32)
 	if err != nil || len(key) != 32 {
 		clear(key)
 		return nil, errors.New("invalid key file")

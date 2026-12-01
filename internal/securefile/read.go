@@ -5,6 +5,7 @@ package securefile
 import (
 	"errors"
 	"io"
+	"os"
 )
 
 // ErrInvalidFile indicates that a path is not a readable regular file within
@@ -22,14 +23,34 @@ var ErrPublicationUnknown = errors.New("private file publication durability is u
 // ReadBounded reads at most maxBytes from a regular file. It rejects symbolic
 // links, non-regular files, and content that exceeds the caller's limit.
 func ReadBounded(path string, maxBytes int64) ([]byte, error) {
-	if path == "" || maxBytes < 1 || maxBytes == int64(^uint64(0)>>1) {
-		return nil, ErrInvalidFile
-	}
 	file, err := openRegularNoFollow(path)
 	if err != nil {
 		return nil, ErrInvalidFile
 	}
 	defer file.Close()
+	return readBoundedFile(file, maxBytes)
+}
+
+// ReadPrivate reads a bounded regular file only when its permissions restrict
+// access to the current account. Unix checks reject group/other access;
+// Windows checks require a protected DACL granting access only to the current
+// user. It is intended for master keys and private keys, not public settings.
+func ReadPrivate(path string, maxBytes int64) ([]byte, error) {
+	file, err := openRegularNoFollow(path)
+	if err != nil {
+		return nil, ErrInvalidFile
+	}
+	defer file.Close()
+	if err := checkPrivateFilePermissions(file); err != nil {
+		return nil, ErrInvalidFile
+	}
+	return readBoundedFile(file, maxBytes)
+}
+
+func readBoundedFile(file *os.File, maxBytes int64) ([]byte, error) {
+	if maxBytes < 1 || maxBytes == int64(^uint64(0)>>1) {
+		return nil, ErrInvalidFile
+	}
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxBytes {
 		return nil, ErrInvalidFile

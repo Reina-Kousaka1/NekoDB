@@ -31,6 +31,31 @@ func TestReadBoundedValidatesSizeAndFileType(t *testing.T) {
 	}
 }
 
+func TestReadPrivateAcceptsPublishedSecretAndRejectsUnprotectedFile(t *testing.T) {
+	dir := t.TempDir()
+	privatePath := filepath.Join(dir, "private.key")
+	if err := WritePrivateNew(privatePath, []byte("synthetic secret")); err != nil {
+		t.Fatal("publish private fixture:", err)
+	}
+	got, err := ReadPrivate(privatePath, 64)
+	if err != nil || string(got) != "synthetic secret" {
+		t.Fatalf("read private file=%q err=%v", got, err)
+	}
+
+	unprotectedPath := filepath.Join(dir, "unprotected.key")
+	if err := os.WriteFile(unprotectedPath, []byte("synthetic secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(unprotectedPath, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := ReadPrivate(unprotectedPath, 64); !errors.Is(err, ErrInvalidFile) || got != nil {
+		t.Fatalf("unprotected file was accepted: data=%q err=%v", got, err)
+	}
+}
+
 func TestReadBoundedRejectsSymlink(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "target")

@@ -149,7 +149,7 @@ func issueLeaf(caCertificatePath, caPrivateKeyPath, certificatePath, privateKeyP
 	if err != nil || !ca.IsCA || !ca.BasicConstraintsValid || ca.KeyUsage&x509.KeyUsageCertSign == 0 {
 		return CertificateInfo{}, errors.New("certificate authority certificate is invalid")
 	}
-	keyPEM, err := securefile.ReadBounded(caPrivateKeyPath, maxPrivateKey)
+	keyPEM, err := securefile.ReadPrivate(caPrivateKeyPath, maxPrivateKey)
 	if err != nil {
 		return CertificateInfo{}, errors.New("unable to read certificate authority private key")
 	}

@@ -267,7 +267,7 @@ func loadTLSState(serverCertFile, serverKeyFile, clientCAFile string, revokedCli
 	if err != nil {
 		return nil, errors.New("unable to load NekoDB server certificate")
 	}
-	privateKeyPEM, err := securefile.ReadBounded(serverKeyFile, maxServerPrivateKeyPEM)
+	privateKeyPEM, err := securefile.ReadPrivate(serverKeyFile, maxServerPrivateKeyPEM)
 	if err != nil {
 		clear(certificatePEM)
 		return nil, errors.New("unable to load NekoDB server certificate")

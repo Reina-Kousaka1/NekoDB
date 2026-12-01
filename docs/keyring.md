@@ -32,6 +32,13 @@ NEKODB_LEGACY_KEY_ID=nekodb-2025-12
 The directory contains files named `<key-id>.key`, each exactly 32 bytes.
 The active ID must have a matching key file. `NEKODB_LEGACY_KEY_ID` is
 optional and is used only for pre-v4 stores without an authenticated key ID.
+Keyring files and all configured master-key, CA private-key, and TLS private-key
+files are read only when their permissions are private to the service account.
+On Unix, group and other permission bits must be clear. On Windows, the file
+must have a protected DACL with a single access grant for the current service
+account; provision the key using `securefile.WritePrivateNew` or an equivalent
+ACL-preserving secret manager. Public certificates and non-secret settings do
+not use this private-file check.
 The daemon chooses the key named by the opened store header, fails closed if
 that key is absent, and uses the same selected key for scheduled backup and
 active-store compaction. It does not log IDs from key filenames or key bytes.

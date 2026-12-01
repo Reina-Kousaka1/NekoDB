@@ -25,6 +25,7 @@ import (
 
 	"github.com/Reina-Kousaka1/NekoDB/client"
 	"github.com/Reina-Kousaka1/NekoDB/command"
+	"github.com/Reina-Kousaka1/NekoDB/internal/securefile"
 	v1 "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
@@ -37,6 +38,8 @@ type testCertificates struct {
 	dir                           string
 	now                           time.Time
 }
+
+var clientCertificateFixtureID atomic.Uint64
 
 func TestCommandRegistrationPreservesCatalogRotationFields(t *testing.T) {
 	rotation := commandRotation(&v1.CatalogRotation{IntervalMS: 86_400_000, Count: 4})
@@ -104,7 +107,8 @@ func makeCertificates(t *testing.T, appID string) testCertificates {
 
 func makeClientCertificate(t *testing.T, certs testCertificates, appID string) (string, string) {
 	t.Helper()
-	return issueLeaf(t, certs.dir, "client-"+appID, certs.caCertificate, certs.caKey, certs.now, func(c *x509.Certificate) {
+	name := "client-" + appID + "-" + strconv.FormatUint(clientCertificateFixtureID.Add(1), 10)
+	return issueLeaf(t, certs.dir, name, certs.caCertificate, certs.caKey, certs.now, func(c *x509.Certificate) {
 		identity, err := URIForApplication(appID)
 		if err != nil {
 			t.Fatal(err)
@@ -139,7 +143,7 @@ func issueLeaf(t *testing.T, dir, name string, ca *x509.Certificate, caKey *ecds
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+	if err := securefile.WritePrivateNew(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})); err != nil {
 		t.Fatal(err)
 	}
 	return certPath, keyPath
