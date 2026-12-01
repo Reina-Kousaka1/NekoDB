@@ -751,7 +751,8 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		duplicate, err := s.commands.PutDefinition(req.TargetApplicationID, req.Namespace, command.Definition{
 			Name: definition.Name, Version: definition.Version, Kind: definition.Kind, Enabled: definition.Enabled,
 			DailyReward: definition.DailyReward, RewardAmount: definition.RewardAmount, CooldownMS: definition.CooldownMS,
-			Products: commandProducts(definition.Products), CalendarCommand: definition.CalendarCommand, Calendar: commandCalendar(definition.Calendar),
+			Products: commandProducts(definition.Products), Rotation: commandRotation(definition.Rotation),
+			CalendarCommand: definition.CalendarCommand, Calendar: commandCalendar(definition.Calendar),
 			Transformations: commandTransformations(definition.Transformations), ResponseVariants: commandPersonaResponseVariants(definition.ResponseVariants),
 			CareerSwitchCooldownMS: definition.CareerSwitchCooldownMS, Careers: commandCareers(definition.Careers),
 			TranscriptRetentionMS: definition.TranscriptRetentionMS,
@@ -2047,9 +2048,16 @@ func commandProducts(products []v1.CatalogProduct) []command.Product {
 		}
 		result[i] = command.Product{ID: product.ID, Name: product.Name, Price: product.Price, Pricing: pricing, StockLimit: product.StockLimit,
 			CollectionID: product.CollectionID, Slot: product.Slot, Category: product.Category, NailDesign: product.NailDesign,
-			PreviewURL: product.PreviewURL}
+			PreviewURL: product.PreviewURL, RotationWeight: product.RotationWeight}
 	}
 	return result
+}
+
+func commandRotation(rotation *v1.CatalogRotation) *command.CatalogRotation {
+	if rotation == nil {
+		return nil
+	}
+	return &command.CatalogRotation{IntervalMS: rotation.IntervalMS, Count: rotation.Count}
 }
 
 func commandCalendar(calendar *v1.FashionCalendar) *command.FashionCalendar {

@@ -179,6 +179,7 @@ type CommandDefinition struct {
 	RewardAmount           int64                    `json:"reward_amount,omitempty"`
 	CooldownMS             int64                    `json:"cooldown_ms,omitempty"`
 	Products               []CatalogProduct         `json:"products,omitempty"`
+	Rotation               *CatalogRotation         `json:"rotation,omitempty"`
 	CalendarCommand        string                   `json:"calendar_command,omitempty"`
 	Calendar               *FashionCalendar         `json:"calendar,omitempty"`
 	Transformations        []TransformationVariant  `json:"transformations,omitempty"`
@@ -187,6 +188,14 @@ type CommandDefinition struct {
 	SocialCooldownMS       int64                    `json:"social_cooldown_ms,omitempty"`
 	CareerSwitchCooldownMS int64                    `json:"career_switch_cooldown_ms,omitempty"`
 	Careers                []CareerTrack            `json:"careers,omitempty"`
+}
+
+// CatalogRotation selects a stable, weighted subset of a purchase catalog for
+// each fixed UTC interval. The selection is deterministic for the definition,
+// application, namespace, guild, and interval.
+type CatalogRotation struct {
+	IntervalMS int64 `json:"interval_ms"`
+	Count      int   `json:"count"`
 }
 
 // CareerTrack is a bounded career path accepted by the typed command engine.
@@ -307,6 +316,7 @@ type CatalogProduct struct {
 	Category       string      `json:"category,omitempty"`
 	NailDesign     *NailDesign `json:"nail_design,omitempty"`
 	PreviewURL     string      `json:"preview_url,omitempty"`
+	RotationWeight uint16      `json:"rotation_weight,omitempty"`
 }
 
 // ValidCatalogPreviewURL accepts an optional HTTPS link for catalog

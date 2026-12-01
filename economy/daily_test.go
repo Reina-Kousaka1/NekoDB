@@ -841,6 +841,58 @@ func TestRefundIsAtomicGuildScopedAndIdempotentAcrossRestart(t *testing.T) {
 	}
 }
 
+func TestRotatingCatalogStockResetsByGenerationAndOldRefundCannotInflateCurrentStock(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "rotation-stock.wal")
+	store, engine := openTestEngine(t, path, &now)
+	if _, err := engine.ClaimDaily("guild-1", "user-1", "rotation-seed"); err != nil {
+		t.Fatal(err)
+	}
+	config := PurchaseConfig{ItemID: "limited-bow", Name: "Limited Bow", Price: 20, StockLimit: 1,
+		DefinitionVersion: 1, StockScope: "rotation-v1-p100"}
+	first, err := engine.Purchase("guild-1", "user-1", "period-one", config)
+	if err != nil || first.RemainingStock != 0 || first.StockScope != config.StockScope {
+		t.Fatalf("first rotation purchase=%+v err=%v", first, err)
+	}
+	periodTwo := config
+	periodTwo.StockScope = "rotation-v1-p101"
+	availability, err := engine.CatalogAvailability("guild-1", []PurchaseConfig{periodTwo})
+	if err != nil || len(availability) != 1 || availability[0].Remaining != 1 {
+		t.Fatalf("new-period stock=%+v err=%v", availability, err)
+	}
+	second, err := engine.Purchase("guild-1", "user-1", "period-two", periodTwo)
+	if err != nil || second.RemainingStock != 0 {
+		t.Fatalf("second rotation purchase=%+v err=%v", second, err)
+	}
+	if _, err := engine.Refund("guild-1", "user-1", first.Reference, "refund-period-one"); err != nil {
+		t.Fatal(err)
+	}
+	availability, err = engine.CatalogAvailability("guild-1", []PurchaseConfig{periodTwo})
+	if err != nil || availability[0].Remaining != 0 {
+		t.Fatalf("expired refund changed current stock: %+v err=%v", availability, err)
+	}
+	if _, err := engine.Refund("guild-1", "user-1", second.Reference, "refund-period-two"); err != nil {
+		t.Fatal(err)
+	}
+	availability, err = engine.CatalogAvailability("guild-1", []PurchaseConfig{periodTwo})
+	if err != nil || availability[0].Remaining != 1 {
+		t.Fatalf("current-period refund did not restore stock: %+v err=%v", availability, err)
+	}
+	otherGuild, err := engine.CatalogAvailability("guild-2", []PurchaseConfig{periodTwo})
+	if err != nil || otherGuild[0].Remaining != 1 {
+		t.Fatalf("guild stock leaked: %+v err=%v", otherGuild, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopenedStore, reopened := openTestEngine(t, path, &now)
+	defer reopenedStore.Close()
+	replay, err := reopened.Purchase("guild-1", "user-1", "period-one", periodTwo)
+	if err != nil || !replay.Duplicate || replay.StockScope != config.StockScope || replay.Price != first.Price {
+		t.Fatalf("rotation purchase replay=%+v err=%v", replay, err)
+	}
+}
+
 func firstWithDuplicate(result RefundResult) RefundResult {
 	result.Duplicate = true
 	return result

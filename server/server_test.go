@@ -38,6 +38,17 @@ type testCertificates struct {
 	now                           time.Time
 }
 
+func TestCommandRegistrationPreservesCatalogRotationFields(t *testing.T) {
+	rotation := commandRotation(&v1.CatalogRotation{IntervalMS: 86_400_000, Count: 4})
+	if rotation == nil || rotation.IntervalMS != 86_400_000 || rotation.Count != 4 {
+		t.Fatalf("rotation translation=%+v", rotation)
+	}
+	products := commandProducts([]v1.CatalogProduct{{ID: "moon-bow", Name: "Moon Bow", Price: 25, RotationWeight: 7}})
+	if len(products) != 1 || products[0].RotationWeight != 7 {
+		t.Fatalf("weighted product translation=%+v", products)
+	}
+}
+
 type countingListener struct {
 	net.Listener
 	accepted atomic.Int64

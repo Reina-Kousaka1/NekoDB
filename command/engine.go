@@ -115,6 +115,7 @@ type Definition struct {
 	RewardAmount           int64                    `json:"reward_amount,omitempty"`
 	CooldownMS             int64                    `json:"cooldown_ms,omitempty"`
 	Products               []Product                `json:"products,omitempty"`
+	Rotation               *CatalogRotation         `json:"rotation,omitempty"`
 	CalendarCommand        string                   `json:"calendar_command,omitempty"`
 	Calendar               *FashionCalendar         `json:"calendar,omitempty"`
 	Transformations        []TransformationVariant  `json:"transformations,omitempty"`
@@ -163,16 +164,23 @@ type RewardOutcome struct {
 
 // Product defines a fixed or stock-dependent catalog entry for a purchase command.
 type Product struct {
-	ID           string             `json:"id"`
-	Name         string             `json:"name"`
-	Price        int64              `json:"price"`
-	StockLimit   int64              `json:"stock_limit,omitempty"`
-	Pricing      *economy.PriceRule `json:"pricing,omitempty"`
-	CollectionID string             `json:"collection_id,omitempty"`
-	Slot         string             `json:"slot,omitempty"`
-	Category     string             `json:"category,omitempty"`
-	NailDesign   *v1.NailDesign     `json:"nail_design,omitempty"`
-	PreviewURL   string             `json:"preview_url,omitempty"`
+	ID             string             `json:"id"`
+	Name           string             `json:"name"`
+	Price          int64              `json:"price"`
+	StockLimit     int64              `json:"stock_limit,omitempty"`
+	Pricing        *economy.PriceRule `json:"pricing,omitempty"`
+	CollectionID   string             `json:"collection_id,omitempty"`
+	Slot           string             `json:"slot,omitempty"`
+	Category       string             `json:"category,omitempty"`
+	NailDesign     *v1.NailDesign     `json:"nail_design,omitempty"`
+	PreviewURL     string             `json:"preview_url,omitempty"`
+	RotationWeight uint16             `json:"rotation_weight,omitempty"`
+}
+
+// CatalogRotation configures a deterministic catalog subset for each UTC window.
+type CatalogRotation struct {
+	IntervalMS int64 `json:"interval_ms"`
+	Count      int   `json:"count"`
 }
 
 // TransformationVariant is a safe, data-only cosmetic look choice.
@@ -336,6 +344,16 @@ func ValidateDefinition(definition Definition) error {
 	if definition.Kind != KindModmailTranscript && definition.TranscriptRetentionMS != 0 {
 		return ErrInvalid
 	}
+	if definition.Kind != KindPurchase && definition.Rotation != nil {
+		return ErrInvalid
+	}
+	if definition.Kind != KindPurchase {
+		for _, product := range definition.Products {
+			if product.RotationWeight != 0 {
+				return ErrInvalid
+			}
+		}
+	}
 	if definition.Kind != KindModmailOutbox && definition.DeliveryRetentionMS != 0 {
 		return ErrInvalid
 	}
@@ -449,13 +467,19 @@ func ValidateDefinition(definition Definition) error {
 			return ErrInvalid
 		}
 		seen := make(map[string]struct{}, len(definition.Products))
+		if definition.Rotation != nil && (definition.Rotation.IntervalMS < int64(time.Hour/time.Millisecond) ||
+			definition.Rotation.IntervalMS > int64((7*24*time.Hour)/time.Millisecond) || definition.Rotation.Count < 1 ||
+			definition.Rotation.Count > 30 || definition.Rotation.Count > len(definition.Products)) {
+			return ErrInvalid
+		}
 		hasExclusiveProduct := false
 		for _, product := range definition.Products {
 			if !productID.MatchString(product.ID) || !validProductName(product.Name) ||
 				!economy.ValidatePurchasePricing(product.Price, product.StockLimit, product.Pricing) ||
 				(product.CollectionID != "" && !productID.MatchString(product.CollectionID)) ||
 				product.StockLimit < 0 || product.StockLimit > economy.MaxCatalogStockLimit || product.Slot != "" ||
-				!validProductCategory(product.Category, product.NailDesign) || !v1.ValidCatalogPreviewURL(product.PreviewURL) {
+				!validProductCategory(product.Category, product.NailDesign) || !v1.ValidCatalogPreviewURL(product.PreviewURL) ||
+				(definition.Rotation == nil && product.RotationWeight != 0) || product.RotationWeight > 1000 {
 				return ErrInvalid
 			}
 			if _, exists := seen[product.ID]; exists {
@@ -468,7 +492,7 @@ func ValidateDefinition(definition Definition) error {
 			return ErrInvalid
 		}
 	case KindMarketplace:
-		if definition.CalendarCommand != "" || definition.Calendar != nil || definition.DailyReward != 0 || definition.RewardAmount != 0 ||
+		if definition.Rotation != nil || definition.CalendarCommand != "" || definition.Calendar != nil || definition.DailyReward != 0 || definition.RewardAmount != 0 ||
 			definition.CooldownMS != 0 || len(definition.Products) == 0 || len(definition.Products) > 64 {
 			return ErrInvalid
 		}
@@ -906,6 +930,11 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		activeCollectionID = active.CollectionID
 	}
+	visibleProducts, rotationScope, err := selectCatalogProducts(definition, invocation.ApplicationID, invocation.Namespace,
+		invocation.GuildID, e.now(), activeCollectionID)
+	if err != nil {
+		return Result{}, err
+	}
 	dailyConfig := economy.DailyConfig{Reward: 1, Cooldown: time.Millisecond, DefinitionVersion: definition.Version}
 	if definition.Kind == KindDaily {
 		dailyConfig = economy.DailyConfig{Reward: definition.DailyReward, Cooldown: time.Duration(definition.CooldownMS) * time.Millisecond,
@@ -1190,15 +1219,10 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 			if invocation.IdempotencyKey != "" {
 				return Result{}, ErrInvalid
 			}
-			visibleProducts := make([]Product, 0, len(definition.Products))
 			products := make([]economy.PurchaseConfig, 0, len(definition.Products))
-			for _, product := range definition.Products {
-				if product.CollectionID != "" && product.CollectionID != activeCollectionID {
-					continue
-				}
-				visibleProducts = append(visibleProducts, product)
+			for _, product := range visibleProducts {
 				products = append(products, economy.PurchaseConfig{ItemID: product.ID, Name: product.Name, Price: product.Price,
-					Pricing: product.Pricing, StockLimit: product.StockLimit, DefinitionVersion: definition.Version})
+					Pricing: product.Pricing, StockLimit: product.StockLimit, DefinitionVersion: definition.Version, StockScope: rotationScope})
 			}
 			availability := make([]economy.StockAvailability, 0, len(products))
 			if len(products) > 0 {
@@ -1229,10 +1253,17 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		if selected.ID == "" {
 			return Result{}, economy.ErrItemNotFound
 		}
+		availableNow := false
+		for _, product := range visibleProducts {
+			if product.ID == selected.ID {
+				availableNow = true
+				break
+			}
+		}
 		purchase, err := economyEngine.Purchase(invocation.GuildID, invocation.UserID, invocation.IdempotencyKey,
 			economy.PurchaseConfig{ItemID: selected.ID, Name: selected.Name, Price: selected.Price, Pricing: selected.Pricing,
-				AvailabilityRequired: selected.CollectionID != "", Available: selected.CollectionID == activeCollectionID, StockLimit: selected.StockLimit,
-				DefinitionVersion: definition.Version})
+				AvailabilityRequired: selected.CollectionID != "" || definition.Rotation != nil, Available: availableNow, StockLimit: selected.StockLimit,
+				DefinitionVersion: definition.Version, StockScope: rotationScope})
 		if err != nil {
 			return Result{}, err
 		}

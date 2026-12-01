@@ -160,6 +160,9 @@ type PurchaseConfig struct {
 	AvailabilityRequired bool
 	Available            bool
 	DefinitionVersion    uint64
+	// StockScope isolates limited stock to one catalog rotation generation.
+	// Empty preserves the existing guild-wide stock behavior.
+	StockScope string
 }
 
 // PriceRule adjusts a limited-stock item's price by Step for each prior sale,
@@ -192,6 +195,7 @@ type PurchaseResult struct {
 	Quantity          int64     `json:"quantity"`
 	PurchasedAt       time.Time `json:"purchased_at"`
 	DefinitionVersion uint64    `json:"definition_version,omitempty"`
+	StockScope        string    `json:"stock_scope,omitempty"`
 	Duplicate         bool      `json:"-"`
 }
 
@@ -303,6 +307,7 @@ type inventoryRecord struct {
 type catalogStockRecord struct {
 	ItemID string `json:"item_id"`
 	Sold   int64  `json:"sold"`
+	Scope  string `json:"scope,omitempty"`
 }
 
 // Engine serializes economy operations within this process. NekoDB itself
@@ -733,11 +738,12 @@ func (e *Engine) Purchase(guildID, userID, requestID string, config PurchaseConf
 	if e == nil || e.store == nil || !safeID.MatchString(guildID) || !safeID.MatchString(userID) ||
 		!safeID.MatchString(requestID) || !safeID.MatchString(config.ItemID) || !validProductName(config.Name) ||
 		!validPurchasePricing(config.Price, config.StockLimit, config.Pricing) ||
-		config.StockLimit < 0 || config.StockLimit > MaxCatalogStockLimit || config.DefinitionVersion == 0 {
+		config.StockLimit < 0 || config.StockLimit > MaxCatalogStockLimit || config.DefinitionVersion == 0 ||
+		!safeStockScope(config.StockScope) {
 		return PurchaseResult{}, ErrInvalidRequest
 	}
 	txID := "purchase:" + hashID(e.scope+"\x00"+guildID+"\x00"+userID+"\x00"+requestID)
-	fingerprint := requestFingerprintScoped(e.scope, guildID, userID, "purchase:v1:"+config.ItemID)
+	fingerprint := purchaseFingerprint(e.scope, guildID, userID, config.ItemID, config.StockScope)
 	receiptKey := e.key("purchase-receipt:" + hashID(txID))
 	historyKey := e.key("purchase-history:" + hashID(txID))
 	accountKey := e.key("account:" + guildID + ":" + userID)
@@ -765,11 +771,14 @@ func (e *Engine) Purchase(guildID, userID, requestID string, config PurchaseConf
 		if config.StockLimit > 0 {
 			if encoded, exists := tx.Get(stockKey); exists {
 				if json.Unmarshal(encoded, &stock) != nil || stock.ItemID != config.ItemID ||
-					stock.Sold < 0 || stock.Sold > MaxCatalogStockLimit {
+					stock.Sold < 0 || stock.Sold > MaxCatalogStockLimit || !safeStockScope(stock.Scope) {
 					return nil, storage.ErrCorrupt
 				}
 			} else {
 				stock.ItemID = config.ItemID
+			}
+			if stock.Scope != config.StockScope {
+				stock = catalogStockRecord{ItemID: config.ItemID, Scope: config.StockScope}
 			}
 			if stock.Sold >= config.StockLimit {
 				return nil, ErrSoldOut
@@ -806,7 +815,7 @@ func (e *Engine) Purchase(guildID, userID, requestID string, config PurchaseConf
 		}
 		result = PurchaseResult{GuildID: guildID, UserID: userID, Reference: requestID, ItemID: config.ItemID, Name: config.Name,
 			Price: price, StockLimit: config.StockLimit, Balance: current.Balance, Quantity: owned.Quantity, PurchasedAt: now,
-			DefinitionVersion: config.DefinitionVersion}
+			DefinitionVersion: config.DefinitionVersion, StockScope: config.StockScope}
 		if config.StockLimit > 0 {
 			result.RemainingStock = config.StockLimit - stock.Sold
 		}
@@ -910,7 +919,8 @@ func (e *Engine) Refund(guildID, userID, purchaseReference, refundRequestID stri
 			purchase.Result.UserID != userID || purchase.Result.Reference != "" && purchase.Result.Reference != purchaseReference ||
 			purchase.Result.Price <= 0 || purchase.Result.StockLimit < 0 || purchase.Result.StockLimit > MaxCatalogStockLimit ||
 			!safeID.MatchString(purchase.Result.ItemID) ||
-			purchase.Fingerprint != requestFingerprintScoped(e.scope, guildID, userID, "purchase:v1:"+purchase.Result.ItemID) {
+			purchase.Fingerprint != purchaseFingerprint(e.scope, guildID, userID, purchase.Result.ItemID, purchase.Result.StockScope) ||
+			!safeStockScope(purchase.Result.StockScope) {
 			return nil, storage.ErrCorrupt
 		}
 		if _, alreadyRefunded := tx.Get(refundedKey); alreadyRefunded {
@@ -957,10 +967,17 @@ func (e *Engine) Refund(guildID, userID, purchaseReference, refundRequestID stri
 			var stockExists bool
 			stockBytes, stockExists = tx.Get(stockKey)
 			if !stockExists || json.Unmarshal(stockBytes, &stock) != nil || stock.ItemID != purchase.Result.ItemID ||
-				stock.Sold <= 0 || stock.Sold > MaxCatalogStockLimit {
+				stock.Sold < 0 || stock.Sold > MaxCatalogStockLimit || !safeStockScope(stock.Scope) {
 				return nil, storage.ErrCorrupt
 			}
-			stock.Sold--
+			if stock.Scope == purchase.Result.StockScope {
+				if stock.Sold <= 0 {
+					return nil, storage.ErrCorrupt
+				}
+				stock.Sold--
+			} else {
+				stockBytes = nil // An expired rotation cannot change the active period's stock.
+			}
 		}
 		current.Balance += purchase.Result.Price
 		owned.Quantity--
@@ -995,7 +1012,7 @@ func (e *Engine) Refund(guildID, userID, purchaseReference, refundRequestID stri
 			{Key: historyKey, Value: historyBytes},
 			{Key: refundedKey, Value: markerBytes},
 		}
-		if purchase.Result.StockLimit > 0 {
+		if purchase.Result.StockLimit > 0 && stockBytes != nil {
 			stockBytes, err = json.Marshal(stock)
 			if err != nil {
 				return nil, storage.ErrCorrupt
@@ -1052,7 +1069,7 @@ func (e *Engine) CatalogAvailability(guildID string, products []PurchaseConfig) 
 		for i, product := range products {
 			if !safeID.MatchString(product.ItemID) || !validProductName(product.Name) ||
 				!validPurchasePricing(product.Price, product.StockLimit, product.Pricing) ||
-				product.StockLimit < 0 || product.StockLimit > MaxCatalogStockLimit {
+				product.StockLimit < 0 || product.StockLimit > MaxCatalogStockLimit || !safeStockScope(product.StockScope) {
 				return ErrInvalidRequest
 			}
 			if _, exists := seen[product.ItemID]; exists {
@@ -1069,8 +1086,11 @@ func (e *Engine) CatalogAvailability(guildID string, products []PurchaseConfig) 
 			if exists && product.StockLimit > 0 {
 				var stock catalogStockRecord
 				if json.Unmarshal(encoded, &stock) != nil || stock.ItemID != product.ItemID ||
-					stock.Sold < 0 || stock.Sold > MaxCatalogStockLimit {
+					stock.Sold < 0 || stock.Sold > MaxCatalogStockLimit || !safeStockScope(stock.Scope) {
 					return storage.ErrCorrupt
+				}
+				if stock.Scope != product.StockScope {
+					stock.Sold = 0
 				}
 				if stock.Sold >= product.StockLimit {
 					availability.Remaining = 0
@@ -1649,6 +1669,17 @@ func (e *Engine) key(suffix string) string {
 		return "economy:v1:" + suffix
 	}
 	return "economy:v1:scope:" + e.scope + ":" + suffix
+}
+
+func safeStockScope(scope string) bool {
+	return scope == "" || len(scope) <= 64 && strings.HasPrefix(scope, "rotation-v") && safeID.MatchString(scope)
+}
+
+func purchaseFingerprint(scope, guild, user, itemID, _ string) string {
+	// The rotation generation is selected by the server, not the caller. Keep it
+	// out of the request fingerprint so an uncertain purchase replay after a
+	// period boundary still resolves to its original committed receipt.
+	return requestFingerprintScoped(scope, guild, user, "purchase:v1:"+itemID)
 }
 
 func hashID(id string) string {

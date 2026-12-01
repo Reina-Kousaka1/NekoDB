@@ -3,6 +3,7 @@ package v1
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -102,6 +103,21 @@ func TestPurchaseItemIDIsRoundTrippedAndBounded(t *testing.T) {
 	request.ItemID = string(bytes.Repeat([]byte("x"), 33))
 	if err := WriteRequest(&bytes.Buffer{}, request); !errors.Is(err, ErrInvalidFrame) {
 		t.Fatalf("oversized item ID error=%v", err)
+	}
+}
+
+func TestCommandDefinitionRoundTripsCatalogRotation(t *testing.T) {
+	definition := CommandDefinition{Name: "buy", Version: 2, Kind: "economy.purchase.v1", Enabled: true,
+		Rotation: &CatalogRotation{IntervalMS: 86_400_000, Count: 3},
+		Products: []CatalogProduct{{ID: "moon-bow", Name: "Moon Bow", Price: 25, RotationWeight: 4}}}
+	encoded, err := json.Marshal(definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded CommandDefinition
+	if err := json.Unmarshal(encoded, &decoded); err != nil || decoded.Rotation == nil || *decoded.Rotation != *definition.Rotation ||
+		len(decoded.Products) != 1 || decoded.Products[0].RotationWeight != 4 {
+		t.Fatalf("rotation definition round trip=%+v err=%v", decoded, err)
 	}
 }
 

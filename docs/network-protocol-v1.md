@@ -278,6 +278,26 @@ The link is returned as presentation metadata by the read-only catalog;
 operators must configure only public, non-secret links because catalog readers
 can see this value.
 
+A purchase definition may optionally set `rotation` with an `interval_ms`
+between one hour and seven days and a `count` between one and thirty. Its
+products become the candidate pool; each product may set `rotation_weight`
+between 1 and 1000 (omitted or zero means weight 1). NekoDB selects without
+replacement using a stable hash of the application, namespace, guild, command
+version, and fixed UTC period. The same definition therefore returns the same
+catalog after process restarts without a local rotation timer or per-guild
+timer state. A new definition version intentionally starts a new selection.
+Calendar collection filtering happens before rotation. The catalog result
+remains sorted by item ID.
+
+For rotated products with limited stock, the guild-scoped stock counter is
+bound to the rotation generation. A new period starts with fresh stock. The
+counter reuses the existing per-guild/per-item slot, avoiding an unbounded
+stock-key history. Purchase receipts retain their original generation and
+resolve idempotent retries after a period boundary. Refunding an older
+generation credits the original purchase and inventory but does not add stock
+to the currently active rotation. Non-rotating definitions retain existing
+stock behavior.
+
 The read-only `boutique.calendar.v1` command evaluates a versioned Fashion
 Calendar definition. It requires an IANA time zone and configured day, evening,
 and night windows; optional recurring seasons use explicit inclusive month/day

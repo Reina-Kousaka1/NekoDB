@@ -103,6 +103,10 @@ and compatibility references only.
   counter; purchases recompute it inside the atomic transaction and record the
   charged value in history and the idempotency receipt. A refund restores one
   unit only when its original purchase used limited stock.
+- Purchase definitions may opt into deterministic weighted catalog rotation.
+  The selected subset is stable for a definition version and fixed UTC period,
+  including across process restarts; limited stock is scoped to that generation.
+  Selection uses bounded static definitions and adds no timer or worker.
 - A purchase can be refunded once. Refund atomically credits its original
   amount, decrements the purchased item, and stores refund history, replay
   receipt, and a permanent refunded marker. The reference is the original

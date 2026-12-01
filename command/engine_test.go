@@ -42,6 +42,9 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "nails", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "moonlit", Name: "Moonlit Nails", Price: 35,
 			Category: "nails", NailDesign: &v1.NailDesign{Colors: []string{"#AABBCC"}, Shape: "almond", Length: "short",
 				Design: "Moonlit shimmer", Finish: "chrome", Rarity: "rare", Season: "winter"}}}},
+		{Name: "rotating-shop", Version: 1, Kind: KindPurchase, Enabled: true,
+			Rotation: &CatalogRotation{IntervalMS: int64(24 * time.Hour / time.Millisecond), Count: 1},
+			Products: []Product{{ID: "moon-bow", Name: "Moon Bow", Price: 35, RotationWeight: 3}, {ID: "tea-cup", Name: "Tea Cup", Price: 20}}},
 		{Name: "inventory", Version: 1, Kind: KindInventory, Enabled: true},
 		{Name: "wardrobe", Version: 1, Kind: KindWardrobe, Enabled: true,
 			Products: []Product{{ID: "moon-bow", Name: "Moon Bow", Slot: "head"}}},
@@ -103,6 +106,12 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 			Products: []Product{{ID: "orphaned-collection", Name: "Limited Item", Price: 10, CollectionID: "winter-capsule"}}},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true,
 			Products: []Product{{ID: "unsafe-preview", Name: "Limited Item", Price: 10, PreviewURL: "http://example.test/item"}}},
+		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Rotation: &CatalogRotation{IntervalMS: 1000, Count: 1},
+			Products: []Product{{ID: "moon-bow", Name: "Moon Bow", Price: 10}}},
+		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Rotation: &CatalogRotation{IntervalMS: int64(time.Hour / time.Millisecond), Count: 2},
+			Products: []Product{{ID: "moon-bow", Name: "Moon Bow", Price: 10}}},
+		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true,
+			Products: []Product{{ID: "weighted", Name: "Weighted", Price: 10, RotationWeight: 3}}},
 		{Name: "balance", Version: 1, Kind: KindBalance, Enabled: true, CalendarCommand: "collection"},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "nail", Name: "Nail", Price: 1, Category: "nails"}}},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "nail", Name: "Nail", Price: 1,
@@ -116,6 +125,66 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		if err := ValidateDefinition(definition); !errors.Is(err, ErrInvalid) {
 			t.Errorf("invalid definition %+v error=%v", definition, err)
 		}
+	}
+}
+
+func TestCatalogRotationIsStableAcrossRequestsAndRestarts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rotation.wal")
+	store := openCommandStore(t, path)
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	engine.now = func() time.Time { return base }
+	definition := Definition{Name: "buy", Version: 2, Kind: KindPurchase, Enabled: true,
+		Rotation: &CatalogRotation{IntervalMS: int64(time.Hour / time.Millisecond), Count: 2},
+		Products: []Product{{ID: "amber-bow", Name: "Amber Bow", Price: 20, StockLimit: 2, RotationWeight: 1},
+			{ID: "blue-cup", Name: "Blue Cup", Price: 25, StockLimit: 2, RotationWeight: 3},
+			{ID: "moon-pin", Name: "Moon Pin", Price: 30, StockLimit: 2}, {ID: "rose-book", Name: "Rose Book", Price: 35, StockLimit: 2}}}
+	if _, err := engine.PutDefinition("nekotori", "test", definition); err != nil {
+		t.Fatal(err)
+	}
+	read := func(guild string) []CatalogEntry {
+		t.Helper()
+		result, executeErr := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "test", Name: "buy",
+			GuildID: guild, UserID: "member"})
+		if executeErr != nil || len(result.Catalog) != 2 {
+			t.Fatalf("rotating catalog=%+v err=%v", result.Catalog, executeErr)
+		}
+		return result.Catalog
+	}
+	first := read("guild-a")
+	second := read("guild-a")
+	if first[0].ID != second[0].ID || first[1].ID != second[1].ID {
+		t.Fatalf("rotation changed within one period: first=%+v second=%+v", first, second)
+	}
+	base = base.Add(time.Hour)
+	rotated := read("guild-a")
+	if rotated[0].ID == first[0].ID && rotated[1].ID == first[1].ID {
+		t.Fatal("rotation did not change at the next UTC period")
+	}
+	beforeReopen := append([]CatalogEntry(nil), rotated...)
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := openCommandStore(t, path)
+	defer reopened.Close()
+	// The selection is recomputed from durable definition data and the UTC
+	// period, so reopening does not need a process-local rotation cache.
+	reopenedEngine, err := New(reopened)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopenedEngine.now = func() time.Time { return base }
+	if _, err := reopenedEngine.PutDefinition("nekotori", "test", definition); err != nil {
+		t.Fatal(err)
+	}
+	got, err := reopenedEngine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "test", Name: "buy",
+		GuildID: "guild-a", UserID: "member"})
+	if err != nil || len(got.Catalog) != 2 || got.Catalog[0].ID != beforeReopen[0].ID || got.Catalog[1].ID != beforeReopen[1].ID {
+		t.Fatalf("catalog after reopen=%+v err=%v", got.Catalog, err)
 	}
 }
 
