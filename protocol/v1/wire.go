@@ -54,6 +54,9 @@ type Request struct {
 	PurchaseReference       string                  `json:"purchase_reference,omitempty"`
 	BankAction              string                  `json:"bank_action,omitempty"`
 	Amount                  int64                   `json:"amount,omitempty"`
+	ExpectedCounter         *int64                  `json:"expected_counter,omitempty"`
+	ExpectedCounterExists   *bool                   `json:"expected_counter_exists,omitempty"`
+	CounterValue            *int64                  `json:"counter_value,omitempty"`
 	Limit                   int                     `json:"limit,omitempty"`
 	Score                   *int64                  `json:"score,omitempty"`
 	MinScore                *int64                  `json:"min_score,omitempty"`

@@ -541,6 +541,10 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
 	}
+	if req.Operation != "counter-write" && (req.ExpectedCounter != nil || req.ExpectedCounterExists != nil || req.CounterValue != nil) {
+		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
+		return response
+	}
 	if req.Operation != "moderation-automod" && (req.AutoModAction != "" || req.ExpectedVersion != 0 || req.AutoModConfig != nil || req.AutoModEvent != nil) {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
@@ -1658,9 +1662,18 @@ func validCounterRequest(req v1.Request) bool {
 		return false
 	}
 	if req.Operation == "counter-read" {
-		return req.IdempotencyKey == "" && req.Amount == 0
+		return req.IdempotencyKey == "" && req.Amount == 0 && req.ExpectedCounter == nil &&
+			req.ExpectedCounterExists == nil && req.CounterValue == nil
 	}
-	return req.Operation == "counter-write" && req.IdempotencyKey != ""
+	if req.Operation != "counter-write" || req.IdempotencyKey == "" {
+		return false
+	}
+	casFields := req.ExpectedCounter != nil || req.ExpectedCounterExists != nil || req.CounterValue != nil
+	if !casFields {
+		return true
+	}
+	return req.Amount == 0 && req.ExpectedCounter != nil && req.ExpectedCounterExists != nil &&
+		req.CounterValue != nil && (*req.ExpectedCounterExists || *req.ExpectedCounter == 0)
 }
 
 func (s *Server) handleCounter(appID string, req v1.Request, response v1.Response) v1.Response {
@@ -1686,7 +1699,13 @@ func (s *Server) handleCounter(appID string, req v1.Request, response v1.Respons
 	transactionHash := sha256.Sum256([]byte("nekodb/protocol/counter/idempotency/v1\x00" + appID + "\x00" +
 		req.Namespace + "\x00" + req.GuildID + "\x00" + req.IdempotencyKey))
 	transactionID := "protocol-counter:" + hex.EncodeToString(transactionHash[:])
-	value, receipt, err := counters.Add(transactionID, name, req.Amount)
+	var value int64
+	var receipt storage.Receipt
+	if req.CounterValue != nil {
+		value, receipt, err = counters.CompareAndSwap(transactionID, name, *req.ExpectedCounter, *req.ExpectedCounterExists, *req.CounterValue)
+	} else {
+		value, receipt, err = counters.Add(transactionID, name, req.Amount)
+	}
 	if err != nil {
 		return counterError(response, err)
 	}
@@ -1705,6 +1724,8 @@ func counterError(response v1.Response, err error) v1.Response {
 		response.Code, response.Message = "LIMIT_REACHED", "counter limit reached"
 	case errors.Is(err, datatype.ErrCounterCorrupt):
 		response.Code, response.Message = "CORRUPT", "counter data failed integrity validation"
+	case errors.Is(err, datatype.ErrCounterConflict):
+		response.Code, response.Message = "COUNTER_CONFLICT", "counter changed before the conditional write"
 	case errors.Is(err, storage.ErrIdempotencyConflict):
 		response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with another request"
 	case errors.Is(err, storage.ErrOutcomeUnknown):

@@ -449,6 +449,33 @@ func TestCounterProtocolPreservesSigned64BitValues(t *testing.T) {
 	}
 }
 
+func TestCounterCompareAndSwapFramePreservesAbsentAndLargeValues(t *testing.T) {
+	expected, exists, next := int64(9_223_372_036_854_775_000), true, int64(-9_223_372_036_854_774_000)
+	request := Request{Version: Version, RequestID: "counter-cas-1", Operation: "counter-write", Namespace: "nekotori",
+		GuildID: "guild-123", Key: "visits", ExpectedCounter: &expected, ExpectedCounterExists: &exists,
+		CounterValue: &next, IdempotencyKey: "message-123"}
+	var frame bytes.Buffer
+	if err := WriteRequest(&frame, request); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadRequest(&frame)
+	if err != nil || decoded.ExpectedCounter == nil || *decoded.ExpectedCounter != expected ||
+		decoded.ExpectedCounterExists == nil || !*decoded.ExpectedCounterExists || decoded.CounterValue == nil || *decoded.CounterValue != next {
+		t.Fatalf("decoded CAS request=%+v err=%v", decoded, err)
+	}
+	expected, exists, next = 0, false, 1
+	request.ExpectedCounter, request.ExpectedCounterExists, request.CounterValue = &expected, &exists, &next
+	frame.Reset()
+	if err := WriteRequest(&frame, request); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err = ReadRequest(&frame)
+	if err != nil || decoded.ExpectedCounter == nil || *decoded.ExpectedCounter != 0 || decoded.ExpectedCounterExists == nil ||
+		*decoded.ExpectedCounterExists || decoded.CounterValue == nil || *decoded.CounterValue != 1 {
+		t.Fatalf("decoded absent-state CAS request=%+v err=%v", decoded, err)
+	}
+}
+
 func TestCollectionProtocolFrameRoundTrip(t *testing.T) {
 	request := Request{Version: Version, RequestID: "list-index-zero", Operation: "list-read", DataTypeAction: "get",
 		Namespace: "nekotori", GuildID: "guild-123", Key: "recent-events", Amount: 0}

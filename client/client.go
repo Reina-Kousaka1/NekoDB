@@ -41,6 +41,7 @@ var marketplaceCursorPattern = regexp.MustCompile(`^[0-9]{1,13}:[a-f0-9]{64}$`)
 
 var (
 	ErrTLSIdentityChanged = errors.New("NekoDB client TLS identity changed during connection setup; retry with the same idempotency key")
+	ErrCounterConflict    = errors.New("NekoDB counter compare-and-swap conflict")
 	// ErrClientBusy means the request was rejected before opening a connection.
 	ErrClientBusy = errors.New("NekoDB client concurrency limit reached; request was not sent")
 )
@@ -669,6 +670,35 @@ func (c *Client) CounterAdd(ctx context.Context, namespace, guildID, name string
 	if !response.OK || response.Counter == nil || response.CounterExists == nil || !*response.CounterExists || response.Receipt == nil ||
 		response.Balance != nil || response.Daily != nil || response.Transfer != nil || response.SetChanged != nil || response.SortedSet != nil {
 		return 0, response.Duplicate, v1.Receipt{}, fmt.Errorf("NekoDB counter add was rejected: %s", response.Code)
+	}
+	return *response.Counter, response.Duplicate, *response.Receipt, nil
+}
+
+// CounterCompareAndSwap writes next only if the stored counter's existence and
+// value equal the supplied expected state. A conflict is safe to retry after a
+// fresh read using the same idempotency key because conflicts are not committed.
+func (c *Client) CounterCompareAndSwap(ctx context.Context, namespace, guildID, name string,
+	expected int64, expectedExists bool, next int64, requestID, idempotencyKey string) (
+	value int64, duplicate bool, receipt v1.Receipt, err error) {
+	if idempotencyKey == "" || (!expectedExists && expected != 0) {
+		return 0, false, v1.Receipt{}, v1.ErrInvalidFrame
+	}
+	request := v1.Request{Version: v1.Version, RequestID: requestID, Operation: "counter-write",
+		Namespace: namespace, GuildID: guildID, Key: name, IdempotencyKey: idempotencyKey,
+		ExpectedCounter: &expected, ExpectedCounterExists: &expectedExists, CounterValue: &next}
+	response, err := c.Do(ctx, request)
+	if err != nil {
+		return 0, false, v1.Receipt{}, err
+	}
+	if !response.OK {
+		if response.Code == "COUNTER_CONFLICT" {
+			return 0, false, v1.Receipt{}, ErrCounterConflict
+		}
+		return 0, response.Duplicate, v1.Receipt{}, fmt.Errorf("NekoDB counter compare-and-swap was rejected: %s", response.Code)
+	}
+	if response.Counter == nil || response.CounterExists == nil || !*response.CounterExists || response.Receipt == nil ||
+		response.Balance != nil || response.Daily != nil || response.Transfer != nil || response.SetChanged != nil || response.SortedSet != nil {
+		return 0, response.Duplicate, v1.Receipt{}, errors.New("NekoDB counter compare-and-swap returned an invalid response")
 	}
 	return *response.Counter, response.Duplicate, *response.Receipt, nil
 }

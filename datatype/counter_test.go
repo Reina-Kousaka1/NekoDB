@@ -110,6 +110,75 @@ func TestCounterRejectsOverflowAndCorruption(t *testing.T) {
 	}
 }
 
+func TestCounterCompareAndSwapIsAtomicIdempotentAndConflictDoesNotConsumeID(t *testing.T) {
+	store, err := storage.Open(filepath.Join(t.TempDir(), "counter-cas.wal"), []byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	counters, _ := NewCounters(store)
+	if value, receipt, err := counters.CompareAndSwap("cas-1", "guild/123/count", 0, false, 1); err != nil || value != 1 || receipt.Duplicate {
+		t.Fatalf("initial CAS value=%d receipt=%+v err=%v", value, receipt, err)
+	}
+	if _, _, err := counters.CompareAndSwap("cas-2", "guild/123/count", 0, false, 9); !errors.Is(err, ErrCounterConflict) {
+		t.Fatalf("stale CAS error=%v", err)
+	}
+	if value, receipt, err := counters.CompareAndSwap("cas-2", "guild/123/count", 1, true, 2); err != nil || value != 2 || receipt.Duplicate {
+		t.Fatalf("retry after non-consuming conflict value=%d receipt=%+v err=%v", value, receipt, err)
+	}
+	if value, receipt, err := counters.CompareAndSwap("cas-2", "guild/123/count", 1, true, 2); err != nil || value != 2 || !receipt.Duplicate {
+		t.Fatalf("CAS replay value=%d receipt=%+v err=%v", value, receipt, err)
+	}
+	if _, _, err := counters.CompareAndSwap("cas-2", "guild/123/count", 1, true, 3); !errors.Is(err, storage.ErrIdempotencyConflict) {
+		t.Fatalf("changed CAS replay error=%v", err)
+	}
+	if value, exists, err := counters.Get("guild/123/count"); err != nil || !exists || value != 2 {
+		t.Fatalf("final counter value=%d exists=%v err=%v", value, exists, err)
+	}
+}
+
+func TestCounterCompareAndSwapConcurrentContenders(t *testing.T) {
+	store, err := storage.Open(filepath.Join(t.TempDir(), "counter-cas-concurrent.wal"), []byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	counters, _ := NewCounters(store)
+	const workers = 12
+	var wait sync.WaitGroup
+	errorsFound := make(chan error, workers)
+	for i := range workers {
+		wait.Add(1)
+		go func(i int) {
+			defer wait.Done()
+			transactionID := "cas-concurrent-" + string(rune('a'+i))
+			for {
+				current, exists, err := counters.Get("guild/123/cas")
+				if err != nil {
+					errorsFound <- err
+					return
+				}
+				_, _, err = counters.CompareAndSwap(transactionID, "guild/123/cas", current, exists, current+1)
+				if errors.Is(err, ErrCounterConflict) {
+					continue
+				}
+				if err != nil {
+					errorsFound <- err
+				}
+				return
+			}
+		}(i)
+	}
+	wait.Wait()
+	close(errorsFound)
+	for err := range errorsFound {
+		t.Fatalf("CAS worker error: %v", err)
+	}
+	if value, exists, err := counters.Get("guild/123/cas"); err != nil || !exists || value != workers {
+		t.Fatalf("concurrent CAS value=%d exists=%v err=%v", value, exists, err)
+	}
+}
+
 func TestCounterNameValidation(t *testing.T) {
 	store, err := storage.Open(filepath.Join(t.TempDir(), "counter.wal"), []byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {

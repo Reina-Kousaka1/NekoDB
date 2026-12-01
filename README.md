@@ -200,6 +200,12 @@ operations. Counters, hashes, sets, and lists are also available through
 separately granted authenticated protocol-v1 operations. Collection writes
 require explicit per-operation grants and durable idempotency keys; protocol
 reads remain bounded and scoped by application identity, namespace, and guild.
+Counters also expose a protocol-v1 conditional compare-and-swap write for
+multi-client state transitions; stale expectations do not consume idempotency
+keys.
+Counters also expose a protocol-v1 conditional compare-and-swap write for
+multi-client state transitions; stale expectations do not consume idempotency
+keys.
 
 Not implemented yet: automated key rotation,
 Discord moderation actions, Discord-side moderation permission checks,

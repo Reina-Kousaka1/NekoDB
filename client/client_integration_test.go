@@ -3,10 +3,13 @@ package client
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -236,6 +239,63 @@ func TestOfficialClientMTLSCommandIdempotencyPoolingAndIdentityReload(t *testing
 	}
 	if counter, exists, err := client.CounterGet(ctx, "nekotori", guildID, "messages", "counter-read-1"); err != nil || !exists || counter != 7 {
 		t.Fatalf("counter read=%d exists=%t err=%v", counter, exists, err)
+	}
+	if value, duplicate, _, err := client.CounterCompareAndSwap(ctx, "nekotori", guildID, "counting", 0, false, 1,
+		"counting-cas-1", "counting-message-1"); err != nil || duplicate || value != 1 {
+		t.Fatalf("initial counter CAS value=%d duplicate=%t err=%v", value, duplicate, err)
+	}
+	if _, _, _, err := client.CounterCompareAndSwap(ctx, "nekotori", guildID, "counting", 0, false, 9,
+		"counting-cas-stale", "counting-message-2"); !errors.Is(err, ErrCounterConflict) {
+		t.Fatalf("stale counter CAS error=%v", err)
+	}
+	if value, duplicate, _, err := client.CounterCompareAndSwap(ctx, "nekotori", guildID, "counting", 1, true, 2,
+		"counting-cas-retry", "counting-message-2"); err != nil || duplicate || value != 2 {
+		t.Fatalf("counter CAS after conflict value=%d duplicate=%t err=%v", value, duplicate, err)
+	}
+	if value, duplicate, _, err := client.CounterCompareAndSwap(ctx, "nekotori", guildID, "counting", 1, true, 2,
+		"counting-cas-replay", "counting-message-2"); err != nil || !duplicate || value != 2 {
+		t.Fatalf("counter CAS replay value=%d duplicate=%t err=%v", value, duplicate, err)
+	}
+	if value, exists, err := client.CounterGet(ctx, "nekotori", guildID, "counting", "counting-read-final"); err != nil || !exists || value != 2 {
+		t.Fatalf("counter CAS final value=%d exists=%t err=%v", value, exists, err)
+	}
+	// Stay below this integration server's explicit eight-connection cap while
+	// still racing real authenticated client requests against one another.
+	const casWorkers = 6
+	var casWait sync.WaitGroup
+	casErrors := make(chan error, casWorkers)
+	for worker := range casWorkers {
+		casWait.Add(1)
+		go func(worker int) {
+			defer casWait.Done()
+			idempotencyKey := fmt.Sprintf("counting-concurrent-%d", worker)
+			for attempt := 0; attempt < 64; attempt++ {
+				requestID := fmt.Sprintf("counting-concurrent-read-%d-%d", worker, attempt)
+				current, exists, err := client.CounterGet(ctx, "nekotori", guildID, "counting", requestID)
+				if err != nil {
+					casErrors <- err
+					return
+				}
+				_, _, _, err = client.CounterCompareAndSwap(ctx, "nekotori", guildID, "counting", current, exists, current+1,
+					fmt.Sprintf("counting-concurrent-write-%d-%d", worker, attempt), idempotencyKey)
+				if errors.Is(err, ErrCounterConflict) {
+					continue
+				}
+				if err != nil {
+					casErrors <- err
+				}
+				return
+			}
+			casErrors <- errors.New("counter CAS retries exhausted")
+		}(worker)
+	}
+	casWait.Wait()
+	close(casErrors)
+	for err := range casErrors {
+		t.Fatalf("concurrent end-to-end counter CAS: %v", err)
+	}
+	if value, exists, err := client.CounterGet(ctx, "nekotori", guildID, "counting", "counting-read-concurrent-final"); err != nil || !exists || value != 2+casWorkers {
+		t.Fatalf("concurrent end-to-end counter value=%d exists=%t err=%v", value, exists, err)
 	}
 	if changed, duplicate, _, err := client.SortedSetAdd(ctx, "nekotori", guildID, "leaderboard", senderID, 10, "zadd-1", "zadd-id-1"); err != nil || !changed || duplicate {
 		t.Fatalf("sorted-set first insert changed=%t duplicate=%t err=%v", changed, duplicate, err)

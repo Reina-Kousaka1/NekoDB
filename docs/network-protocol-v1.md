@@ -53,7 +53,7 @@ corpus through `go test` and does not run a sustained fuzz campaign.
 | `sorted-set-read` | namespace, guild ID, set key, action | Reads a score, all bounded members, or an inclusive score range. Requires an explicit `sorted-set-read` grant. |
 | `sorted-set-write` | namespace, guild ID, set key, action, member; add also requires score and an idempotency key | Adds/updates or removes one member atomically. Requires an explicit `sorted-set-write` grant and an application/admin role. |
 | `counter-read` | namespace, guild ID, counter key | Reads one signed 64-bit value; response distinguishes absent from stored zero. Requires an explicit `counter-read` grant. |
-| `counter-write` | namespace, guild ID, counter key, signed `amount`, idempotency key | Atomically adds the signed delta and returns its durable result and receipt. Requires an explicit `counter-write` grant and an application/admin role. |
+| `counter-write` | namespace, guild ID, counter key, signed `amount`, idempotency key; or `expected_counter`, `expected_counter_exists`, `counter_value`, idempotency key | Atomically adds the signed delta, or performs a compare-and-swap against the expected existence/value and sets the new signed value. Both forms return a durable result and receipt. Requires an explicit `counter-write` grant and an application/admin role. |
 | `hash-read` | namespace, guild ID, hash key, action `get`, field in `member` | Reads one field; `found` distinguishes absent fields from stored empty values. Requires an explicit `hash-read` grant. |
 | `hash-write` | namespace, guild ID, hash key, action `set` or `delete`, field in `member`, idempotency key | Stores or deletes one field atomically and returns a durable receipt; delete also returns whether the field existed at commit. Requires an explicit `hash-write` grant and an application/admin role. |
 | `set-read` | namespace, guild ID, set key, action `contains` or `members` | Checks one member or returns the complete bounded, sorted member list. Requires an explicit `set-read` grant. |
@@ -128,6 +128,15 @@ application certificate, authorized namespace, guild ID, and counter key.
 fails without consuming the idempotency key on overflow. The committed result
 is returned unchanged when the same key and delta are retried, even if later
 increments have occurred; reusing a key with a changed delta is rejected.
+It also accepts a conditional write using all three fields
+`expected_counter`, `expected_counter_exists`, and `counter_value` instead of
+`amount`. The existence bit distinguishes a missing counter from an explicit
+zero; an absent expected value must be zero. A stale expected state returns
+`COUNTER_CONFLICT` without committing or consuming the idempotency key, so the
+caller may reread and retry with the same key. A committed CAS replay returns
+its original value; changed payloads under the same key are rejected. The
+conditional write is one storage transaction, so it remains safe across
+concurrent clients connected to the same NekoDB process.
 Idempotency identity is scoped independently by application, namespace, and
 guild. `read-only` and `controller` principals may read counters only when the
 specific operation and namespace are granted. The protocol exposes this

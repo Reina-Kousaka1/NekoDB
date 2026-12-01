@@ -13,6 +13,18 @@ transaction ID, name, and delta returns the original result even if later
 increments have changed the live value. Reusing an ID with different inputs
 returns `storage.ErrIdempotencyConflict`. Overflow and malformed persisted
 values fail closed. A failed overflow does not consume the transaction ID.
+`Counters.CompareAndSwap(transactionID, name, expected, expectedExists, next)`
+atomically sets `next` only when both the current value and existence bit match
+the expected state. A mismatch returns `datatype.ErrCounterConflict` and does
+not consume the transaction ID, so a caller can reread and retry. A successful
+CAS stores the new value and replay result in the same transaction; duplicate
+requests return the original committed value.
+`Counters.CompareAndSwap(transactionID, name, expected, expectedExists, next)`
+atomically sets `next` only when both the current value and existence bit match
+the expected state. A mismatch returns `datatype.ErrCounterConflict` and does
+not consume the transaction ID, so a caller can reread and retry. A successful
+CAS stores the new value and replay result in the same transaction; duplicate
+requests return the original committed value.
 
 Names must be valid UTF-8, contain no control characters, and be at most 192
 bytes. Callers should use names such as `app/<application>/guild/<guild>/<key>`

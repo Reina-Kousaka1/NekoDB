@@ -30,6 +30,47 @@ import (
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
 
+func TestValidCounterRequestConditionalWrites(t *testing.T) {
+	expected, exists, next := int64(0), false, int64(1)
+	base := v1.Request{Operation: "counter-write", Namespace: "nekotori", GuildID: "guild-123", Key: "count",
+		IdempotencyKey: "message-1"}
+	tests := []struct {
+		name string
+		edit func(*v1.Request)
+		want bool
+	}{
+		{name: "legacy increment remains valid", want: true},
+		{name: "compare-and-swap", edit: func(req *v1.Request) {
+			req.ExpectedCounter, req.ExpectedCounterExists, req.CounterValue = &expected, &exists, &next
+		}, want: true},
+		{name: "partial CAS is rejected", edit: func(req *v1.Request) { req.CounterValue = &next }},
+		{name: "CAS cannot mix with increment delta", edit: func(req *v1.Request) {
+			req.ExpectedCounter, req.ExpectedCounterExists, req.CounterValue = &expected, &exists, &next
+			req.Amount = 1
+		}},
+		{name: "absent expected state must be zero", edit: func(req *v1.Request) {
+			invalidExpected := int64(1)
+			req.ExpectedCounter, req.ExpectedCounterExists, req.CounterValue = &invalidExpected, &exists, &next
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request := base
+			if test.edit != nil {
+				test.edit(&request)
+			}
+			if got := validCounterRequest(request); got != test.want {
+				t.Fatalf("validCounterRequest()=%t, want %t", got, test.want)
+			}
+		})
+	}
+	read := v1.Request{Operation: "counter-read", Namespace: "nekotori", GuildID: "guild-123", Key: "count",
+		ExpectedCounter: &expected, ExpectedCounterExists: &exists, CounterValue: &next}
+	if validCounterRequest(read) {
+		t.Fatal("counter read accepted conditional write fields")
+	}
+}
+
 type testCertificates struct {
 	caFile, serverCert, serverKey string
 	clientCert, clientKey         string
