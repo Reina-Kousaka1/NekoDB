@@ -827,7 +827,7 @@ type StorageStats struct {
 	Ready       bool   `json:"ready"`
 }
 
-// RuntimeMetrics contains process-wide aggregate counters and memory values.
+// RuntimeMetrics contains process-wide aggregate, storage, and memory values.
 // It deliberately excludes client identities, namespaces, keys, and payloads.
 type RuntimeMetrics struct {
 	CollectedAt                  time.Time  `json:"collected_at"`
