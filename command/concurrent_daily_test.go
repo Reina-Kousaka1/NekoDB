@@ -1,6 +1,7 @@
 package command
 
 import (
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -78,5 +79,63 @@ func TestConcurrentDailyCommandReplayAcrossEngineInstances(t *testing.T) {
 	})
 	if err != nil || result.Balance == nil || *result.Balance != 100 {
 		t.Fatalf("balance after concurrent retries=%+v err=%v, want 100", result.Balance, err)
+	}
+}
+
+func TestConcurrentDailyCommandsKeepGuildBalancesAndReceiptsIsolated(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "guild-daily-command.wal"))
+	defer store.Close()
+
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, definition := range []Definition{
+		{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true,
+			DailyReward: 100, CooldownMS: int64(24 * time.Hour / time.Millisecond)},
+		{Name: "balance", Version: 1, Kind: KindBalance, Enabled: true},
+	} {
+		if _, err := engine.PutDefinition("nekotori", "economy", definition); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const guilds = 32
+	start := make(chan struct{})
+	results := make([]Result, guilds)
+	errorsByGuild := make([]error, guilds)
+	var wait sync.WaitGroup
+	wait.Add(guilds)
+	for i := 0; i < guilds; i++ {
+		go func(index int) {
+			defer wait.Done()
+			<-start
+			guildID := fmt.Sprintf("guild-%d", index)
+			results[index], errorsByGuild[index] = engine.Execute(Invocation{
+				ApplicationID: "nekotori", Namespace: "economy", Name: "daily",
+				GuildID: guildID, UserID: "member-1", IdempotencyKey: "same-request-key",
+			})
+		}(i)
+	}
+	close(start)
+	wait.Wait()
+
+	for index, result := range results {
+		guildID := fmt.Sprintf("guild-%d", index)
+		if err := errorsByGuild[index]; err != nil {
+			t.Errorf("guild %s daily claim failed: %v", guildID, err)
+			continue
+		}
+		if result.Daily == nil || result.Duplicate {
+			t.Errorf("guild %s did not receive an independent first claim: %+v", guildID, result)
+			continue
+		}
+		balance, err := engine.Execute(Invocation{
+			ApplicationID: "nekotori", Namespace: "economy", Name: "balance",
+			GuildID: guildID, UserID: "member-1",
+		})
+		if err != nil || balance.Balance == nil || *balance.Balance != 100 {
+			t.Errorf("guild %s balance=%v err=%v, want 100", guildID, balance.Balance, err)
+		}
 	}
 }
