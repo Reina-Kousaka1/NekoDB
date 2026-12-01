@@ -59,6 +59,37 @@ func InspectBackupSet(directory string, masterKey []byte) (BackupSetStatus, erro
 	if len(masterKey) != 32 {
 		return BackupSetStatus{}, ErrInvalidKey
 	}
+	return inspectBackupSet(directory, func(string) ([]byte, func(), error) {
+		return masterKey, func() {}, nil
+	})
+}
+
+// InspectBackupSetWithKeyring selects a candidate key using each artifact's
+// embedded key ID and verifies the artifact's authentication. Legacy artifacts
+// without a key ID use legacyKeyID; the embedded ID is only an untrusted hint.
+func InspectBackupSetWithKeyring(directory string, keyring *Keyring, legacyKeyID string) (BackupSetStatus, error) {
+	if keyring == nil || (legacyKeyID != "" && !validKeyID(legacyKeyID)) {
+		return BackupSetStatus{}, ErrInvalidKey
+	}
+	return inspectBackupSet(directory, func(path string) ([]byte, func(), error) {
+		keyID, err := BackupKeyID(path)
+		if err != nil {
+			return nil, nil, ErrBackupSetCorrupt
+		}
+		if keyID == "" {
+			keyID = legacyKeyID
+		}
+		key, err := keyring.KeyForID(keyID)
+		if err != nil {
+			return nil, nil, ErrBackupSetCorrupt
+		}
+		return key, func() { clear(key) }, nil
+	})
+}
+
+type backupSetKeyResolver func(path string) ([]byte, func(), error)
+
+func inspectBackupSet(directory string, resolveKey backupSetKeyResolver) (BackupSetStatus, error) {
 	abs, err := filepath.Abs(directory)
 	if err != nil {
 		return BackupSetStatus{}, errors.New("unable to resolve backup directory")
@@ -67,7 +98,7 @@ func InspectBackupSet(directory string, masterKey []byte) (BackupSetStatus, erro
 	if err != nil || !dirInfo.IsDir() || dirInfo.Mode()&os.ModeSymlink != 0 {
 		return BackupSetStatus{}, errors.New("backup directory must be an existing non-symlink directory")
 	}
-	generations, err := readVerifiedGenerations(abs, masterKey, "")
+	generations, err := readVerifiedGenerationsWithKeyResolver(abs, resolveKey, "")
 	if err != nil {
 		return BackupSetStatus{}, err
 	}
@@ -216,6 +247,15 @@ func generationFilename(sequence uint64, backupID string) string {
 }
 
 func readVerifiedGenerations(directory string, masterKey []byte, databaseID string) ([]backupGeneration, error) {
+	return readVerifiedGenerationsWithKeyResolver(directory, func(string) ([]byte, func(), error) {
+		return masterKey, func() {}, nil
+	}, databaseID)
+}
+
+func readVerifiedGenerationsWithKeyResolver(directory string, resolveKey backupSetKeyResolver, databaseID string) ([]backupGeneration, error) {
+	if resolveKey == nil {
+		return nil, ErrInvalidKey
+	}
 	dir, err := os.Open(directory)
 	if err != nil {
 		return nil, fmt.Errorf("read backup directory: %w", err)
@@ -245,14 +285,25 @@ func readVerifiedGenerations(directory string, masterKey []byte, databaseID stri
 			return nil, ErrBackupSetCorrupt
 		}
 		path := filepath.Join(directory, name)
-		info, err := VerifyBackup(path, masterKey)
+		key, releaseKey, err := resolveKey(path)
+		if err != nil || len(key) != 32 {
+			if releaseKey != nil {
+				releaseKey()
+			}
+			return nil, ErrBackupSetCorrupt
+		}
+		info, err := VerifyBackup(path, key)
 		if databaseID == "" {
 			databaseID = info.DatabaseID
 		}
 		if err != nil || info.Sequence != sequence || info.BackupID != backupID || info.DatabaseID != databaseID {
+			releaseKey()
 			return nil, ErrBackupSetCorrupt
 		}
-		replayed, err := verifyBackupByRestore(path, masterKey)
+		replayed, err := verifyBackupByRestore(path, key)
+		if releaseKey != nil {
+			releaseKey()
+		}
 		if err != nil || replayed != info {
 			return nil, ErrBackupSetCorrupt
 		}

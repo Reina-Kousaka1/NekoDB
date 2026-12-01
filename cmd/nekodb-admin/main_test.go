@@ -1190,6 +1190,54 @@ func TestOfflineBackupStatusCommandReportsVerifiedGenerations(t *testing.T) {
 	}
 }
 
+func TestKeyringBackupStatusCommandUsesArtifactKeyID(t *testing.T) {
+	root := t.TempDir()
+	key := []byte("0123456789abcdef0123456789abcdef")
+	keyDir := filepath.Join(root, "keys")
+	if err := os.Mkdir(keyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := securefile.WritePrivateNew(filepath.Join(keyDir, "active.key"), key); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", "")
+	t.Setenv("NEKODB_KEYRING_DIRECTORY", keyDir)
+	t.Setenv("NEKODB_ACTIVE_KEY_ID", "active")
+	t.Setenv("NEKODB_LEGACY_KEY_ID", "")
+	ring, err := storage.NewKeyring("active", map[string][]byte{"active": key}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := storage.OpenWithKeyring(filepath.Join(root, "store.wal"), ring)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Commit("keyring-status-receipt", []storage.Mutation{{Key: "wallet", Value: []byte("synthetic")}}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	backupDir := filepath.Join(root, "backups")
+	if err := os.Mkdir(backupDir, 0o700); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if _, err := store.CreateBackupGeneration(backupDir, key, 2); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := run([]string{"keyring-backup-status", "--directory", backupDir}, &output); err != nil {
+		t.Fatalf("keyring-backup-status output=%q err=%v", output.String(), err)
+	}
+	if !strings.Contains(output.String(), "generations=1") || !strings.Contains(output.String(), "oldest_sequence=1 newest_sequence=1") ||
+		strings.Contains(output.String(), backupDir) || strings.Contains(output.String(), "synthetic") {
+		t.Fatalf("unexpected keyring backup status output=%q", output.String())
+	}
+}
+
 func TestBackupCommandDoesNotCreateMissingSource(t *testing.T) {
 	keyPath := filepath.Join(t.TempDir(), "test.key")
 	if err := securefile.WritePrivateNew(keyPath, make([]byte, 32)); err != nil {

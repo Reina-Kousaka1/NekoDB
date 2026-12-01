@@ -65,7 +65,12 @@ does not create a lock file or modify the directory. Because a strictly
 read-only inspection cannot coordinate through the writer lock without
 changing the filesystem, concurrent publication or retention may make the
 inspection fail; retry after backup activity ends. The command accepts the
-single-key mode through `NEKODB_MASTER_KEY_FILE`.
+single-key mode through `NEKODB_MASTER_KEY_FILE`. Keyring deployments can use
+`nekodb-admin keyring-backup-status --directory <backup-directory>`; it selects
+each artifact's candidate key ID from its header and authenticates the complete
+artifact with the configured keyring. Legacy artifacts use
+`NEKODB_LEGACY_KEY_ID`. The header ID is only a selection hint, never a trust
+decision by itself.
 
 ## Boundaries
 

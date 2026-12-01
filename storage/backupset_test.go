@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -166,6 +167,66 @@ func TestInspectBackupSetRejectsDamagedGeneration(t *testing.T) {
 	}
 	if _, err := InspectBackupSet(backupDir, testKey()); !errors.Is(err, ErrBackupSetCorrupt) {
 		t.Fatalf("damaged backup error=%v", err)
+	}
+}
+
+func TestInspectBackupSetWithKeyringVerifiesRotatedGenerations(t *testing.T) {
+	root := t.TempDir()
+	backupDir := filepath.Join(root, "backups")
+	if err := os.Mkdir(backupDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldKey, newKey := testKey(), bytes.Repeat([]byte{0x73}, 32)
+	oldRing, err := NewKeyring("old-key", map[string][]byte{"old-key": oldKey}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenWithKeyring(filepath.Join(root, "store.wal"), oldRing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.Commit("keyring-inspect-1", []Mutation{{Key: "wallet", Value: []byte("1")}}); err != nil {
+		t.Fatal(err)
+	}
+	firstStage := filepath.Join(root, "first.nekobak")
+	first, err := store.CreateCompactBackup(firstStage, oldKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Sequence != 1 {
+		t.Fatalf("first backup sequence=%d", first.Sequence)
+	}
+	if err := os.Rename(firstStage, filepath.Join(backupDir, generationFilename(first.Sequence, first.BackupID))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RotateKey(oldKey, newKey, "new-key", filepath.Join(root, "rollback.nekobak")); err != nil {
+		t.Fatalf("rotate test store key: %v", err)
+	}
+	if _, err := store.Commit("keyring-inspect-2", []Mutation{{Key: "wallet", Value: []byte("2")}}); err != nil {
+		t.Fatal(err)
+	}
+	secondStage := filepath.Join(root, "second.nekobak")
+	second, err := store.CreateCompactBackup(secondStage, newKey)
+	if err != nil || second.Sequence != 2 {
+		t.Fatalf("second backup=%+v err=%v", second, err)
+	}
+	if err := os.Rename(secondStage, filepath.Join(backupDir, generationFilename(second.Sequence, second.BackupID))); err != nil {
+		t.Fatal(err)
+	}
+	ring, err := NewKeyring("new-key", map[string][]byte{"old-key": oldKey, "new-key": newKey}, "old-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := InspectBackupSetWithKeyring(backupDir, ring, "old-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.GenerationCount != 2 || status.OldestSequence != 1 || status.NewestSequence != 2 {
+		t.Fatalf("rotated backup status=%+v", status)
+	}
+	if _, err := InspectBackupSetWithKeyring(backupDir, oldRing, ""); !errors.Is(err, ErrBackupSetCorrupt) {
+		t.Fatalf("missing rotated key error=%v", err)
 	}
 }
 
