@@ -74,26 +74,18 @@ func (e *Engine) Get(guildID, userID string) (Result, error) {
 	if !e.validIdentity(guildID, userID) {
 		return Result{}, ErrInvalid
 	}
-	encoded, exists, err := e.store.Get(e.memberKey(guildID, userID))
-	if err != nil {
-		return Result{}, err
-	}
-	if !exists {
-		return Result{}, nil
-	}
-	var ref memberRef
-	if json.Unmarshal(encoded, &ref) != nil || !safeID.MatchString(ref.RelationshipID) {
-		return Result{}, storage.ErrCorrupt
-	}
-	result, found, err := e.readRelationship(guildID, ref.RelationshipID)
-	if err != nil {
-		return Result{}, err
-	}
-	if !found || (result.ProposerID != userID && result.RecipientID != userID) ||
-		(result.Status != "pending" && result.Status != "married") {
-		return Result{}, storage.ErrCorrupt
-	}
-	return Result{Relationship: &result, Found: true}, nil
+	var result Result
+	err := e.store.View(func(tx storage.ReadTx) error {
+		relationship, found, err := e.readActive(tx, guildID, userID)
+		if err != nil {
+			return err
+		}
+		if found {
+			result = Result{Relationship: &relationship, Found: true}
+		}
+		return nil
+	})
+	return result, err
 }
 
 // Change applies propose, accept, decline, cancel, or divorce atomically.

@@ -2,6 +2,7 @@ package relationship
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -133,5 +134,61 @@ func TestConcurrentProposalsCannotGiveOneMemberTwoPartners(t *testing.T) {
 	}
 	if succeeded != 1 || conflicted != 1 {
 		t.Fatalf("concurrent proposals succeeded=%d conflicted=%d", succeeded, conflicted)
+	}
+}
+
+func TestGetRemainsConsistentDuringRelationshipTransitions(t *testing.T) {
+	engine, err := New(openTestStore(t), "nekotori", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const transitions = 100
+	start := make(chan struct{})
+	readerErr := make(chan error, 1)
+	var readers sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			<-start
+			for j := 0; j < transitions*4; j++ {
+				state, err := engine.Get("guild", "proposer")
+				if err != nil {
+					select {
+					case readerErr <- err:
+					default:
+					}
+					return
+				}
+				if state.Found && (state.Relationship == nil || state.Relationship.Status != "pending" && state.Relationship.Status != "married") {
+					select {
+					case readerErr <- ErrStateCorrupt:
+					default:
+					}
+					return
+				}
+			}
+		}()
+	}
+	close(start)
+	for i := 0; i < transitions; i++ {
+		proposalID := fmt.Sprintf("proposal-%d", i)
+		acceptID := fmt.Sprintf("accept-%d", i)
+		divorceID := fmt.Sprintf("divorce-%d", i)
+		if _, err := engine.Change("guild", "proposer", "recipient", "propose", proposalID); err != nil {
+			t.Fatalf("proposal %d: %v", i, err)
+		}
+		if _, err := engine.Change("guild", "recipient", "proposer", "accept", acceptID); err != nil {
+			t.Fatalf("accept %d: %v", i, err)
+		}
+		if _, err := engine.Change("guild", "proposer", "", "divorce", divorceID); err != nil {
+			t.Fatalf("divorce %d: %v", i, err)
+		}
+	}
+	readers.Wait()
+	select {
+	case err := <-readerErr:
+		t.Fatalf("consistent read failed during transition: %v", err)
+	default:
 	}
 }
