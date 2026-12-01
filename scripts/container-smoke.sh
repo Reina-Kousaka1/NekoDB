@@ -8,6 +8,7 @@ container="nekodb-smoke-${run_id}-${run_attempt}"
 volume="nekodb-smoke-${run_id}-${run_attempt}"
 backup_volume="nekodb-smoke-backups-${run_id}-${run_attempt}"
 restore_volume="nekodb-smoke-restore-${run_id}-${run_attempt}"
+secret_volume="nekodb-smoke-secrets-${run_id}-${run_attempt}"
 network="nekodb-smoke-${run_id}-${run_attempt}"
 temp_dir=$(mktemp -d)
 chmod 700 "$temp_dir"
@@ -15,6 +16,7 @@ created_container=0
 created_volume=0
 created_backup_volume=0
 created_restore_volume=0
+created_secret_volume=0
 created_network=0
 
 cleanup() {
@@ -29,6 +31,9 @@ cleanup() {
   fi
   if [ "$created_restore_volume" -eq 1 ]; then
     docker volume rm "$restore_volume" >/dev/null 2>&1 || true
+  fi
+  if [ "$created_secret_volume" -eq 1 ]; then
+    docker volume rm "$secret_volume" >/dev/null 2>&1 || true
   fi
   if [ "$created_network" -eq 1 ]; then
     docker network rm "$network" >/dev/null 2>&1 || true
@@ -80,13 +85,14 @@ issue_certificate server '/CN=nekodb.local' server-ca server.ext
 issue_certificate health '/CN=nekodb-health-local' client-ca health.ext
 issue_certificate app '/CN=nekotori-local' client-ca app.ext
 head -c 32 /dev/urandom > "$temp_dir/master.key"
-# Docker runs the service as UID 65532. The files remain inside this private,
-# mode-700 temporary directory and are mounted read-only into the container.
-chmod 644 "$temp_dir/master.key" "$temp_dir/server.key" "$temp_dir/health.key"
+# Populate a private volume with files owned by the runtime UID. Bind-mounted
+# host files keep host ownership and cannot reliably satisfy the runtime's
+# private-file permission checks across Linux and Docker Desktop.
 
 if docker volume inspect "$volume" >/dev/null 2>&1 ||
   docker volume inspect "$backup_volume" >/dev/null 2>&1 ||
   docker volume inspect "$restore_volume" >/dev/null 2>&1 ||
+  docker volume inspect "$secret_volume" >/dev/null 2>&1 ||
   docker network inspect "$network" >/dev/null 2>&1 ||
   docker container inspect "$container" >/dev/null 2>&1; then
   echo 'Refusing to reuse pre-existing smoke-test resources.' >&2
@@ -100,17 +106,25 @@ docker volume create "$backup_volume" >/dev/null
 created_backup_volume=1
 docker volume create "$restore_volume" >/dev/null
 created_restore_volume=1
+docker volume create "$secret_volume" >/dev/null
+created_secret_volume=1
+docker run --rm --restart=no --user 0:0 \
+  --mount "type=volume,source=${secret_volume},target=/secrets" \
+  --mount "type=bind,source=${temp_dir},target=/source,readonly" \
+  --entrypoint /bin/sh golang:1.27.4-bookworm -ec '
+    for name in master server.key health.key app.key; do
+      source_name=$name
+      if [ "$name" = master ]; then source_name=master.key; fi
+      install -o 65532 -g 65532 -m 0400 "/source/$source_name" "/secrets/$name"
+    done
+    for name in server.crt client-ca.crt server-ca.crt health.crt app.crt; do
+      install -o 65532 -g 65532 -m 0444 "/source/$name" "/secrets/$name"
+    done'
 docker run --detach --name "$container" --restart=no \
   --network "$network" \
   --mount "type=volume,source=${volume},target=/var/lib/nekodb" \
   --mount "type=volume,source=${backup_volume},target=/var/backups/nekodb" \
-  --mount "type=bind,source=${temp_dir}/master.key,target=/run/secrets/master,readonly" \
-  --mount "type=bind,source=${temp_dir}/server.crt,target=/run/secrets/server.crt,readonly" \
-  --mount "type=bind,source=${temp_dir}/server.key,target=/run/secrets/server.key,readonly" \
-  --mount "type=bind,source=${temp_dir}/client-ca.crt,target=/run/secrets/client-ca.crt,readonly" \
-  --mount "type=bind,source=${temp_dir}/server-ca.crt,target=/run/secrets/server-ca.crt,readonly" \
-  --mount "type=bind,source=${temp_dir}/health.crt,target=/run/secrets/health.crt,readonly" \
-  --mount "type=bind,source=${temp_dir}/health.key,target=/run/secrets/health.key,readonly" \
+  --mount "type=volume,source=${secret_volume},target=/run/secrets,readonly" \
   --mount "type=bind,source=${PWD}/config/principals.docker.example.json,target=/etc/nekodb/principals.json,readonly" \
   --env NEKODB_LISTEN_ADDRESS=0.0.0.0:8721 \
   --env NEKODB_ALLOW_NON_LOOPBACK=true \
@@ -171,7 +185,7 @@ run_round_trip() {
   module_cache=$(go env GOMODCACHE)
   docker run --rm --network "$network" \
     --mount "type=bind,source=${PWD},target=/src,readonly" \
-    --mount "type=bind,source=${temp_dir},target=/run/smoke,readonly" \
+    --mount "type=volume,source=${secret_volume},target=/run/smoke,readonly" \
     --mount "type=bind,source=${module_cache},target=/go/pkg/mod,readonly" \
     --workdir /src \
     --env GOTOOLCHAIN=local \
@@ -197,7 +211,7 @@ created_container=0
 
 stats=$(docker run --rm --restart=no \
   --mount "type=volume,source=${volume},target=/var/lib/nekodb" \
-  --mount "type=bind,source=${temp_dir}/master.key,target=/run/secrets/master,readonly" \
+  --mount "type=volume,source=${secret_volume},target=/run/secrets,readonly" \
   --env NEKODB_MASTER_KEY_FILE=/run/secrets/master \
   --entrypoint /nekodb-admin "$image" \
   stats --store /var/lib/nekodb/nekodb.wal)
@@ -207,7 +221,7 @@ printf '%s\n' "$stats"
 backup_result=$(docker run --rm --restart=no \
   --mount "type=volume,source=${volume},target=/var/lib/nekodb" \
   --mount "type=volume,source=${backup_volume},target=/var/backups/nekodb" \
-  --mount "type=bind,source=${temp_dir}/master.key,target=/run/secrets/master,readonly" \
+  --mount "type=volume,source=${secret_volume},target=/run/secrets,readonly" \
   --env NEKODB_MASTER_KEY_FILE=/run/secrets/master \
   --entrypoint /nekodb-admin "$image" \
   backup-set --source /var/lib/nekodb/nekodb.wal \
@@ -220,7 +234,7 @@ backup_file=$(printf 'nekodb-gen-%020d-%s.nekobak' "$backup_sequence" "$backup_i
 
 docker run --rm --restart=no \
   --mount "type=volume,source=${backup_volume},target=/var/backups/nekodb,readonly" \
-  --mount "type=bind,source=${temp_dir}/master.key,target=/run/secrets/master,readonly" \
+  --mount "type=volume,source=${secret_volume},target=/run/secrets,readonly" \
   --env NEKODB_MASTER_KEY_FILE=/run/secrets/master \
   --entrypoint /nekodb-admin "$image" \
   verify --backup "/var/backups/nekodb/$backup_file"
@@ -228,7 +242,7 @@ docker run --rm --restart=no \
 docker run --rm --restart=no \
   --mount "type=volume,source=${backup_volume},target=/var/backups/nekodb,readonly" \
   --mount "type=volume,source=${restore_volume},target=/var/lib/nekodb" \
-  --mount "type=bind,source=${temp_dir}/master.key,target=/run/secrets/master,readonly" \
+  --mount "type=volume,source=${secret_volume},target=/run/secrets,readonly" \
   --env NEKODB_MASTER_KEY_FILE=/run/secrets/master \
   --entrypoint /nekodb-admin "$image" \
   restore --backup "/var/backups/nekodb/$backup_file" \
@@ -236,7 +250,7 @@ docker run --rm --restart=no \
 
 restored_stats=$(docker run --rm --restart=no \
   --mount "type=volume,source=${restore_volume},target=/var/lib/nekodb" \
-  --mount "type=bind,source=${temp_dir}/master.key,target=/run/secrets/master,readonly" \
+  --mount "type=volume,source=${secret_volume},target=/run/secrets,readonly" \
   --env NEKODB_MASTER_KEY_FILE=/run/secrets/master \
   --entrypoint /nekodb-admin "$image" \
   stats --store /var/lib/nekodb/restored.wal)
