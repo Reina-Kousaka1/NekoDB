@@ -639,6 +639,10 @@ func openStore(path string, masterKey []byte, keyring *Keyring) (*Store, error) 
 			cleanupTemp()
 			return nil, fmt.Errorf("secure temporary store: %w", err)
 		}
+		if err := secureStoreFile(file); err != nil {
+			cleanupTemp()
+			return nil, fmt.Errorf("secure temporary store: %w", err)
+		}
 		s := newStore(file, abs)
 		if _, err := rand.Read(s.dbID[:]); err != nil {
 			cleanupTemp()

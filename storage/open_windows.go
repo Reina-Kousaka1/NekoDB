@@ -68,6 +68,29 @@ func openReadOnlyRegularFile(path string) (*os.File, error) {
 	return file, nil
 }
 
-// Windows file permissions are inherited from the containing directory ACL.
-// Changing Go's Unix-style mode bits here would not provide an ACL guarantee.
-func secureStoreFile(*os.File) error { return nil }
+// secureStoreFile replaces inherited grants with a protected ACL for the
+// account running NekoDB. Writable opens secure both newly created and
+// existing store files; read-only opens do not change permissions.
+func secureStoreFile(file *os.File) error {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil || user == nil || user.User.Sid == nil {
+		return fmt.Errorf("current Windows user SID is unavailable")
+	}
+	descriptor, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + user.User.Sid.String() + ")")
+	if err != nil {
+		return fmt.Errorf("create private store DACL: %w", err)
+	}
+	dacl, _, err := descriptor.DACL()
+	if err != nil {
+		return fmt.Errorf("read private store DACL: %w", err)
+	}
+	if dacl == nil {
+		return fmt.Errorf("private store DACL is empty")
+	}
+	if err := windows.SetNamedSecurityInfo(file.Name(), windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		nil, nil, dacl, nil); err != nil {
+		return fmt.Errorf("apply private store DACL: %w", err)
+	}
+	return nil
+}

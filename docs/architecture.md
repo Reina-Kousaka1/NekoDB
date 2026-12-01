@@ -290,9 +290,10 @@ Existing store files are opened without following a final-component symlink
 or Windows reparse point, and the opened handle is checked to be a regular
 file before recovery. On Unix, after acquiring the exclusive file lock, NekoDB
 changes an existing store file's mode to `0600`; it fails to open the store if
-that permission change fails. On Windows, Go mode bits do not set a restrictive
-ACL, so access control depends on the ACL inherited from the containing
-directory. NekoDB does not rewrite that ACL.
+that permission change fails. On Windows, writable opens apply a protected
+DACL granting access only to the current account, for both new and existing
+store files. A read-only open does not change the ACL. The containing
+directory's ownership and permissions remain the operator's responsibility.
 On Unix, file locks are inode-scoped; the containing directory must also be
 protected from untrusted writers so they cannot rename or replace the path
 while the store is open. On Windows, the store handle does not share delete
@@ -378,8 +379,8 @@ Active compaction uses an atomic same-directory replacement and stable sidecar
 lock, but older binaries do not honor that lock and must be stopped before the
 operation. The local review also checked
 no-follow store/config opens, bounded configuration reads, and Unix store-mode
-enforcement; Windows private-key ACL enforcement is covered by local and CI
-tests. Store ACLs, parent-directory trust, and provisioning files for a
+enforcement; Windows store and private-key ACL enforcement are covered by
+local and CI tests. Parent-directory trust and provisioning files for a
 different service identity remain operator responsibilities. Purchase-specific checks considered
 transaction atomicity across wallet/history/inventory/receipt, stable replay
 semantics, item-key scoping, nonnegative balances and XP, integer overflow,
