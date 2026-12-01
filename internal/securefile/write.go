@@ -10,8 +10,10 @@ import (
 const maxPrivateWriteBytes = 1 << 20
 
 // WritePrivateNew durably publishes data in a newly created file with
-// restrictive permissions. It never replaces an existing destination.
-// Parent-directory ownership and ACLs remain the caller's responsibility.
+// restrictive permissions. On Windows it applies a protected ACL for the
+// current user before writing any data. It never replaces an existing
+// destination. Parent-directory ownership and access remain the caller's
+// responsibility.
 func WritePrivateNew(path string, data []byte) error {
 	if path == "" || len(data) == 0 || len(data) > maxPrivateWriteBytes {
 		return ErrInvalidFile
@@ -32,6 +34,10 @@ func WritePrivateNew(path string, data []byte) error {
 	tempPath := temp.Name()
 	defer os.Remove(tempPath)
 	if err := temp.Chmod(0o600); err != nil {
+		_ = temp.Close()
+		return ErrInvalidFile
+	}
+	if err := restrictPrivateFileACL(tempPath); err != nil {
 		_ = temp.Close()
 		return ErrInvalidFile
 	}
