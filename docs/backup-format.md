@@ -122,6 +122,39 @@ Experience definitions award fixed integer XP and require a cooldown of at
 least 60,000 milliseconds. The Neko-Tori local throttle is one minute; choose
 a matching or longer NekoDB cooldown for predictable message-award behavior.
 
+Purchase definitions may also rotate a weighted subset of their products. The
+rotation is configured on the complete purchase definition, for example:
+
+```json
+[
+  {
+    "name": "buy",
+    "version": 2,
+    "kind": "economy.purchase.v1",
+    "enabled": false,
+    "rotation": {"interval_ms": 604800000, "count": 2},
+    "products": [
+      {"id": "tea-cup", "name": "Royal Tea Cup", "price": 35, "rotation_weight": 3},
+      {"id": "moon-bow", "name": "Moon Bow", "price": 25},
+      {"id": "storybook", "name": "Moonlit Storybook", "price": 55, "rotation_weight": 2}
+    ]
+  }
+]
+```
+
+This example deliberately leaves the definition disabled. Before registering a
+reviewed copy, preserve all intended fields and products from the current
+`buy` definition, choose a version higher than the stored version, and
+deliberately review `enabled`. `interval_ms` must be from 3,600,000 through
+604,800,000; `count` must be from 1 through 30 and no greater than the number
+of products. Each `rotation_weight` is from 1 through 1,000; an omitted or zero
+weight means 1. Register the full definition through `command-bundle` while
+the store is stopped. Selection is deterministic for the application,
+namespace, guild, definition version, and fixed UTC period, so restarts do not
+reset it. Increasing the definition version intentionally selects a new
+generation. Limited-stock counters follow that generation; see
+`network-protocol-v1.md` for the complete runtime and refund behavior.
+
 Weekly and work are fixed-amount rewards with independently configured rolling
 cooldowns. The example values above are operator choices; neither reward kind
 has an implicit amount or calendar-based reset.
