@@ -336,6 +336,111 @@ func TestRotateKeyPublishesVerifiedGenerationAndExactRollbackBackup(t *testing.T
 	}
 }
 
+func TestRotateKeyPreservesConcurrentTransactionAndExactBackupBoundary(t *testing.T) {
+	root := t.TempDir()
+	activePath := filepath.Join(root, "active.wal")
+	backupPath := filepath.Join(root, "backups", "before-rotation.nekobak")
+	if err := os.MkdirAll(filepath.Dir(backupPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldKey, newKey := testKey(), bytes.Repeat([]byte{0x73}, 32)
+	ring, err := NewKeyring("old-key", map[string][]byte{"old-key": oldKey, "new-key": newKey}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenWithKeyring(activePath, ring)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.Commit("confirmed-before-rotation", []Mutation{{Key: "wallet/confirmed", Value: []byte("125")}}); err != nil {
+		t.Fatal(err)
+	}
+
+	type transactionResult struct {
+		receipt Receipt
+		err     error
+	}
+	callbackReady := make(chan struct{})
+	releaseCallback := make(chan struct{})
+	var releaseOnce sync.Once
+	var callbackReadyOnce sync.Once
+	defer releaseOnce.Do(func() { close(releaseCallback) })
+	transactionDone := make(chan transactionResult, 1)
+	requestDigest := fmt.Sprintf("%064x", 0x712)
+	go func() {
+		receipt, err := store.Transact("pending-during-rotation", requestDigest, func(ReadTx) ([]Mutation, error) {
+			callbackReadyOnce.Do(func() { close(callbackReady) })
+			<-releaseCallback
+			return []Mutation{{Key: "wallet/pending", Value: []byte("25")}}, nil
+		})
+		transactionDone <- transactionResult{receipt: receipt, err: err}
+	}()
+	<-callbackReady
+
+	rotation, rotationErr := store.RotateKey(oldKey, newKey, "new-key", backupPath)
+	releaseOnce.Do(func() { close(releaseCallback) })
+	transaction := <-transactionDone
+	if rotationErr != nil {
+		t.Fatalf("rotate active store while a transaction callback was in flight: %v", rotationErr)
+	}
+	if transaction.err != nil || transaction.receipt.Duplicate || transaction.receipt.Sequence != rotation.Checkpoint.Sequence+1 {
+		t.Fatalf("transaction after key publication=%+v err=%v; checkpoint=%+v", transaction.receipt, transaction.err, rotation.Checkpoint)
+	}
+	if rotation.Checkpoint.Sequence != 1 || rotation.Checkpoint.KeyID != "new-key" || store.KeyID() != "new-key" {
+		t.Fatalf("rotation checkpoint=%+v active key ID=%q", rotation.Checkpoint, store.KeyID())
+	}
+	if value, ok, err := store.Get("wallet/pending"); err != nil || !ok || string(value) != "25" {
+		t.Fatalf("post-rotation transaction value=%q exists=%v err=%v", value, ok, err)
+	}
+	replay, err := store.Transact("pending-during-rotation", requestDigest, func(ReadTx) ([]Mutation, error) {
+		return nil, errors.New("committed transaction callback ran during idempotent replay")
+	})
+	if err != nil || !replay.Duplicate || replay.Sequence != transaction.receipt.Sequence {
+		t.Fatalf("post-rotation idempotent replay=%+v err=%v", replay, err)
+	}
+
+	restoredPath := filepath.Join(root, "restored", "backup.wal")
+	if err := os.MkdirAll(filepath.Dir(restoredPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	backup, err := RestoreBackup(backupPath, restoredPath, oldKey)
+	if err != nil || backup.Sequence != rotation.Checkpoint.Sequence {
+		t.Fatalf("restore exact pre-rotation backup=%+v err=%v", backup, err)
+	}
+	rollbackStore, err := Open(restoredPath, oldKey)
+	if err != nil {
+		t.Fatalf("open pre-rotation backup: %v", err)
+	}
+	if value, ok, err := rollbackStore.Get("wallet/confirmed"); err != nil || !ok || string(value) != "125" {
+		t.Fatalf("confirmed backup value=%q exists=%v err=%v", value, ok, err)
+	}
+	if _, ok, err := rollbackStore.Get("wallet/pending"); err != nil || ok {
+		t.Fatalf("uncommitted transaction appeared in rotation backup: exists=%v err=%v", ok, err)
+	}
+	if err := rollbackStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenWithKeyring(activePath, ring)
+	if err != nil {
+		t.Fatalf("reopen rotated store after concurrent commit: %v", err)
+	}
+	defer reopened.Close()
+	if value, ok, err := reopened.Get("wallet/pending"); err != nil || !ok || string(value) != "25" {
+		t.Fatalf("reopened post-rotation value=%q exists=%v err=%v", value, ok, err)
+	}
+	replay, err = reopened.Transact("pending-during-rotation", requestDigest, func(ReadTx) ([]Mutation, error) {
+		return nil, errors.New("reopened committed callback ran during idempotent replay")
+	})
+	if err != nil || !replay.Duplicate || replay.Sequence != transaction.receipt.Sequence {
+		t.Fatalf("reopened idempotent replay=%+v err=%v", replay, err)
+	}
+}
+
 func TestRotateKeyRejectsInvalidInputsBeforeChangingStore(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rotate-invalid.wal")
 	oldKey, newKey := testKey(), bytes.Repeat([]byte{0x65}, 32)
