@@ -523,7 +523,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		response.Code, response.Message = "FORBIDDEN", "operation is not authorized"
 		return response
 	}
-	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.BankAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
+	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
 		req.ModmailMessageID != "" || req.ModmailDirection != "" || req.ModmailContent != "" || req.ModmailGeneration != 0 || req.ModmailCursor != "" || req.ModerationPhase != "" ||
 		req.ModmailDelivery != nil || req.ModmailClaimID != "" || req.ModmailChannelID != "" || req.ModmailChannelMessageID != "" ||
 		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0) {
@@ -787,7 +787,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			ModmailContent: req.ModmailContent, ModmailGeneration: req.ModmailGeneration, ModmailCursor: req.ModmailCursor,
 			ModmailDelivery: modmailDeliveryFromProtocol(req.ModmailDelivery), ModmailClaimID: req.ModmailClaimID,
 			ModmailChannelID: req.ModmailChannelID, ModmailChannelMessageID: req.ModmailChannelMessageID,
-			TranscriptLimit: req.Limit, ResponseContext: req.ResponseContext,
+			TranscriptLimit: req.Limit, ResponseContext: req.ResponseContext, ResponseLocale: req.ResponseLocale,
 			SelectionKey:   responseSelectionKey(req),
 			IdempotencyKey: req.IdempotencyKey})
 		if err != nil {
@@ -1873,7 +1873,7 @@ func validEconomyTransferRequest(req v1.Request) bool {
 
 func validCommandRegistration(req v1.Request) bool {
 	return appIDPattern.MatchString(req.TargetApplicationID) && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) &&
-		req.TransformationAction == "" && req.SocialAction == "" && req.CareerAction == "" && req.CareerCode == "" && req.CareerActivity == "" &&
+		req.ResponseLocale == "" && req.TransformationAction == "" && req.SocialAction == "" && req.CareerAction == "" && req.CareerCode == "" && req.CareerActivity == "" &&
 		req.ItemID == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && req.Key == "" && req.GuildID == "" && req.UserID == "" && req.RecipientID == "" && req.Amount == 0 &&
 		req.ModerationAction == "" && req.TargetID == "" && req.Reason == "" && req.DurationMS == 0 && req.PurgeLimit == 0 &&
 		req.ModerationPhase == "" && req.ModerationOutcome == "" && req.ModmailDelivery == nil && req.ModmailClaimID == "" &&
@@ -1891,7 +1891,7 @@ func validCommandExecution(req v1.Request) bool {
 	validSocialAction := req.SocialAction == "" || req.SocialAction == "opt-in" || req.SocialAction == "opt-out" ||
 		social.SupportedAction(req.SocialAction)
 	return req.TargetApplicationID == "" && (req.ItemID == "" || productIDPattern.MatchString(req.ItemID)) && len(req.Slot) <= 16 && len(req.PresetAction) <= 8 && len(req.PresetName) <= 24 && len(req.TransformationAction) <= 8 && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) && req.Key == "" && len(req.Value) == 0 &&
-		len(req.PurchaseReference) <= 64 && len(req.ResponseContext) <= 32 &&
+		len(req.PurchaseReference) <= 64 && len(req.ResponseContext) <= 32 && len(req.ResponseLocale) <= 35 &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
 		validModerationPhase && validModerationOutcome && validModerationCaseNumber && len(req.BankAction) <= 8 && len(req.ModerationAction) <= 32 && len(req.TargetID) <= 64 &&
 		len(req.Reason) <= 512 && req.DurationMS >= 0 && req.DurationMS <= int64((28*24*time.Hour)/time.Millisecond) && req.PurgeLimit >= 0 && req.PurgeLimit <= 100 &&
@@ -1997,7 +1997,7 @@ func commandPersonaResponseVariants(values []v1.PersonaResponseVariant) []comman
 	}
 	result := make([]command.PersonaResponseVariant, len(values))
 	for i, value := range values {
-		result[i] = command.PersonaResponseVariant{ID: value.ID, Context: value.Context, Text: value.Text, Weight: value.Weight}
+		result[i] = command.PersonaResponseVariant{ID: value.ID, Context: value.Context, Locale: value.Locale, Text: value.Text, Weight: value.Weight}
 	}
 	return result
 }

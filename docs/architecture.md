@@ -185,7 +185,7 @@ and compatibility references only.
   transfers,
   guild-bank deposits and withdrawals, catalog purchases, inventory reads,
   one-time purchase refunds, moderation case recording, and bounded weighted
-  persona response pools;
+  persona response pools with exact-locale, language, and default fallback;
   arbitrary scripts and expression evaluation are not supported. A separately
   authorized admin principal can register definitions only for explicitly
   allowlisted application IDs.

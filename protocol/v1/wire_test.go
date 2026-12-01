@@ -54,6 +54,23 @@ func TestRequestFrameRoundTripAndStrictVersioning(t *testing.T) {
 	}
 }
 
+func TestPersonaResponseLocaleRoundTripAndBounds(t *testing.T) {
+	request := Request{Version: Version, RequestID: "persona-locale", Operation: "command-execute", Command: "persona-mention",
+		Namespace: "nekotori", GuildID: "guild-1", UserID: "user-1", ResponseContext: "mention", ResponseLocale: "de-CH"}
+	var frame bytes.Buffer
+	if err := WriteRequest(&frame, request); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadRequest(&frame)
+	if err != nil || decoded.ResponseLocale != "de-CH" {
+		t.Fatalf("decoded locale=%q err=%v", decoded.ResponseLocale, err)
+	}
+	request.ResponseLocale = strings.Repeat("a", 36)
+	if err := ValidateRequest(request); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("oversized response locale validation error=%v", err)
+	}
+}
+
 func TestStorageStatsPreserveHardCapacityBounds(t *testing.T) {
 	response := Response{Version: Version, RequestID: "stats-1", OK: true, Stats: &StorageStats{
 		Sequence: 9, LiveKeys: 4, Receipts: 9, WALBytes: 4096,

@@ -97,6 +97,7 @@ var (
 var identifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 var entityID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
 var commandName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+var personaLocale = regexp.MustCompile(`^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8}){0,3}$`)
 var productID = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 var productName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.'!?+-]{0,63}$`)
 var nailColor = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
@@ -186,6 +187,7 @@ type TransformationVariant struct {
 type PersonaResponseVariant struct {
 	ID      string `json:"id"`
 	Context string `json:"context"`
+	Locale  string `json:"locale,omitempty"`
 	Text    string `json:"text"`
 	Weight  uint16 `json:"weight"`
 }
@@ -242,6 +244,7 @@ type Invocation struct {
 	ModmailChannelMessageID string
 	TranscriptLimit         int
 	ResponseContext         string
+	ResponseLocale          string
 	SelectionKey            string
 	SocialAction            string
 	CareerAction            string
@@ -512,7 +515,8 @@ func ValidateDefinition(definition Definition) error {
 		for _, variant := range definition.ResponseVariants {
 			text := strings.TrimSpace(variant.Text)
 			lower := strings.ToLower(text)
-			if !productID.MatchString(variant.ID) || !commandName.MatchString(variant.Context) || variant.Weight == 0 ||
+			if !productID.MatchString(variant.ID) || !commandName.MatchString(variant.Context) ||
+				(len(variant.Locale) > 35 || (variant.Locale != "" && !personaLocale.MatchString(variant.Locale))) || variant.Weight == 0 ||
 				len(text) == 0 || len(text) > 320 || !utf8.ValidString(text) || text != variant.Text ||
 				strings.Contains(lower, "@everyone") || strings.Contains(lower, "@here") || strings.Contains(text, "<@") ||
 				strings.IndexFunc(text, unicode.IsControl) >= 0 {
@@ -522,8 +526,9 @@ func ValidateDefinition(definition Definition) error {
 				return ErrInvalid
 			}
 			seen[variant.ID] = struct{}{}
-			weights[variant.Context] += uint32(variant.Weight)
-			if weights[variant.Context] > 65_535 {
+			weightKey := variant.Context + "\x00" + strings.ToLower(variant.Locale)
+			weights[weightKey] += uint32(variant.Weight)
+			if weights[weightKey] > 65_535 {
 				return ErrInvalid
 			}
 		}
@@ -579,10 +584,31 @@ func validProductCategory(category string, nails *v1.NailDesign) bool {
 }
 
 func selectPersonaResponse(definition Definition, invocation Invocation) (string, bool) {
+	locale := strings.ToLower(strings.TrimSpace(invocation.ResponseLocale))
+	baseLocale := locale
+	if separator := strings.IndexByte(baseLocale, '-'); separator >= 0 {
+		baseLocale = baseLocale[:separator]
+	}
+	selectedLocale := ""
+	foundLocale := false
+	for _, candidate := range []string{locale, baseLocale, ""} {
+		for _, variant := range definition.ResponseVariants {
+			if variant.Context == invocation.ResponseContext && strings.EqualFold(variant.Locale, candidate) {
+				selectedLocale, foundLocale = candidate, true
+				break
+			}
+		}
+		if foundLocale {
+			break
+		}
+	}
+	if !foundLocale {
+		return "", false
+	}
 	variants := make([]PersonaResponseVariant, 0, len(definition.ResponseVariants))
 	var total uint64
 	for _, variant := range definition.ResponseVariants {
-		if variant.Context == invocation.ResponseContext {
+		if variant.Context == invocation.ResponseContext && strings.EqualFold(variant.Locale, selectedLocale) {
 			variants = append(variants, variant)
 			total += uint64(variant.Weight)
 		}
@@ -591,7 +617,7 @@ func selectPersonaResponse(definition Definition, invocation Invocation) (string
 		return "", false
 	}
 	selection := sha256.Sum256([]byte(invocation.ApplicationID + "\x00" + invocation.Namespace + "\x00" +
-		invocation.GuildID + "\x00" + invocation.Name + "\x00" + invocation.ResponseContext + "\x00" +
+		invocation.GuildID + "\x00" + invocation.Name + "\x00" + invocation.ResponseContext + "\x00" + selectedLocale + "\x00" +
 		invocation.SelectionKey + "\x00" + fmt.Sprint(definition.Version)))
 	choice := binary.BigEndian.Uint64(selection[:8]) % total
 	for _, variant := range variants {
@@ -810,7 +836,7 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 	if definition.Kind != KindCareer && (invocation.CareerAction != "" || invocation.CareerCode != "" || invocation.CareerActivity != "") {
 		return Result{}, ErrInvalid
 	}
-	if definition.Kind != KindPersonaResponse && (invocation.ResponseContext != "" || invocation.SelectionKey != "") {
+	if definition.Kind != KindPersonaResponse && (invocation.ResponseContext != "" || invocation.ResponseLocale != "" || invocation.SelectionKey != "") {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindModerationCase && (invocation.ModerationAction != "" || invocation.ModerationPhase != "" ||
@@ -860,6 +886,7 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 	switch definition.Kind {
 	case KindPersonaResponse:
 		if invocation.ResponseContext == "" || !commandName.MatchString(invocation.ResponseContext) ||
+			(len(invocation.ResponseLocale) > 35 || (invocation.ResponseLocale != "" && !personaLocale.MatchString(invocation.ResponseLocale))) ||
 			!entityID.MatchString(invocation.SelectionKey) || invocation.RecipientID != "" || invocation.ItemID != "" ||
 			invocation.Amount != 0 || invocation.IdempotencyKey != "" {
 			return Result{}, ErrInvalid
@@ -1347,7 +1374,7 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 	case KindModmailOutbox:
 		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.ModerationAction != "" ||
 			invocation.ModmailDirection != "" || invocation.ModmailContent != "" || invocation.ModmailGeneration != 0 || invocation.ModmailCursor != "" ||
-			invocation.ResponseContext != "" || invocation.SelectionKey != "" || invocation.SocialAction != "" {
+			invocation.ResponseContext != "" || invocation.ResponseLocale != "" || invocation.SelectionKey != "" || invocation.SocialAction != "" {
 			return Result{}, ErrInvalid
 		}
 		retention := modmail.DefaultOutboxRetention

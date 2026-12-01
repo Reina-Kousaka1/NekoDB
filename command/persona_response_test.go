@@ -45,10 +45,11 @@ func TestPersonaResponseDefinitionsRejectMentionsAndInvalidWeights(t *testing.T)
 		t.Fatalf("valid response definition: %v", err)
 	}
 	for name, mutate := range map[string]func(*Definition){
-		"mass mention":  func(definition *Definition) { definition.ResponseVariants[0].Text = "Hello @everyone" },
-		"user mention":  func(definition *Definition) { definition.ResponseVariants[0].Text = "Hello <@123>" },
-		"zero weight":   func(definition *Definition) { definition.ResponseVariants[0].Weight = 0 },
-		"empty context": func(definition *Definition) { definition.ResponseVariants[0].Context = "" },
+		"mass mention":   func(definition *Definition) { definition.ResponseVariants[0].Text = "Hello @everyone" },
+		"user mention":   func(definition *Definition) { definition.ResponseVariants[0].Text = "Hello <@123>" },
+		"zero weight":    func(definition *Definition) { definition.ResponseVariants[0].Weight = 0 },
+		"empty context":  func(definition *Definition) { definition.ResponseVariants[0].Context = "" },
+		"invalid locale": func(definition *Definition) { definition.ResponseVariants[0].Locale = "../../secret" },
 		"duplicate id": func(definition *Definition) {
 			definition.ResponseVariants = append(definition.ResponseVariants, definition.ResponseVariants[0])
 		},
@@ -59,6 +60,30 @@ func TestPersonaResponseDefinitionsRejectMentionsAndInvalidWeights(t *testing.T)
 			mutate(&definition)
 			if err := ValidateDefinition(definition); !errors.Is(err, ErrInvalid) {
 				t.Fatalf("invalid response definition error=%v", err)
+			}
+		})
+	}
+}
+
+func TestPersonaResponsesPreferExactThenLanguageThenDefaultLocale(t *testing.T) {
+	definition := Definition{Version: 4, ResponseVariants: []PersonaResponseVariant{
+		{ID: "default", Context: "mention", Text: "Default response", Weight: 1},
+		{ID: "english", Context: "mention", Locale: "en", Text: "English response", Weight: 1},
+		{ID: "american", Context: "mention", Locale: "en-US", Text: "US English response", Weight: 1},
+		{ID: "german", Context: "mention", Locale: "de", Text: "German response", Weight: 1},
+	}}
+	for _, test := range []struct {
+		name   string
+		locale string
+		want   string
+	}{{"exact locale", "en-US", "US English response"}, {"language fallback", "de-CH", "German response"},
+		{"default fallback", "ja-JP", "Default response"}, {"no locale", "", "Default response"}} {
+		t.Run(test.name, func(t *testing.T) {
+			invocation := Invocation{ApplicationID: "nekotori", Namespace: "persona", Name: "mention", GuildID: "guild-1",
+				UserID: "user-1", ResponseContext: "mention", ResponseLocale: test.locale, SelectionKey: "message-1"}
+			got, ok := selectPersonaResponse(definition, invocation)
+			if !ok || got != test.want {
+				t.Fatalf("selectPersonaResponse(locale=%q)=(%q,%t), want %q", test.locale, got, ok, test.want)
 			}
 		})
 	}

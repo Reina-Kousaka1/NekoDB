@@ -295,11 +295,15 @@ The offline `nekodb-admin command` utility accepts a strict JSON catalog file
 through `--products-file` (maximum 8 KiB) for purchase definitions.
 
 The `persona.response.v1` command kind serves bounded, data-only response pools.
-An execution supplies `response_context`; the protocol request ID is the stable
-selection key, so retries of the same request against the same definition
-version return the same weighted choice.
+An execution supplies `response_context` and may supply `response_locale` as a
+short BCP-47-style language tag. The engine selects an exact locale first, then
+the language-only variant, then the untagged default pool. If none exists, the
+request fails closed. The protocol request ID is the stable selection key, so
+retries of the same request, locale, and definition version return the same
+weighted choice.
 Each definition permits at most 16 variants, with a maximum of 320 UTF-8 bytes
-per response. Weights are positive and total at most 65,535 per context.
+per response. Weights are positive and total at most 65,535 per context and
+locale.
 Control characters, Discord mention syntax, `@everyone`, and `@here` are
 rejected. Responses contain no executable templates or interpolation. An
 authorized admin can publish a higher definition version and clients receive

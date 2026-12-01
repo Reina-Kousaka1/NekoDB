@@ -441,7 +441,9 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		Transformations: []v1.TransformationVariant{{ID: "mooncat", Name: "Moonlit Neko", Ears: "silver", Tail: "ribbon", Outfit: "starlight"}}}
 	personaDefinition := v1.CommandDefinition{Name: "persona-mention", Version: 1, Kind: "persona.response.v1", Enabled: true,
 		ResponseVariants: []v1.PersonaResponseVariant{{ID: "boutique", Context: "mention", Text: "I was just passing by the Neko Boutique. ♡", Weight: 3},
-			{ID: "bells", Context: "mention", Text: "A little bell rang, and here I am.", Weight: 1}}}
+			{ID: "bells", Context: "mention", Text: "A little bell rang, and here I am.", Weight: 1},
+			{ID: "german", Context: "mention", Locale: "de", Text: "Ich war nur in der Neko Boutique unterwegs. ♡", Weight: 1},
+			{ID: "swiss-german", Context: "mention", Locale: "de-CH", Text: "Ich war nur kurz in der Neko-Boutique. ♡", Weight: 1}}}
 	calendarDefinition := v1.CommandDefinition{Name: "collection", Version: 1, Kind: "boutique.calendar.v1", Enabled: true,
 		Calendar: &v1.FashionCalendar{TimeZone: "Europe/Berlin", Region: "de", DefaultCollection: "everyday",
 			Guilds:  []v1.GuildCalendarSettings{{GuildID: "guild-rotated", TimeZone: "Europe/Berlin", DefaultCollection: "autumn"}},
@@ -539,9 +541,10 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		t.Fatalf("career state leaked across guilds: %+v", otherGuildCareer)
 	}
 	personaRequest := v1.Request{Version: v1.Version, RequestID: "persona-message-100", Operation: "command-execute",
-		Command: "persona-mention", Namespace: "test", GuildID: "guild-command", UserID: "user-command", ResponseContext: "mention"}
+		Command: "persona-mention", Namespace: "test", GuildID: "guild-command", UserID: "user-command", ResponseContext: "mention", ResponseLocale: "de-CH"}
 	personaResponse, err := db.Do(ctx, personaRequest)
-	if err != nil || !personaResponse.OK || personaResponse.CommandResult == nil || personaResponse.CommandResult.PersonaResponse == "" {
+	if err != nil || !personaResponse.OK || personaResponse.CommandResult == nil ||
+		personaResponse.CommandResult.PersonaResponse != "Ich war nur kurz in der Neko-Boutique. ♡" {
 		t.Fatalf("dynamic persona response=%+v err=%v", personaResponse, err)
 	}
 	personaReplay, err := db.Do(ctx, personaRequest)
@@ -549,13 +552,19 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		personaReplay.CommandResult.PersonaResponse != personaResponse.CommandResult.PersonaResponse {
 		t.Fatalf("persona request replay=%+v original=%+v err=%v", personaReplay, personaResponse, err)
 	}
+	personaRequest.RequestID, personaRequest.ResponseLocale = "persona-message-102", "de-AT"
+	languageFallback, err := db.Do(ctx, personaRequest)
+	if err != nil || !languageFallback.OK || languageFallback.CommandResult == nil ||
+		languageFallback.CommandResult.PersonaResponse != "Ich war nur in der Neko Boutique unterwegs. ♡" {
+		t.Fatalf("persona language fallback=%+v err=%v", languageFallback, err)
+	}
 	updatedPersona := personaDefinition
 	updatedPersona.Version = 2
 	updatedPersona.ResponseVariants = []v1.PersonaResponseVariant{{ID: "fresh", Context: "mention", Text: "The updated response pool is live.", Weight: 1}}
 	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", updatedPersona); err != nil {
 		t.Fatalf("update response pool: %v", err)
 	}
-	personaRequest.RequestID = "persona-message-101"
+	personaRequest.RequestID, personaRequest.ResponseLocale = "persona-message-101", "ja-JP"
 	updatedResponse, err := db.Do(ctx, personaRequest)
 	if err != nil || !updatedResponse.OK || updatedResponse.CommandResult == nil ||
 		updatedResponse.CommandResult.PersonaResponse != "The updated response pool is live." {
