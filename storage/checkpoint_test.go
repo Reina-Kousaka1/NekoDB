@@ -11,6 +11,46 @@ import (
 	"testing"
 )
 
+func TestCompactionMetricsTrackOutcomeAndResetOnReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "metrics.wal")
+	key := testKey()
+	store, err := Open(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Commit("metrics-seed", []Mutation{{Key: "account", Value: []byte("42")}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Compact([]byte("wrong-key")); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("invalid-key compaction error=%v", err)
+	}
+	failed, err := store.Stats()
+	if err != nil || failed.CompactionAttempts != 1 || failed.CompactionFailures != 1 || !failed.LastCompactionAt.IsZero() {
+		t.Fatalf("failed compaction metrics=%+v err=%v", failed, err)
+	}
+	if _, err := store.Compact(key); err != nil {
+		t.Fatal("compact store:", err)
+	}
+	completed, err := store.Stats()
+	if err != nil || completed.CompactionAttempts != 2 || completed.CompactionFailures != 1 ||
+		completed.CompactionDurationNanosTotal == 0 || completed.LastCompactionAt.IsZero() {
+		t.Fatalf("completed compaction metrics=%+v err=%v", completed, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = Open(path, key)
+	if err != nil {
+		t.Fatal("reopen store:", err)
+	}
+	defer store.Close()
+	reopened, err := store.Stats()
+	if err != nil || reopened.CompactionAttempts != 0 || reopened.CompactionFailures != 0 ||
+		reopened.CompactionDurationNanosTotal != 0 || !reopened.LastCompactionAt.IsZero() {
+		t.Fatalf("compaction metrics persisted across process boundary: %+v err=%v", reopened, err)
+	}
+}
+
 func TestActiveCompactPreservesValuesAndReceiptsAcrossReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "active.wal")
 	key := testKey()

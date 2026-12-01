@@ -449,7 +449,12 @@ func (c *Client) RuntimeMetrics(ctx context.Context, requestID string) (v1.Runti
 		metrics.ActiveConnections < 0 || metrics.ActiveConnections > metrics.MaxConnections ||
 		metrics.ConnectionsTotal < uint64(metrics.ActiveConnections) || metrics.RequestsFailed > metrics.RequestsTotal ||
 		metrics.CommandExecutionsFailed > metrics.CommandExecutionsTotal || metrics.CommandExecutionsTotal > metrics.RequestsTotal ||
-		metrics.CommandDurationNanosTotal > metrics.RequestDurationNanosTotal || metrics.Goroutines < 1 {
+		metrics.CommandDurationNanosTotal > metrics.RequestDurationNanosTotal || metrics.Goroutines < 1 ||
+		metrics.StorageBytes < 0 || metrics.MaxStorageBytes < 1 || metrics.StorageBytes > metrics.MaxStorageBytes ||
+		metrics.WALBytes < 0 || metrics.MaxWALBytes < 0 || metrics.WALBytes > metrics.MaxWALBytes ||
+		metrics.CompactionFailures > metrics.CompactionAttempts ||
+		(metrics.CompactionAttempts == 0 && metrics.LastCompactionAt != nil) ||
+		(metrics.CompactionAttempts > metrics.CompactionFailures && metrics.LastCompactionAt == nil) {
 		return v1.RuntimeMetrics{}, v1.ErrInvalidFrame
 	}
 	return metrics, nil

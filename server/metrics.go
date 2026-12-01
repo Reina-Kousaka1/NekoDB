@@ -52,23 +52,35 @@ func (s *Server) RuntimeMetrics() (v1.RuntimeMetrics, error) {
 	if active > s.config.MaxConnections {
 		return v1.RuntimeMetrics{}, errors.New("NekoDB runtime metrics are inconsistent")
 	}
+	var lastCompactionAt *time.Time
+	if !stats.LastCompactionAt.IsZero() {
+		lastCompactionAt = &stats.LastCompactionAt
+	}
 	return v1.RuntimeMetrics{
-		CollectedAt:               time.Now().UTC(),
-		UptimeMilliseconds:        max(int64(0), time.Since(s.startedAt).Milliseconds()),
-		ConnectionsTotal:          s.metrics.connectionsTotal.Load(),
-		ActiveConnections:         active,
-		MaxConnections:            s.config.MaxConnections,
-		RequestsTotal:             s.metrics.requestsTotal.Load(),
-		RequestsFailed:            s.metrics.requestsFailed.Load(),
-		RequestDurationNanosTotal: s.metrics.requestDurationNanosTotal.Load(),
-		CommandExecutionsTotal:    s.metrics.commandsTotal.Load(),
-		CommandExecutionsFailed:   s.metrics.commandsFailed.Load(),
-		CommandDurationNanosTotal: s.metrics.commandDurationNanosTotal.Load(),
-		TransactionsCommitted:     stats.Sequence,
-		HeapAllocBytes:            memory.HeapAlloc,
-		HeapSysBytes:              memory.HeapSys,
-		Goroutines:                runtime.NumGoroutine(),
-		GarbageCollections:        memory.NumGC,
+		CollectedAt:                  time.Now().UTC(),
+		UptimeMilliseconds:           max(int64(0), time.Since(s.startedAt).Milliseconds()),
+		ConnectionsTotal:             s.metrics.connectionsTotal.Load(),
+		ActiveConnections:            active,
+		MaxConnections:               s.config.MaxConnections,
+		RequestsTotal:                s.metrics.requestsTotal.Load(),
+		RequestsFailed:               s.metrics.requestsFailed.Load(),
+		RequestDurationNanosTotal:    s.metrics.requestDurationNanosTotal.Load(),
+		CommandExecutionsTotal:       s.metrics.commandsTotal.Load(),
+		CommandExecutionsFailed:      s.metrics.commandsFailed.Load(),
+		CommandDurationNanosTotal:    s.metrics.commandDurationNanosTotal.Load(),
+		TransactionsCommitted:        stats.Sequence,
+		StorageBytes:                 stats.StorageBytes,
+		MaxStorageBytes:              stats.MaxStorageBytes,
+		WALBytes:                     stats.WALBytes,
+		MaxWALBytes:                  stats.MaxWALBytes,
+		CompactionAttempts:           stats.CompactionAttempts,
+		CompactionFailures:           stats.CompactionFailures,
+		CompactionDurationNanosTotal: stats.CompactionDurationNanosTotal,
+		LastCompactionAt:             lastCompactionAt,
+		HeapAllocBytes:               memory.HeapAlloc,
+		HeapSysBytes:                 memory.HeapSys,
+		Goroutines:                   runtime.NumGoroutine(),
+		GarbageCollections:           memory.NumGC,
 	}, nil
 }
 

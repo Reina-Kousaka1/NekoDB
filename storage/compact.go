@@ -123,7 +123,9 @@ func samePath(left, right string) bool {
 }
 
 func (s *Store) compactWithKeysAndPublisher(sourceMasterKey, destinationMasterKey []byte, destinationKeyID, rollbackBackupPath string,
-	publish func(string, string) error) (CheckpointInfo, BackupInfo, error) {
+	publish func(string, string) error) (checkpoint CheckpointInfo, backup BackupInfo, resultErr error) {
+	started := time.Now()
+	defer func() { s.recordCompaction(started, resultErr) }()
 	if s == nil || len(sourceMasterKey) != 32 || len(destinationMasterKey) != 32 ||
 		(destinationKeyID != "" && !validKeyID(destinationKeyID)) {
 		return CheckpointInfo{}, BackupInfo{}, ErrInvalidKey
@@ -234,6 +236,21 @@ func (s *Store) compactWithKeysAndPublisher(sourceMasterKey, destinationMasterKe
 		return CheckpointInfo{}, rollbackBackup, fmt.Errorf("compacted store was published but could not be reopened: %w", ErrOutcomeUnknown)
 	}
 	return info, rollbackBackup, nil
+}
+
+func (s *Store) recordCompaction(started time.Time, err error) {
+	if s == nil {
+		return
+	}
+	s.compactionMetricsMu.Lock()
+	defer s.compactionMetricsMu.Unlock()
+	s.compactionAttempts++
+	if err != nil {
+		s.compactionFailures++
+	} else {
+		s.lastCompactionAt = time.Now().UTC()
+	}
+	s.compactionDurationNanosTotal += uint64(max(int64(0), time.Since(started).Nanoseconds()))
 }
 
 func createRotationRollbackBackup(candidatePath string, candidateKey, rollbackKey []byte, rollbackKeyID, backupPath string,

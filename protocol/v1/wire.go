@@ -830,22 +830,30 @@ type StorageStats struct {
 // RuntimeMetrics contains process-wide aggregate counters and memory values.
 // It deliberately excludes client identities, namespaces, keys, and payloads.
 type RuntimeMetrics struct {
-	CollectedAt               time.Time `json:"collected_at"`
-	UptimeMilliseconds        int64     `json:"uptime_ms"`
-	ConnectionsTotal          uint64    `json:"connections_total"`
-	ActiveConnections         int       `json:"active_connections"`
-	MaxConnections            int       `json:"max_connections"`
-	RequestsTotal             uint64    `json:"requests_total"`
-	RequestsFailed            uint64    `json:"requests_failed"`
-	RequestDurationNanosTotal uint64    `json:"request_duration_ns_total"`
-	CommandExecutionsTotal    uint64    `json:"command_executions_total"`
-	CommandExecutionsFailed   uint64    `json:"command_executions_failed"`
-	CommandDurationNanosTotal uint64    `json:"command_duration_ns_total"`
-	TransactionsCommitted     uint64    `json:"transactions_committed"`
-	HeapAllocBytes            uint64    `json:"heap_alloc_bytes"`
-	HeapSysBytes              uint64    `json:"heap_sys_bytes"`
-	Goroutines                int       `json:"goroutines"`
-	GarbageCollections        uint32    `json:"garbage_collections"`
+	CollectedAt                  time.Time  `json:"collected_at"`
+	UptimeMilliseconds           int64      `json:"uptime_ms"`
+	ConnectionsTotal             uint64     `json:"connections_total"`
+	ActiveConnections            int        `json:"active_connections"`
+	MaxConnections               int        `json:"max_connections"`
+	RequestsTotal                uint64     `json:"requests_total"`
+	RequestsFailed               uint64     `json:"requests_failed"`
+	RequestDurationNanosTotal    uint64     `json:"request_duration_ns_total"`
+	CommandExecutionsTotal       uint64     `json:"command_executions_total"`
+	CommandExecutionsFailed      uint64     `json:"command_executions_failed"`
+	CommandDurationNanosTotal    uint64     `json:"command_duration_ns_total"`
+	TransactionsCommitted        uint64     `json:"transactions_committed"`
+	StorageBytes                 int64      `json:"storage_bytes"`
+	MaxStorageBytes              int64      `json:"max_storage_bytes"`
+	WALBytes                     int64      `json:"wal_bytes"`
+	MaxWALBytes                  int64      `json:"max_wal_bytes"`
+	CompactionAttempts           uint64     `json:"compaction_attempts"`
+	CompactionFailures           uint64     `json:"compaction_failures"`
+	CompactionDurationNanosTotal uint64     `json:"compaction_duration_ns_total"`
+	LastCompactionAt             *time.Time `json:"last_compaction_at,omitempty"`
+	HeapAllocBytes               uint64     `json:"heap_alloc_bytes"`
+	HeapSysBytes                 uint64     `json:"heap_sys_bytes"`
+	Goroutines                   int        `json:"goroutines"`
+	GarbageCollections           uint32     `json:"garbage_collections"`
 }
 
 type Receipt struct {

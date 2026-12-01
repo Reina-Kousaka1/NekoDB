@@ -105,17 +105,21 @@ type Entry struct {
 
 // Stats is a point-in-time view of bounded in-memory and WAL counters.
 type Stats struct {
-	Sequence        uint64
-	LiveKeys        int
-	Receipts        int
-	BaseBytes       int64
-	WALBytes        int64
-	StorageBytes    int64
-	MaxLiveKeys     int
-	MaxReceipts     int
-	MaxWALBytes     int64
-	MaxStorageBytes int64
-	Ready           bool
+	Sequence                     uint64
+	LiveKeys                     int
+	Receipts                     int
+	BaseBytes                    int64
+	WALBytes                     int64
+	StorageBytes                 int64
+	MaxLiveKeys                  int
+	MaxReceipts                  int
+	MaxWALBytes                  int64
+	MaxStorageBytes              int64
+	CompactionAttempts           uint64
+	CompactionFailures           uint64
+	CompactionDurationNanosTotal uint64
+	LastCompactionAt             time.Time
+	Ready                        bool
 }
 
 type transactionPayload struct {
@@ -369,29 +373,34 @@ func digestEntries(entries []Entry) [sha256.Size]byte {
 // Store serializes durable in-process WAL appends and holds exclusive OS-level
 // locks on both the WAL and its stable sidecar for its lifetime.
 type Store struct {
-	mu                 sync.RWMutex
-	file               *os.File
-	lockFile           *os.File
-	appendFrameForTest func([]byte) error
-	path               string
-	dbID               [16]byte
-	keyID              string
-	aead               cipher.AEAD
-	header             []byte
-	values             map[string][]byte
-	keyVersions        map[string]uint64
-	tombstones         map[string]uint64
-	activeTrackers     map[*readTracker]struct{}
-	history            map[string][]historicalValue
-	historyEntries     int
-	historyBytes       int
-	receipts           map[string]priorReceipt
-	sequence           uint64
-	baseBytes          int64
-	poisoned           bool
-	closed             bool
-	format             uint16
-	readOnly           bool
+	mu                           sync.RWMutex
+	file                         *os.File
+	lockFile                     *os.File
+	appendFrameForTest           func([]byte) error
+	path                         string
+	dbID                         [16]byte
+	keyID                        string
+	aead                         cipher.AEAD
+	header                       []byte
+	values                       map[string][]byte
+	keyVersions                  map[string]uint64
+	tombstones                   map[string]uint64
+	activeTrackers               map[*readTracker]struct{}
+	history                      map[string][]historicalValue
+	compactionMetricsMu          sync.Mutex
+	compactionAttempts           uint64
+	compactionFailures           uint64
+	compactionDurationNanosTotal uint64
+	lastCompactionAt             time.Time
+	historyEntries               int
+	historyBytes                 int
+	receipts                     map[string]priorReceipt
+	sequence                     uint64
+	baseBytes                    int64
+	poisoned                     bool
+	closed                       bool
+	format                       uint16
+	readOnly                     bool
 }
 
 func (s *Store) observationVersion(key string, exists bool, startSequence uint64) uint64 {
@@ -1345,11 +1354,20 @@ func (s *Store) Stats() (Stats, error) {
 			activeReceipts++
 		}
 	}
+	s.compactionMetricsMu.Lock()
+	compactionAttempts := s.compactionAttempts
+	compactionFailures := s.compactionFailures
+	compactionDurationNanosTotal := s.compactionDurationNanosTotal
+	lastCompactionAt := s.lastCompactionAt
+	s.compactionMetricsMu.Unlock()
 	return Stats{
 		Sequence: s.sequence, LiveKeys: len(s.values), Receipts: activeReceipts, BaseBytes: s.baseBytes,
 		WALBytes: storageBytes - s.baseBytes, StorageBytes: storageBytes,
 		MaxLiveKeys: maxLiveKeys, MaxReceipts: maxReceipts, MaxWALBytes: maxStoreBytes - s.baseBytes,
-		MaxStorageBytes: maxStoreBytes, Ready: !s.poisoned,
+		MaxStorageBytes: maxStoreBytes, CompactionAttempts: compactionAttempts,
+		CompactionFailures:           compactionFailures,
+		CompactionDurationNanosTotal: compactionDurationNanosTotal,
+		LastCompactionAt:             lastCompactionAt, Ready: !s.poisoned,
 	}, nil
 }
 
