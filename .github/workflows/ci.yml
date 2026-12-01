@@ -81,21 +81,21 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Fuzz backup verification
-        run: go test ./storage -run=^$ -fuzz=FuzzVerifyBackup -fuzztime=10s -parallel=2
+        run: go test ./storage -run=^$ -fuzz=^FuzzVerifyBackup$ -fuzztime=10s -parallel=2
       - name: Fuzz standalone restore
-        run: go test ./storage -run=^$ -fuzz=FuzzRestoreBackup -fuzztime=10s -parallel=2
+        run: go test ./storage -run=^$ -fuzz=^FuzzRestoreBackup$ -fuzztime=10s -parallel=2
       - name: Fuzz WAL recovery
-        run: go test ./storage -run=^$ -fuzz=FuzzOpenStoreRecovery -fuzztime=10s -parallel=2
+        run: go test ./storage -run=^$ -fuzz=^FuzzOpenStoreRecovery$ -fuzztime=10s -parallel=2
       - name: Fuzz protocol request decoding
-        run: go test ./protocol/v1 -run=^$ -fuzz=FuzzReadRequest -fuzztime=10s -parallel=2
+        run: go test ./protocol/v1 -run=^$ -fuzz=^FuzzReadRequest$ -fuzztime=10s -parallel=2
       - name: Fuzz protocol response decoding
-        run: go test ./protocol/v1 -run=^$ -fuzz=FuzzReadResponse -fuzztime=10s -parallel=2
+        run: go test ./protocol/v1 -run=^$ -fuzz=^FuzzReadResponse$ -fuzztime=10s -parallel=2
       - name: Fuzz persistent hash decoding
-        run: go test ./datatype -run=^$ -fuzz=FuzzDecodeHash -fuzztime=10s -parallel=2
+        run: go test ./datatype -run=^$ -fuzz=^FuzzDecodeHash$ -fuzztime=10s -parallel=2
       - name: Fuzz persistent list decoding
-        run: go test ./datatype -run=^$ -fuzz=FuzzDecodeList -fuzztime=10s -parallel=2
+        run: go test ./datatype -run=^$ -fuzz=^FuzzDecodeList$ -fuzztime=10s -parallel=2
       - name: Fuzz persistent sorted-set decoding
-        run: go test ./datatype -run=^$ -fuzz=FuzzDecodeSortedSet -fuzztime=10s -parallel=2
+        run: go test ./datatype -run=^$ -fuzz=^FuzzDecodeSortedSet$ -fuzztime=10s -parallel=2
 
   container-build:
     runs-on: ubuntu-latest
