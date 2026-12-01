@@ -51,6 +51,22 @@ total retained bytes. It never prints the master key, stored keys, or values.
 Do not store the backup directory on the same failure domain if it is intended
 to protect against loss of the active database device.
 
+To inspect an existing set without creating or pruning generations, run:
+
+```sh
+NEKODB_MASTER_KEY_FILE=/secure/nekodb.key nekodb-admin backup-status \
+  --directory /mnt/independent-backups/nekodb
+```
+
+This verifies and fully replays every managed artifact before reporting the
+generation count, oldest and newest committed sequences, and total artifact
+bytes. An empty directory is reported as an empty verified set. The command
+does not create a lock file or modify the directory. Because a strictly
+read-only inspection cannot coordinate through the writer lock without
+changing the filesystem, concurrent publication or retention may make the
+inspection fail; retry after backup activity ends. The command accepts the
+single-key mode through `NEKODB_MASTER_KEY_FILE`.
+
 ## Boundaries
 
 - The lock coordinates NekoDB backup-set writers only. It cannot stop an

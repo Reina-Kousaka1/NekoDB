@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -35,10 +36,60 @@ type BackupSetInfo struct {
 	Removed         int
 }
 
+// BackupSetStatus reports aggregate information for a fully verified managed
+// backup set. It intentionally contains no filesystem paths or database data.
+type BackupSetStatus struct {
+	GenerationCount int
+	OldestSequence  uint64
+	NewestSequence  uint64
+	TotalBytes      int64
+}
+
 type backupGeneration struct {
 	path string
 	name string
 	info BackupInfo
+}
+
+// InspectBackupSet verifies every managed backup artifact and reports its
+// aggregate size and sequence range. It does not create lock files, modify
+// artifacts, or remove generations. A concurrent set update may cause this
+// read-only inspection to fail; callers can retry after the writer finishes.
+func InspectBackupSet(directory string, masterKey []byte) (BackupSetStatus, error) {
+	if len(masterKey) != 32 {
+		return BackupSetStatus{}, ErrInvalidKey
+	}
+	abs, err := filepath.Abs(directory)
+	if err != nil {
+		return BackupSetStatus{}, errors.New("unable to resolve backup directory")
+	}
+	dirInfo, err := os.Lstat(abs)
+	if err != nil || !dirInfo.IsDir() || dirInfo.Mode()&os.ModeSymlink != 0 {
+		return BackupSetStatus{}, errors.New("backup directory must be an existing non-symlink directory")
+	}
+	generations, err := readVerifiedGenerations(abs, masterKey, "")
+	if err != nil {
+		return BackupSetStatus{}, err
+	}
+	status := BackupSetStatus{GenerationCount: len(generations)}
+	if len(generations) == 0 {
+		return status, nil
+	}
+	status.OldestSequence = generations[0].info.Sequence
+	status.NewestSequence = generations[len(generations)-1].info.Sequence
+	maxTotalBytes := int64(maxBackupGenerations) * (int64(backupCoreSize+backupTrailerSize) + int64(maxStoreBytes))
+	for _, generation := range generations {
+		info, err := os.Lstat(generation.path)
+		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return BackupSetStatus{}, ErrBackupSetCorrupt
+		}
+		if generation.info.PayloadBytes > int64(maxStoreBytes) || info.Size() > maxTotalBytes ||
+			status.TotalBytes > maxTotalBytes-info.Size() {
+			return BackupSetStatus{}, ErrBackupSetLimit
+		}
+		status.TotalBytes += info.Size()
+	}
+	return status, nil
 }
 
 // CreateBackupGeneration adds a verified compact standalone artifact to a
@@ -171,7 +222,7 @@ func readVerifiedGenerations(directory string, masterKey []byte, databaseID stri
 	}
 	entries, readErr := dir.ReadDir(maxBackupSetEntries + 1)
 	closeErr := dir.Close()
-	if readErr != nil || closeErr != nil {
+	if (readErr != nil && !(errors.Is(readErr, io.EOF) && len(entries) == 0)) || closeErr != nil {
 		return nil, errors.New("unable to read backup directory safely")
 	}
 	if len(entries) > maxBackupSetEntries {
@@ -195,6 +246,9 @@ func readVerifiedGenerations(directory string, masterKey []byte, databaseID stri
 		}
 		path := filepath.Join(directory, name)
 		info, err := VerifyBackup(path, masterKey)
+		if databaseID == "" {
+			databaseID = info.DatabaseID
+		}
 		if err != nil || info.Sequence != sequence || info.BackupID != backupID || info.DatabaseID != databaseID {
 			return nil, ErrBackupSetCorrupt
 		}

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -62,6 +63,109 @@ func TestBackupGenerationRetentionKeepsTwoRestorableGenerations(t *testing.T) {
 		if err != nil || closeErr != nil || !ok || string(value) != strconv.Itoa(int(generation.info.Sequence)*100) {
 			t.Fatalf("restored sequence %d balance=%q ok=%v err=%v close=%v", generation.info.Sequence, value, ok, err, closeErr)
 		}
+	}
+}
+
+func TestInspectBackupSetVerifiesAndReportsAggregatesWithoutMutation(t *testing.T) {
+	root := t.TempDir()
+	backupDir := filepath.Join(root, "backups")
+	if err := os.Mkdir(backupDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(filepath.Join(root, "store.wal"), testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	empty, err := InspectBackupSet(backupDir, testKey())
+	if err != nil || empty != (BackupSetStatus{}) {
+		t.Fatalf("empty status=%+v err=%v", empty, err)
+	}
+	for sequence := 1; sequence <= 3; sequence++ {
+		if _, err := store.Commit(fmt.Sprintf("inspect-%d", sequence), []Mutation{{
+			Key: "wallet", Value: []byte(strconv.Itoa(sequence)),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.CreateBackupGeneration(backupDir, testKey(), 3); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, err := os.ReadDir(backupDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expectedBytes int64
+	for _, entry := range before {
+		if strings.HasSuffix(entry.Name(), ".nekobak") {
+			info, err := entry.Info()
+			if err != nil {
+				t.Fatal(err)
+			}
+			expectedBytes += info.Size()
+		}
+	}
+	status, err := InspectBackupSet(backupDir, testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.GenerationCount != 3 || status.OldestSequence != 1 || status.NewestSequence != 3 || status.TotalBytes != expectedBytes {
+		t.Fatalf("status=%+v expected_bytes=%d", status, expectedBytes)
+	}
+	after, err := os.ReadDir(backupDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != len(before) {
+		t.Fatalf("inspection changed directory entry count: before=%d after=%d", len(before), len(after))
+	}
+	if _, err := InspectBackupSet(backupDir, []byte("wrong-key")); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("invalid key error=%v", err)
+	}
+	if _, err := InspectBackupSet(filepath.Join(root, "missing"), testKey()); err == nil {
+		t.Fatal("missing directory was accepted")
+	}
+}
+
+func TestInspectBackupSetRejectsDamagedGeneration(t *testing.T) {
+	root := t.TempDir()
+	backupDir := filepath.Join(root, "backups")
+	if err := os.Mkdir(backupDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(filepath.Join(root, "store.wal"), testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.Commit("inspect-corrupt", []Mutation{{Key: "wallet", Value: []byte("1")}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateBackupGeneration(backupDir, testKey(), 2); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(backupDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var artifact string
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".nekobak") {
+			artifact = filepath.Join(backupDir, entry.Name())
+			break
+		}
+	}
+	contents, err := os.ReadFile(artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents[len(contents)-1] ^= 0x80
+	if err := os.WriteFile(artifact, contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InspectBackupSet(backupDir, testKey()); !errors.Is(err, ErrBackupSetCorrupt) {
+		t.Fatalf("damaged backup error=%v", err)
 	}
 }
 

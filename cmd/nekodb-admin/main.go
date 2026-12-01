@@ -34,7 +34,7 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if out == nil || len(args) == 0 {
-		return errors.New("usage: nekodb-admin <pki-ca|pki-server|pki-client|keygen|keyring-check|keyring-backup-set|keyring-restore|keyring-rekey|keyring-rotate|stats|verify-store|reconcile|economy-export|economy-import|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
+		return errors.New("usage: nekodb-admin <pki-ca|pki-server|pki-client|keygen|keyring-check|keyring-backup-set|keyring-restore|keyring-rekey|keyring-rotate|stats|verify-store|reconcile|economy-export|economy-import|backup|backup-set|backup-status|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
 	}
 	if args[0] == "pki-ca" {
 		return runPKICA(args[1:], out)
@@ -277,6 +277,24 @@ func run(args []string, out io.Writer) error {
 		}
 		_, err = fmt.Fprintf(out, "Backup generation verified: id=%s sequence=%d retained=%d removed=%d bytes=%d\n",
 			set.Created.BackupID, set.Created.Sequence, set.GenerationCount, set.Removed, set.TotalBytes)
+		return err
+	case "backup-status":
+		flags := flag.NewFlagSet("backup-status", flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
+		directory := flags.String("directory", "", "existing managed backup directory")
+		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *directory == "" {
+			return errors.New("usage: nekodb-admin backup-status --directory <backup-directory>")
+		}
+		status, err := storage.InspectBackupSet(*directory, key)
+		if err != nil {
+			return errors.New("backup set could not be fully verified")
+		}
+		if status.GenerationCount == 0 {
+			_, err = fmt.Fprintln(out, "Backup set verified: generations=0 total_bytes=0 sequence_range=empty")
+			return err
+		}
+		_, err = fmt.Fprintf(out, "Backup set verified: generations=%d oldest_sequence=%d newest_sequence=%d total_bytes=%d\n",
+			status.GenerationCount, status.OldestSequence, status.NewestSequence, status.TotalBytes)
 		return err
 	case "verify":
 		flags := flag.NewFlagSet("verify", flag.ContinueOnError)
@@ -636,7 +654,7 @@ func run(args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "Command definition bundle stored: definitions=%d duplicate=%t\n", len(definitions), duplicate)
 		return err
 	default:
-		return errors.New("usage: nekodb-admin <keygen|keyring-check|keyring-backup-set|keyring-restore|keyring-rekey|stats|verify-store|reconcile|backup|backup-set|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
+		return errors.New("usage: nekodb-admin <keygen|keyring-check|keyring-backup-set|keyring-restore|keyring-rekey|stats|verify-store|reconcile|backup|backup-set|backup-status|verify|restore|checkpoint|compact|compact-active|rekey|rebuild-indexes|command|command-bundle> [options]")
 	}
 }
 
