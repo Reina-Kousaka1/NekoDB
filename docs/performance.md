@@ -37,3 +37,21 @@ not measure ARM64 runtime performance.
 
 For a shorter smoke measurement, use `-benchtime=100x`. Do not treat a short
 run as a stable baseline or use it to claim production capacity.
+
+## Local development baseline
+
+One five-run sample was recorded on 2026-12-01 with Go 1.27.1, Windows/AMD64,
+an Intel Core i5-12450H, `CGO_ENABLED=1`, and GCC 16.2.0. It is a workstation
+reference only, not a Raspberry Pi or production-capacity result:
+
+| Benchmark | Observed ns/op range | Bytes/op | Allocations/op |
+| --- | ---: | ---: | ---: |
+| `BenchmarkStoreCommit` | 1,305,790–1,957,056 | 2,891–2,959 | 16 |
+| `BenchmarkStoreGetParallel` | 70.56–77.60 | 32 | 1 |
+| `BenchmarkStoreOpenReplay` | 2,206,652–3,654,932 | 1,270,978–1,280,199 | 3,381–3,383 |
+| `BenchmarkDailyCommandExecute` | 1,284,230–2,097,943 | 20,533–20,688 | 98 |
+
+All four benchmark commands completed successfully. Each row summarizes five
+independent samples; the observed range is shown because durable sync latency
+varied between runs. Re-run the commands above on the target filesystem before
+using these figures for capacity or latency planning.
