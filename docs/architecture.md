@@ -258,9 +258,12 @@ replace the active WAL with a verified checkpoint. Store opens hold both the
 WAL lock and a stable sidecar lock for their lifetime so
 new-version processes coordinate across atomic file replacement. Stop older
 NekoDB binaries before using active compaction; they do not acquire the
-sidecar lock. Active-WAL pruning is not implemented. Expired receipt bytes are
-removed only by verified checkpointing or compaction; no automatic compaction
-is implied by the TTL feature.
+sidecar lock. The current store has one active WAL; deleting separate archived
+WAL generations is not implemented. Active-WAL checkpoint compaction is
+implemented, including the opt-in scheduled path described in
+`docs/scheduled-backups.md`. Expired receipt bytes are removed only by verified
+checkpointing or compaction; no automatic compaction is implied by the TTL
+feature.
 
 The local `Store.Stats` API and offline `nekodb-admin stats` report the
 authenticated header/checkpoint base separately from appended WAL frames and
@@ -326,8 +329,9 @@ also requires the multi-architecture Docker build to pass.
 Offline ECDSA P-256 CA and leaf-certificate provisioning is available through
 `nekodb-admin pki-ca`, `pki-server`, and `pki-client`; CA custody, automated
 issuance and renewal, service cutover, and revocation distribution remain
-operator responsibilities. Automated key rotation, physical active-WAL
-pruning, and an external rollback trust anchor are not implemented. The server library
+operator responsibilities. Automated key rotation, physical pruning of
+archived WAL generations, and an external rollback trust anchor are not
+implemented. The server library
 and official Go client expose validated in-process TLS identity reloads. On
 non-Windows systems, the standalone daemon also handles `SIGHUP` by reloading
 its principal policy, server certificate/key, client CA bundle, and client

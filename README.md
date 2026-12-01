@@ -246,7 +246,8 @@ and explicit operation and namespace grants. The server library and official
 client support validated TLS identity reloads. On non-Windows systems, the
 standalone daemon applies staged principal-policy, certificate, CA, and
 revocation-list updates after `SIGHUP`; Windows requires a controlled restart.
-Automated key rotation and WAL pruning remain open. See
+Automated key rotation and pruning of archived WAL generations remain open;
+verified active-WAL compaction is implemented. See
 [`docs/backup-format.md`](docs/backup-format.md) for backup
 scope and restore guarantees, and [`docs/documents.md`](docs/documents.md) for
 the current collection and index contract.
