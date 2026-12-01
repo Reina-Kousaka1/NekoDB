@@ -1498,6 +1498,13 @@ func TestOfflineCommandBundleRegistrationIsAtomicAndReplaySafe(t *testing.T) {
 	definitions := []command.Definition{
 		{Name: "daily", Version: 1, Kind: command.KindDaily, Enabled: true, DailyReward: 100, CooldownMS: 86_400_000},
 		{Name: "weekly", Version: 1, Kind: command.KindWeekly, Enabled: true, RewardAmount: 500, CooldownMS: 604_800_000},
+		{Name: "buy", Version: 2, Kind: command.KindPurchase, Enabled: false,
+			Rotation: &command.CatalogRotation{IntervalMS: 604_800_000, Count: 2},
+			Products: []command.Product{
+				{ID: "tea-cup", Name: "Royal Tea Cup", Price: 35, RotationWeight: 3},
+				{ID: "moon-bow", Name: "Moon Bow", Price: 25},
+				{ID: "storybook", Name: "Moonlit Storybook", Price: 55, RotationWeight: 2},
+			}},
 	}
 	encoded, err := json.Marshal(definitions)
 	if err != nil {
@@ -1510,7 +1517,7 @@ func TestOfflineCommandBundleRegistrationIsAtomicAndReplaySafe(t *testing.T) {
 	args := []string{"command-bundle", "--store", storePath, "--application", "nekotori-local", "--namespace", "nekotori",
 		"--definitions-file", definitionsPath}
 	var output bytes.Buffer
-	if err := run(args, &output); err != nil || !strings.Contains(output.String(), "definitions=2 duplicate=false") {
+	if err := run(args, &output); err != nil || !strings.Contains(output.String(), "definitions=3 duplicate=false") {
 		t.Fatalf("first bundle output=%q err=%v", output.String(), err)
 	}
 	store, err = storage.Open(storePath, key)
@@ -1525,7 +1532,7 @@ func TestOfflineCommandBundleRegistrationIsAtomicAndReplaySafe(t *testing.T) {
 		t.Fatal(err)
 	}
 	output.Reset()
-	if err := run(args, &output); err != nil || !strings.Contains(output.String(), "definitions=2 duplicate=true") {
+	if err := run(args, &output); err != nil || !strings.Contains(output.String(), "definitions=3 duplicate=true") {
 		t.Fatalf("bundle replay output=%q err=%v", output.String(), err)
 	}
 	store, err = storage.Open(storePath, key)
@@ -1545,6 +1552,11 @@ func TestOfflineCommandBundleRegistrationIsAtomicAndReplaySafe(t *testing.T) {
 		actual, found, getErr := engine.Definition("nekotori-local", "nekotori", expected.Name)
 		if getErr != nil || !found || actual.Version != expected.Version || actual.Kind != expected.Kind {
 			t.Fatalf("definition %q=%+v found=%v err=%v", expected.Name, actual, found, getErr)
+		}
+		if expected.Name == "buy" && (actual.Rotation == nil || *actual.Rotation != *expected.Rotation ||
+			len(actual.Products) != len(expected.Products) || actual.Products[0].RotationWeight != 3 ||
+			actual.Products[1].RotationWeight != 0 || actual.Products[2].RotationWeight != 2) {
+			t.Fatalf("rotated purchase definition did not survive bundle storage: %+v", actual)
 		}
 	}
 }
