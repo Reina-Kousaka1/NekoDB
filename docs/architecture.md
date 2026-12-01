@@ -299,11 +299,15 @@ while the store is open. On Windows, the store handle does not share delete
 access, preventing replacement while that handle remains open.
 
 The server master key, principal policy, and offline product catalog are read
-through a shared bounded regular-file reader. It rejects a final-component
-symlink or Windows reparse point and limits bytes while reading, not only from
-a preliminary file-size check. The master key limit is exactly 32 bytes; policy
-and catalog limits remain 64 KiB and 8 KiB respectively. Filesystem ACLs and
-ownership for these configuration files remain the operator's responsibility.
+through bounded regular-file readers. They reject a final-component symlink or
+Windows reparse point and limit bytes while reading, not only from a
+preliminary file-size check. Master keys, keyring entries, CA private keys, and
+TLS private keys additionally require private file permissions: Unix rejects
+group/other access bits, while Windows requires a protected DACL granting
+access only to the current service account. Public certificates, principal
+policy, and the offline product catalog use bounded reads without the private
+key ACL check. Parent-directory permissions and ownership remain the
+operator's responsibility.
 The offline admin CLI can create a compact logical-state copy using a
 replacement key, but it does not switch active stores, securely erase old key
 material, or preserve raw WAL frames; see `docs/key-migration.md`.
@@ -374,8 +378,9 @@ Active compaction uses an atomic same-directory replacement and stable sidecar
 lock, but older binaries do not honor that lock and must be stopped before the
 operation. The local review also checked
 no-follow store/config opens, bounded configuration reads, and Unix store-mode
-enforcement; Windows ACLs and Unix parent-directory trust remain external
-operator responsibilities. Purchase-specific checks considered
+enforcement; Windows private-key ACL enforcement is covered by local and CI
+tests. Store ACLs, parent-directory trust, and provisioning files for a
+different service identity remain operator responsibilities. Purchase-specific checks considered
 transaction atomicity across wallet/history/inventory/receipt, stable replay
 semantics, item-key scoping, nonnegative balances and XP, integer overflow,
 level threshold boundaries, restricted product labels, bounded XP cooldowns,

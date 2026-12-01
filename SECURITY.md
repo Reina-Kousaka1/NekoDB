@@ -3,7 +3,9 @@
 - Never commit database files, keys, certificates, bot tokens, or `.env` files.
 - Storage requires a 32-byte master key separately; the daemon reads raw key
   bytes from a separately mounted file and clears its input buffer after
-  opening the store.
+  opening the store. Master, CA private, and TLS private key files must have
+  restricted permissions: Unix group/other bits must be clear; Windows
+  requires a protected DACL granting access only to the service account.
 - The development listener requires TLS 1.3, mTLS, a configured client CA,
   application URI SAN identity, explicit operation and namespace grants, and
   bounded connection/rate limits. There is no plaintext or bearer-token

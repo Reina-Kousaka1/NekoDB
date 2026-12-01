@@ -72,10 +72,10 @@ All output paths must be absolute and new; existing files are never replaced.
 Private keys are published before their matching certificate. The two-file
 pair is not an atomic filesystem transaction: if publication is interrupted,
 inspect both paths before retrying and keep any generated private key secure.
-Unix files are created with mode `0600`. Windows inherits the parent
-directory's ACL; restrict that directory to the operator or secret-provisioning
-account before issuing keys. Parent-directory ownership and ACLs remain the
-operator's responsibility on every platform.
+Unix private-key files are created with mode `0600`. Windows private-key files
+use a protected DACL granting access only to the current account. The output
+directory remains under the operator's control and should be restricted to the
+operator or secret-provisioning account before issuing keys.
 
 For renewal, issue into new paths, validate the certificate and identity, then
 perform the deployment's controlled file switch and reload. Unix daemon
@@ -86,6 +86,7 @@ certificate renewal, service cutover, or revocation distribution, and it does
 not provide a zero-downtime guarantee.
 
 The tests verify CA and leaf constraints, DNS and URI SANs, key matching,
-expiry bounds, no-replace behavior, and a synthetic TLS 1.3/mTLS NekoDB health
-request. They do not validate production CA custody, Windows ACLs, network
-deployment, or an external certificate lifecycle.
+expiry bounds, no-replace behavior, private-key file ACLs on the Windows test
+host, and a synthetic TLS 1.3/mTLS NekoDB health request. They do not validate
+production CA custody, network deployment, or an external certificate
+lifecycle.

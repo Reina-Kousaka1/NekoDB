@@ -9,11 +9,11 @@ nekodb-admin keygen --output /secure/nekodb-new.key
 `keygen` requires an absolute destination whose parent directory already
 exists. It writes exactly 32 random bytes to a temporary file, syncs it, and
 publishes it without replacing an existing path. Unix publication also syncs
-the parent directory; Windows uses a write-through move. On Windows, protect
-the parent directory with an ACL restricted to the service/operator account,
-because inherited ACLs are outside the CLI's control. The command never prints
-the key. If it reports an uncertain publication result, inspect the destination
-before retrying; do not overwrite it.
+the parent directory; Windows uses a write-through move and a protected DACL
+granting access only to the current account. Parent-directory ownership and
+ACLs remain the operator's responsibility. The command never prints the key.
+If it reports an uncertain publication result, inspect the destination before
+retrying; do not overwrite it.
 
 `nekodb-admin rekey` creates a new compact store generation encrypted with a
 separately provisioned 32-byte key. It never changes or replaces the source
