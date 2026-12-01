@@ -6,6 +6,7 @@ import (
 	"net"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -177,6 +178,9 @@ func TestOfficialClientMTLSCommandIdempotencyPoolingAndIdentityReload(t *testing
 	transferReplay, duplicate, err := client.Transfer(ctx, "nekotori", guildID, senderID, recipientID, 35, "transfer-1")
 	if err != nil || !duplicate || transferReplay != transfer {
 		t.Fatalf("transfer replay=%+v duplicate=%t err=%v; want same receipt", transferReplay, duplicate, err)
+	}
+	if _, _, err := client.Transfer(ctx, "nekotori", guildID, senderID, recipientID, 36, "transfer-1"); err == nil || !strings.Contains(err.Error(), "IDEMPOTENCY_CONFLICT") {
+		t.Fatalf("changed transfer payload reused an idempotency key: %v", err)
 	}
 	commandResult, err := client.ExecuteCommand(ctx, "nekotori", "daily", guildID, "444444444444444444", "", 0,
 		"command-daily-1", "command-daily-id-1")
