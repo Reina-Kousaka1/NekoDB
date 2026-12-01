@@ -1085,6 +1085,67 @@ func TestProcessCrashHelper(t *testing.T) {
 	os.Exit(0)
 }
 
+func TestProcessCrashDuringWALAppendFailsClosed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "partial-crash.wal")
+	store, err := Open(path, testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Commit("crash-before-partial-frame", []Mutation{{Key: "confirmed", Value: []byte("preserve")}}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	command := exec.Command(os.Args[0], "-test.run=^TestProcessCrashDuringWALAppendHelper$")
+	command.Env = append(os.Environ(), "NEKODB_PARTIAL_CRASH_HELPER=1", "NEKODB_CRASH_PATH="+path)
+	output, err := command.CombinedOutput()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 78 || !strings.Contains(string(output), "PARTIAL_WAL_FRAME_WRITTEN") {
+		t.Fatalf("partial-append helper did not exit at its failpoint: err=%v output=%q", err, output)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(path, testKey()); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("reopen after partial WAL append error=%v, want ErrCorrupt", err)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Size() != before.Size() {
+		t.Fatalf("failed recovery changed WAL size from %d to %d", before.Size(), after.Size())
+	}
+}
+
+func TestProcessCrashDuringWALAppendHelper(t *testing.T) {
+	if os.Getenv("NEKODB_PARTIAL_CRASH_HELPER") != "1" {
+		return
+	}
+	store, err := Open(os.Getenv("NEKODB_CRASH_PATH"), testKey())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "OPEN_FAILED")
+		os.Exit(2)
+	}
+	store.appendFrameForTest = func(frame []byte) error {
+		partial := len(frame) / 2
+		written, err := store.file.Write(frame[:partial])
+		if err != nil || written != partial {
+			fmt.Fprintln(os.Stderr, "PARTIAL_APPEND_FAILED")
+			os.Exit(3)
+		}
+		fmt.Println("PARTIAL_WAL_FRAME_WRITTEN")
+		os.Exit(78)
+		return nil
+	}
+	_, _ = store.Commit("unacknowledged-partial-transaction", []Mutation{{Key: "unconfirmed", Value: bytes.Repeat([]byte("x"), 4096)}})
+	os.Exit(4)
+}
+
 func TestConcurrentFirstOpenPublishesOneCompleteStore(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "concurrent.wal")
 	const workers = 12

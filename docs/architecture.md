@@ -243,8 +243,11 @@ The storage test suite also starts a child process, commits a synthetic economy
 record, exits immediately after the durable acknowledgment without closing the
 store, then reopens the file and verifies both the committed state and
 idempotent replay. This covers abrupt process exit after acknowledgment; it is
-not a simulated power loss, forced termination during a write, or a storage
-device failure test.
+not a simulated power loss or a storage-device failure test. A separate child
+process test exits after writing only part of the next WAL frame. Reopening
+then fails with `ErrCorrupt` and leaves the file unchanged; this verifies the
+fail-closed behavior for an ambiguous partial append, not automatic recovery
+of that unacknowledged transaction.
 
 The initial store is capped at 256 MiB, individual transaction frames at 8
 MiB, live keys at 250,000, and active idempotency receipts at 100,000. Permanent

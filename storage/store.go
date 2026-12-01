@@ -369,28 +369,29 @@ func digestEntries(entries []Entry) [sha256.Size]byte {
 // Store serializes durable in-process WAL appends and holds exclusive OS-level
 // locks on both the WAL and its stable sidecar for its lifetime.
 type Store struct {
-	mu             sync.RWMutex
-	file           *os.File
-	lockFile       *os.File
-	path           string
-	dbID           [16]byte
-	keyID          string
-	aead           cipher.AEAD
-	header         []byte
-	values         map[string][]byte
-	keyVersions    map[string]uint64
-	tombstones     map[string]uint64
-	activeTrackers map[*readTracker]struct{}
-	history        map[string][]historicalValue
-	historyEntries int
-	historyBytes   int
-	receipts       map[string]priorReceipt
-	sequence       uint64
-	baseBytes      int64
-	poisoned       bool
-	closed         bool
-	format         uint16
-	readOnly       bool
+	mu                 sync.RWMutex
+	file               *os.File
+	lockFile           *os.File
+	appendFrameForTest func([]byte) error
+	path               string
+	dbID               [16]byte
+	keyID              string
+	aead               cipher.AEAD
+	header             []byte
+	values             map[string][]byte
+	keyVersions        map[string]uint64
+	tombstones         map[string]uint64
+	activeTrackers     map[*readTracker]struct{}
+	history            map[string][]historicalValue
+	historyEntries     int
+	historyBytes       int
+	receipts           map[string]priorReceipt
+	sequence           uint64
+	baseBytes          int64
+	poisoned           bool
+	closed             bool
+	format             uint16
+	readOnly           bool
 }
 
 func (s *Store) observationVersion(key string, exists bool, startSequence uint64) uint64 {
@@ -1230,7 +1231,13 @@ func (s *Store) commitLocked(id string, owned []Mutation, digest, requestDigest 
 	if _, err := s.file.Seek(0, io.SeekEnd); err != nil {
 		return Receipt{}, fmt.Errorf("seek NekoDB WAL before commit: %w", err)
 	}
-	if err := writeAll(s.file, frame); err != nil {
+	var appendErr error
+	if s.appendFrameForTest != nil {
+		appendErr = s.appendFrameForTest(frame)
+	} else {
+		appendErr = writeAll(s.file, frame)
+	}
+	if appendErr != nil {
 		s.poisoned = true
 		return Receipt{}, ErrOutcomeUnknown
 	}
