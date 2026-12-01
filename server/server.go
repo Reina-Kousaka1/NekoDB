@@ -531,7 +531,8 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
 	}
-	if req.Operation != "command-execute" && (req.ModerationCaseNumber != 0 || req.CareerAction != "" || req.CareerCode != "" || req.CareerActivity != "") {
+	if req.Operation != "command-execute" && req.Operation != "moderation-history" &&
+		(req.ModerationCaseNumber != 0 || req.CareerAction != "" || req.CareerCode != "" || req.CareerActivity != "") {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
 	}
@@ -644,7 +645,17 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			response.Code, response.Message = "UNAVAILABLE", "moderation history is unavailable"
 			return response
 		}
-		cases, err := engine.Recent(req.GuildID, req.Limit)
+		var cases []moderation.Case
+		if req.ModerationCaseNumber != 0 {
+			item, getErr := engine.Get(req.GuildID, req.ModerationCaseNumber)
+			if getErr == nil {
+				cases = []moderation.Case{item}
+			} else if !errors.Is(getErr, moderation.ErrNotFound) {
+				err = getErr
+			}
+		} else {
+			cases, err = engine.Recent(req.GuildID, req.Limit)
+		}
 		if err != nil {
 			response.Code, response.Message = "UNAVAILABLE", "moderation history is unavailable"
 			return response
@@ -1803,10 +1814,14 @@ func sortedSetError(response v1.Response, err error) v1.Response {
 }
 
 func validModerationHistoryRequest(req v1.Request) bool {
-	return req.Command == "" && req.TargetApplicationID == "" && req.Key == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && len(req.Value) == 0 &&
+	validSelector := req.ModerationCaseNumber == 0 && req.Limit >= 1 && req.Limit <= 20 ||
+		req.ModerationCaseNumber > 0 && req.Limit == 0
+	return validSelector && req.Command == "" && req.TargetApplicationID == "" && req.Key == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && len(req.Value) == 0 &&
 		namespacePattern.MatchString(req.Namespace) && economyIDPattern.MatchString(req.GuildID) &&
 		req.UserID == "" && req.RecipientID == "" && req.ItemID == "" && req.PurchaseReference == "" &&
-		req.BankAction == "" && req.Amount == 0 && req.Limit >= 1 && req.Limit <= 20 && req.IdempotencyKey == ""
+		req.BankAction == "" && req.Amount == 0 && req.IdempotencyKey == "" && req.ModerationPhase == "" &&
+		req.ModerationAction == "" && req.ModerationOutcome == "" && req.ActorID == "" && req.TargetID == "" && req.Reason == "" && req.DurationMS == 0 && req.PurgeLimit == 0 &&
+		req.CareerAction == "" && req.CareerCode == "" && req.CareerActivity == ""
 }
 
 func validAutoModRequest(req v1.Request) bool {

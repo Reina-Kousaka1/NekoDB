@@ -605,9 +605,16 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil || len(history) != 2 || history[0].Number != 3 || history[1].Number != 2 {
 		t.Fatalf("recent moderation history=%+v err=%v", history, err)
 	}
+	singleCase, err := db.ModerationCase(ctx, "test", "guild-1", 1, "history-case-1")
+	if err != nil || singleCase.Number != 1 || singleCase.TargetID != "user-1" || singleCase.Reason != "synthetic reason" {
+		t.Fatalf("single moderation case=%+v err=%v", singleCase, err)
+	}
 	otherGuildHistory, err := db.RecentModerationCases(ctx, "test", "guild-2", 5, "history-list-2")
 	if err != nil || len(otherGuildHistory) != 0 {
 		t.Fatalf("guild-isolated history=%+v err=%v", otherGuildHistory, err)
+	}
+	if _, err := db.ModerationCase(ctx, "test", "guild-2", 1, "history-case-isolated"); err == nil {
+		t.Fatal("single moderation case crossed guild boundaries")
 	}
 	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", transferDefinition); err != nil {
 		t.Fatal(err)

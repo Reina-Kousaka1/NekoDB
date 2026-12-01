@@ -1431,6 +1431,61 @@ func (c *Client) RecentModerationCases(ctx context.Context, namespace, guildID s
 	return response.ModerationCases, nil
 }
 
+// ModerationCase reads one guild-scoped case by its durable case number.
+// The caller must be granted the explicit moderation-history operation.
+func (c *Client) ModerationCase(ctx context.Context, namespace, guildID string, number uint64,
+	requestID string) (v1.ModerationCase, error) {
+	if c == nil || ctx == nil || namespace == "" || guildID == "" || number == 0 || requestID == "" {
+		return v1.ModerationCase{}, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID,
+		Operation: "moderation-history", Namespace: namespace, GuildID: guildID, ModerationCaseNumber: number})
+	if err != nil {
+		return v1.ModerationCase{}, err
+	}
+	if !response.OK || len(response.ModerationCases) != 1 || response.ModerationCases[0].GuildID != guildID ||
+		response.ModerationCases[0].Number != number || !validProtocolModerationCase(response.ModerationCases[0]) {
+		return v1.ModerationCase{}, fmt.Errorf("NekoDB moderation case lookup was rejected: %s", response.Code)
+	}
+	return response.ModerationCases[0], nil
+}
+
+func validProtocolModerationCase(item v1.ModerationCase) bool {
+	if item.Number == 0 || item.ActorID == "" || item.TargetID == "" || len(item.Reason) > 512 ||
+		item.CreatedAt.IsZero() || item.PurgeLimit < 0 || item.PurgeLimit > 100 {
+		return false
+	}
+	if item.ResolutionOutcome == "" {
+		if item.ResolvedBy != "" || item.ResolutionNote != "" || !item.ResolvedAt.IsZero() {
+			return false
+		}
+	} else if (item.Status != v1.ModerationCaseStatusPending && item.Status != v1.ModerationCaseStatusUnknown) ||
+		(item.ResolutionOutcome != string(v1.ModerationCaseStatusSucceeded) && item.ResolutionOutcome != string(v1.ModerationCaseStatusFailed)) ||
+		!validDiscordSnowflake(item.ResolvedBy) || !validModerationResolutionNote(item.ResolutionNote) || item.ResolvedAt.IsZero() {
+		return false
+	}
+	switch item.Action {
+	case "warn", "timeout", "timeout_clear", "kick", "ban", "unban":
+		if item.PurgeLimit != 0 {
+			return false
+		}
+	case "purge":
+		if item.PurgeLimit < 1 {
+			return false
+		}
+	default:
+		return false
+	}
+	switch item.Status {
+	case v1.ModerationCaseStatusPending:
+		return item.CompletedAt.IsZero()
+	case v1.ModerationCaseStatusSucceeded, v1.ModerationCaseStatusFailed, v1.ModerationCaseStatusUnknown:
+		return !item.CompletedAt.IsZero()
+	default:
+		return false
+	}
+}
+
 // AutoModConfig reads a guild-scoped detection policy. The caller must have
 // the explicit moderation-automod operation grant.
 func (c *Client) AutoModConfig(ctx context.Context, namespace, guildID, requestID string) (v1.AutoModConfig, error) {
