@@ -24,7 +24,7 @@ func TestContainerRoundTrip(t *testing.T) {
 
 	database, err := client.New(client.Config{
 		Address: address, ServerName: "nekodb.local",
-		CAFile: os.Getenv("NEKODB_SMOKE_CA_FILE"),
+		CAFile:     os.Getenv("NEKODB_SMOKE_CA_FILE"),
 		ClientCert: os.Getenv("NEKODB_SMOKE_CLIENT_CERT_FILE"),
 		ClientKey:  os.Getenv("NEKODB_SMOKE_CLIENT_KEY_FILE"),
 		Timeout:    5 * time.Second,
