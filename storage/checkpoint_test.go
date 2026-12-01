@@ -57,6 +57,99 @@ func TestActiveCompactPreservesValuesAndReceiptsAcrossReopen(t *testing.T) {
 	}
 }
 
+func TestActiveCompactWithBackupPublishesExactRestorableStateFirst(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "active.wal")
+	backupPath := filepath.Join(root, "rollback.nekobak")
+	key := testKey()
+	store, err := Open(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Commit("compact-backup-one", []Mutation{{Key: "account/one", Value: []byte("125")}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Commit("compact-backup-two", []Mutation{{Key: "account/two", Value: []byte("250")}}); err != nil {
+		t.Fatal(err)
+	}
+	checkpoint, backup, err := store.CompactWithBackup(key, backupPath)
+	if err != nil {
+		t.Fatalf("compact with verified rollback backup: %v", err)
+	}
+	if checkpoint.Sequence != 2 || backup.Sequence != checkpoint.Sequence || backup.DatabaseID != checkpoint.DatabaseID {
+		t.Fatalf("checkpoint=%+v rollback backup=%+v", checkpoint, backup)
+	}
+	verified, err := VerifyBackup(backupPath, key)
+	if err != nil || verified.BackupID != backup.BackupID || verified.Sequence != checkpoint.Sequence {
+		t.Fatalf("verified rollback backup=%+v err=%v", verified, err)
+	}
+	restoredPath := filepath.Join(root, "restored.wal")
+	if _, err := RestoreBackup(backupPath, restoredPath, key); err != nil {
+		t.Fatalf("restore rollback backup: %v", err)
+	}
+	restored, err := Open(restoredPath, key)
+	if err != nil {
+		t.Fatalf("open restored rollback state: %v", err)
+	}
+	for keyName, want := range map[string]string{"account/one": "125", "account/two": "250"} {
+		got, ok, readErr := restored.Get(keyName)
+		if readErr != nil || !ok || string(got) != want {
+			_ = restored.Close()
+			t.Fatalf("restored %s=%q exists=%v err=%v", keyName, got, ok, readErr)
+		}
+	}
+	for id, keyName := range map[string]string{"compact-backup-one": "account/one", "compact-backup-two": "account/two"} {
+		value := "125"
+		if keyName == "account/two" {
+			value = "250"
+		}
+		replay, replayErr := restored.Commit(id, []Mutation{{Key: keyName, Value: []byte(value)}})
+		if replayErr != nil || !replay.Duplicate {
+			_ = restored.Close()
+			t.Fatalf("restored idempotency receipt %s=%+v err=%v", id, replay, replayErr)
+		}
+	}
+	if err := restored.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path, key)
+	if err != nil {
+		t.Fatalf("reopen compacted active state: %v", err)
+	}
+	defer reopened.Close()
+	stats, err := reopened.Stats()
+	if err != nil || stats.Sequence != checkpoint.Sequence || stats.WALBytes != 0 {
+		t.Fatalf("reopened compacted stats=%+v err=%v", stats, err)
+	}
+}
+
+func TestActiveCompactWithBackupFailureLeavesSourceWritable(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "active.wal")
+	key := testKey()
+	store, err := Open(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.Commit("compact-backup-failure-seed", []Mutation{{Key: "account", Value: []byte("100")}}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = store.CompactWithBackup(key, filepath.Join(root, "missing", "rollback.nekobak"))
+	if err == nil || errors.Is(err, ErrOutcomeUnknown) {
+		t.Fatalf("backup creation failure=%v; want a known failure before publication", err)
+	}
+	if got, ok, readErr := store.Get("account"); readErr != nil || !ok || string(got) != "100" {
+		t.Fatalf("source state after backup failure=%q exists=%v err=%v", got, ok, readErr)
+	}
+	if _, err := store.Commit("compact-backup-failure-after", []Mutation{{Key: "audit", Value: []byte("writable")}}); err != nil {
+		t.Fatalf("source store was not writable after backup failure: %v", err)
+	}
+}
+
 func TestActiveCompactInvalidatesTransactionsStartedBeforeDelete(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "compact-active-transaction.wal")
 	key := testKey()

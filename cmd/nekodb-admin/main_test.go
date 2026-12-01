@@ -962,12 +962,19 @@ func TestActiveCompactCommand(t *testing.T) {
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
+	rollbackBackup := filepath.Join(root, "rollback.nekobak")
 	var output bytes.Buffer
-	if err := run([]string{"compact-active", "--store", storePath}, &output); err != nil {
+	if err := run([]string{"compact-active", "--store", storePath, "--rollback-backup", rollbackBackup}, &output); err != nil {
 		t.Fatalf("compact-active output=%q err=%v", output.String(), err)
 	}
-	if !strings.Contains(output.String(), "Active store compacted and verified:") {
+	if !strings.Contains(output.String(), "Active store compacted and verified:") ||
+		!strings.Contains(output.String(), "rollback_backup_id=") ||
+		!strings.Contains(output.String(), "rollback_backup_sequence=1") {
 		t.Fatalf("compact-active output=%q", output.String())
+	}
+	backup, err := storage.VerifyBackup(rollbackBackup, key)
+	if err != nil || backup.Sequence != 1 {
+		t.Fatalf("compact-active rollback backup=%+v err=%v", backup, err)
 	}
 	reopened, err := storage.Open(storePath, key)
 	if err != nil {
@@ -989,6 +996,10 @@ func TestActiveCompactRejectsMissingStoreWithoutCreatingIt(t *testing.T) {
 	t.Setenv("NEKODB_MASTER_KEY_FILE", keyPath)
 	storePath := filepath.Join(root, "missing.wal")
 	if err := run([]string{"compact-active", "--store", storePath}, &bytes.Buffer{}); err == nil {
+		t.Fatal("active compaction accepted a missing rollback-backup destination")
+	}
+	if err := run([]string{"compact-active", "--store", storePath,
+		"--rollback-backup", filepath.Join(root, "rollback.nekobak")}, &bytes.Buffer{}); err == nil {
 		t.Fatal("missing store was unexpectedly compacted")
 	}
 	if _, err := os.Lstat(storePath); !os.IsNotExist(err) {

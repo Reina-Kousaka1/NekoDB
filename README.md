@@ -109,13 +109,17 @@ encrypted store generation at a new path while preserving committed state and
 idempotency receipts. It verifies the source and new generation before
 publishing; the active store is never replaced. Use the new path only after
 stopping the service and following an operator-reviewed activation procedure.
-`nekodb-admin compact-active --store <path>` also compacts the active file
-under an exclusive store lock. It verifies a temporary checkpoint, atomically
-replaces the active path, and reopens it before reporting success. Stop all
-older NekoDB binaries before upgrading; older versions do not coordinate using
-the stable sidecar lock. Active compaction preserves permanent and unexpired
-idempotency receipts, omits only expired receipts created through the explicit
-TTL API, and does not archive the superseded raw WAL. See
+`nekodb-admin compact-active --store <path> --rollback-backup <absolute-new-backup-path>`
+compacts the active file under an exclusive store lock. It first publishes and
+verifies an independently restorable backup of the exact compacted state, then
+verifies a temporary checkpoint, atomically replaces the active path, and
+reopens it before reporting success. The backup must be new and have an
+existing parent directory; use a separate device when protection against
+active-device loss is required. Stop all older NekoDB binaries before
+upgrading; older versions do not coordinate using the stable sidecar lock.
+Active compaction preserves permanent and unexpired idempotency receipts,
+omits only expired receipts created through the explicit TTL API, and does not
+archive the superseded raw WAL. See
 [`docs/checkpoint-format.md`](docs/checkpoint-format.md).
 
 `nekodb-admin keygen` creates a new OS-random 32-byte key file without

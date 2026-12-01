@@ -9,13 +9,20 @@ then compares its database ID, sequence, current values, and every currently
 retained receipt against the opened in-memory state. Divergence or corruption
 stops creation.
 
-`(*Store).Compact` and `nekodb-admin compact-active --store <path>` activate a
-verified checkpoint at the existing path. The implementation holds a stable
-sidecar OS lock and the Store mutex, checks that the source sequence still
-matches the checkpoint, verifies both source and candidate, closes the active
-WAL handle, and atomically replaces the path. It then reopens and verifies the
-new generation before returning success. Unix publication syncs the parent
-directory; Windows uses `MoveFileEx` with replace and write-through flags.
+`(*Store).Compact` and `(*Store).CompactWithBackup` can activate a verified
+checkpoint at the existing path. `CompactWithBackup` first publishes and
+authenticates a standalone backup of the exact checkpoint candidate; it leaves
+the active store untouched if that backup cannot be verified. The manual
+`nekodb-admin compact-active` command requires
+`--rollback-backup <absolute-new-backup-path>` and uses this safer method. The
+lower-level `Compact` method does not create a backup, so callers must establish
+their own verified recovery point before using it. The implementation holds a
+stable sidecar OS lock and the Store mutex, checks that the source sequence
+still matches the checkpoint, verifies both source and candidate, closes the
+active WAL handle, and atomically replaces the path. It then reopens and
+verifies the new generation before returning success. Unix publication syncs
+the parent directory; Windows uses `MoveFileEx` with replace and write-through
+flags.
 These guarantees depend on the filesystem honoring those operations and do
 not establish survival of arbitrary power loss or media failure. Operators
 must stop older NekoDB binaries before compacting: older versions use only the

@@ -346,8 +346,9 @@ func run(args []string, out io.Writer) error {
 		flags := flag.NewFlagSet("compact-active", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
 		storePath := flags.String("store", "", "active NekoDB store to compact under its exclusive store lock")
-		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *storePath == "" {
-			return errors.New("usage: nekodb-admin compact-active --store <store>")
+		rollbackBackup := flags.String("rollback-backup", "", "new absolute path for a verified standalone backup of the compacted state")
+		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *storePath == "" || *rollbackBackup == "" || !filepath.IsAbs(*rollbackBackup) {
+			return errors.New("usage: nekodb-admin compact-active --store <store> --rollback-backup <absolute-new-backup-path>")
 		}
 		info, err := os.Lstat(*storePath)
 		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
@@ -357,9 +358,13 @@ func run(args []string, out io.Writer) error {
 		if err != nil {
 			return errors.New("unable to open store for compaction; ensure no older NekoDB process is running")
 		}
-		checkpoint, compactErr := store.Compact(key)
+		checkpoint, backup, compactErr := store.CompactWithBackup(key, *rollbackBackup)
 		closeErr := store.Close()
 		if compactErr != nil {
+			if backup.BackupID != "" {
+				return fmt.Errorf("active compaction failed after verified rollback backup %s at sequence %d was published: %w",
+					backup.BackupID, backup.Sequence, compactErr)
+			}
 			return fmt.Errorf("active compaction failed: %w", compactErr)
 		}
 		if closeErr != nil {
@@ -375,8 +380,9 @@ func run(args []string, out io.Writer) error {
 			stats.LiveKeys != checkpoint.LiveKeys || stats.Receipts != checkpoint.Receipts || stats.WALBytes != 0 {
 			return errors.New("compacted active store did not verify")
 		}
-		_, err = fmt.Fprintf(out, "Active store compacted and verified: id=%s sequence=%d keys=%d receipts=%d bytes=%d\n",
-			checkpoint.CheckpointID, checkpoint.Sequence, checkpoint.LiveKeys, checkpoint.Receipts, checkpoint.PayloadBytes)
+		_, err = fmt.Fprintf(out, "Active store compacted and verified: id=%s sequence=%d keys=%d receipts=%d bytes=%d rollback_backup_id=%s rollback_backup_sequence=%d rollback_backup_payload_bytes=%d\n",
+			checkpoint.CheckpointID, checkpoint.Sequence, checkpoint.LiveKeys, checkpoint.Receipts, checkpoint.PayloadBytes,
+			backup.BackupID, backup.Sequence, backup.PayloadBytes)
 		return err
 	case "rebuild-indexes":
 		flags := flag.NewFlagSet("rebuild-indexes", flag.ContinueOnError)

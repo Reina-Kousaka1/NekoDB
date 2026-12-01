@@ -18,8 +18,45 @@ import (
 // lifetime; older binaries must be stopped before upgrading and compacting.
 // A concurrent in-process commit causes ErrCompactConflict and leaves the WAL
 // unchanged. The compacted file is atomically renamed over the active path.
+// Compact does not create a rollback backup; use CompactWithBackup when the
+// caller needs a verified recovery artifact before active-path replacement.
 func (s *Store) Compact(masterKey []byte) (CheckpointInfo, error) {
 	return s.compactWithPublisher(masterKey, publishReplace)
+}
+
+// CompactWithBackup publishes and verifies a standalone rollback backup of the
+// exact compacted state before replacing the active WAL. The backup destination
+// must be new, have an existing parent directory, and must not name the active
+// store. Keep the backup until the compacted store has been independently
+// verified. A backup on the same device does not protect against device loss.
+func (s *Store) CompactWithBackup(masterKey []byte, rollbackBackupPath string) (CheckpointInfo, BackupInfo, error) {
+	if s == nil {
+		return CheckpointInfo{}, BackupInfo{}, ErrClosed
+	}
+	if len(masterKey) != 32 {
+		return CheckpointInfo{}, BackupInfo{}, ErrInvalidKey
+	}
+	if rollbackBackupPath == "" {
+		return CheckpointInfo{}, BackupInfo{}, ErrInvalidMutation
+	}
+	s.mu.RLock()
+	if s.closed {
+		s.mu.RUnlock()
+		return CheckpointInfo{}, BackupInfo{}, ErrClosed
+	}
+	activePath := s.path
+	keyID := s.keyID
+	s.mu.RUnlock()
+	activeAbs, err := filepath.Abs(activePath)
+	if err != nil {
+		return CheckpointInfo{}, BackupInfo{}, ErrInvalidMutation
+	}
+	backupAbs, err := filepath.Abs(rollbackBackupPath)
+	if err != nil || samePath(activeAbs, backupAbs) {
+		return CheckpointInfo{}, BackupInfo{}, ErrInvalidMutation
+	}
+	checkpoint, backup, err := s.compactWithKeysAndPublisher(masterKey, masterKey, keyID, backupAbs, publishReplace)
+	return checkpoint, backup, err
 }
 
 func (s *Store) compactWithPublisher(masterKey []byte, publish func(string, string) error) (CheckpointInfo, error) {
