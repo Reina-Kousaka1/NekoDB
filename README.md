@@ -232,6 +232,9 @@ go vet ./...
 go build ./...
 ```
 
+Storage microbenchmarks and their limits are documented in
+[`docs/performance.md`](docs/performance.md).
+
 ## Security
 
 The storage package accepts a 32-byte master key from its caller and does not
