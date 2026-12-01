@@ -593,6 +593,77 @@ func TestScheduledBackupCanPublishInitialEmptyStoreGeneration(t *testing.T) {
 	}
 }
 
+func TestScheduledBackupRetainsGenerationsAcrossKeyRotation(t *testing.T) {
+	root := t.TempDir()
+	dataPath := filepath.Join(root, "active", "store.wal")
+	backupDirectory := filepath.Join(root, "backup")
+	if err := os.MkdirAll(filepath.Dir(dataPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(backupDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldKey := []byte("0123456789abcdef0123456789abcdef")
+	newKey := []byte("abcdef0123456789abcdef0123456789")
+	oldRing, err := storage.NewKeyring("old-key", map[string][]byte{"old-key": oldKey}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := storage.OpenWithKeyring(dataPath, oldRing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+
+	if _, err := store.Commit("scheduled-before-rotation", []storage.Mutation{{Key: "wallet/1", Value: []byte("100")}}); err != nil {
+		t.Fatal(err)
+	}
+	createOld := createScheduledBackup(store, backupScheduleConfig{
+		directory: backupDirectory, masterKey: oldKey, keyring: oldRing, retain: 2,
+		compactThreshold: 256 << 20,
+	}, logger)
+	if err := createOld(); err != nil {
+		t.Fatalf("scheduled backup before rotation: %v", err)
+	}
+
+	rollbackPath := filepath.Join(root, "rotation-rollback.nekobak")
+	if _, err := store.RotateKey(oldKey, newKey, "new-key", rollbackPath); err != nil {
+		t.Fatalf("rotate active store: %v", err)
+	}
+	rotatedRing, err := storage.NewKeyring("new-key", map[string][]byte{
+		"old-key": oldKey,
+		"new-key": newKey,
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	createNew := createScheduledBackup(store, backupScheduleConfig{
+		directory: backupDirectory, masterKey: newKey, keyring: rotatedRing, retain: 2,
+		compactThreshold: 256 << 20,
+	}, logger)
+	if _, err := store.Commit("scheduled-after-rotation", []storage.Mutation{{Key: "wallet/2", Value: []byte("250")}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := createNew(); err != nil {
+		t.Fatalf("scheduled backup after rotation with retained old generation: %v", err)
+	}
+	if _, err := store.Commit("scheduled-after-rotation-again", []storage.Mutation{{Key: "wallet/3", Value: []byte("400")}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := createNew(); err != nil {
+		t.Fatalf("scheduled backup after rotation retention pass: %v", err)
+	}
+
+	status, err := storage.InspectBackupSetWithKeyring(backupDirectory, rotatedRing, "")
+	if err != nil {
+		t.Fatalf("inspect scheduled backup set across rotation: %v", err)
+	}
+	if status.GenerationCount != 2 || status.OldestSequence != 2 || status.NewestSequence != 3 {
+		t.Fatalf("unexpected retained backup generations: %+v", status)
+	}
+}
+
 func TestBackupScheduleNeverRunsOverlappingGenerationsAndStops(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

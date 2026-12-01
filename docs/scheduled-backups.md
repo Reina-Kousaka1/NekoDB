@@ -24,9 +24,13 @@ devices.
 The interval defaults to 24 hours and must be from one hour through 365 days.
 Retention defaults to two verified generations and must be from 2 through 32.
 An interval or retention override without a backup directory is rejected.
-The daemon reads the existing master-key file again for each backup and clears
-that temporary input buffer after use; the key is never logged or copied into
-the artifact unencrypted.
+In single-key mode, the daemon reads the existing master-key file again for
+each backup and clears that temporary input buffer after use. In keyring mode,
+it selects the authenticated store key and uses the configured keyring to
+verify every retained generation with that generation's own key ID. This lets
+the scheduled set span a key rotation while the required old keys remain in
+the keyring. Temporary key buffers are cleared after use; key material is
+never logged or copied into the artifact unencrypted.
 
 The first backup starts immediately after the store opens. Later successful
 runs are spaced by the configured interval. If a run fails, the daemon makes
@@ -52,12 +56,14 @@ or scheduled backups are accepted.
 
 ## Consistency and retention
 
-Each run uses `Store.CreateBackupGeneration`, which takes a consistent view of
-the committed store state, builds a compact checkpoint, creates a standalone
-authenticated backup, restores and verifies it before publication, and checks
-all managed generations before retention cleanup. All idempotency receipts are
-included. A write whose commit outcome is unknown is not acknowledged by this
-process as a confirmed backup state; corrupted or poisoned stores fail closed.
+Each run uses `Store.CreateBackupGeneration` in single-key mode or
+`Store.CreateBackupGenerationWithKeyring` in keyring mode. Both take a
+consistent view of the committed store state, build a compact checkpoint,
+create a standalone authenticated backup, restore and verify it before
+publication, and check all managed generations before retention cleanup. All
+idempotency receipts are included. A write whose commit outcome is unknown is
+not acknowledged by this process as a confirmed backup state; corrupted or
+poisoned stores fail closed.
 
 Only after a new verified generation has been published can retention remove
 older generations. At least two generations are retained. The backup-set

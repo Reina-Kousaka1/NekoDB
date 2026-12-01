@@ -28,6 +28,8 @@ type backupScheduleConfig struct {
 	directory        string
 	keyFile          string
 	masterKey        []byte
+	keyring          *storage.Keyring
+	legacyKeyID      string
 	interval         time.Duration
 	retain           int
 	compactThreshold int64
@@ -149,7 +151,14 @@ func createScheduledBackup(store *storage.Store, cfg backupScheduleConfig, logge
 			return errors.New("configured backup key is unavailable")
 		}
 		defer clear(masterKey)
-		result, err := store.CreateBackupGeneration(cfg.directory, masterKey, cfg.retain)
+		var result storage.BackupSetInfo
+		var err error
+		if cfg.keyring != nil {
+			result, err = store.CreateBackupGenerationWithKeyring(
+				cfg.directory, masterKey, cfg.keyring, cfg.legacyKeyID, cfg.retain)
+		} else {
+			result, err = store.CreateBackupGeneration(cfg.directory, masterKey, cfg.retain)
+		}
 		if err != nil {
 			return err
 		}

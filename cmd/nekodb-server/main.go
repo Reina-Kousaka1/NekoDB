@@ -72,6 +72,8 @@ func runContextWithTLSReload(logger *slog.Logger, ctx context.Context, reloadSig
 			return errors.New("unable to select the authenticated store key for scheduled backups")
 		}
 		backupConfig.masterKey = backupKey
+		backupConfig.keyring = keyMaterial.keyring
+		backupConfig.legacyKeyID = keyMaterial.legacyID
 		defer clear(backupConfig.masterKey)
 	}
 	if backupConfig.compactThreshold > 0 {
