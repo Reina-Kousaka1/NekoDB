@@ -36,6 +36,10 @@ func TestPersonaResponseVariantsAreBoundedAndDeterministic(t *testing.T) {
 	if _, err := engine.Execute(request); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("unknown context error=%v", err)
 	}
+	request.ResponseContext, request.ResponseLocale = "mention", "../../invalid"
+	if _, err := engine.Execute(request); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid locale error=%v", err)
+	}
 }
 
 func TestPersonaResponseDefinitionsRejectMentionsAndInvalidWeights(t *testing.T) {
