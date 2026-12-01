@@ -90,9 +90,13 @@ func run(args []string, out io.Writer) error {
 		if statsErr != nil || closeErr != nil {
 			return errors.New("unable to read or close NekoDB store statistics")
 		}
-		_, err = fmt.Fprintf(out, "Store stats: sequence=%d live_keys=%d/%d receipts=%d/%d base_bytes=%d wal_bytes=%d storage_bytes=%d/%d ready=%t\n",
+		availableSpace := "unknown"
+		if available, known := storage.FilesystemAvailableBytes(filepath.Dir(*storePath)); known {
+			availableSpace = strconv.FormatUint(available, 10)
+		}
+		_, err = fmt.Fprintf(out, "Store stats: sequence=%d live_keys=%d/%d receipts=%d/%d base_bytes=%d wal_bytes=%d storage_bytes=%d/%d filesystem_available_bytes=%s ready=%t\n",
 			stats.Sequence, stats.LiveKeys, stats.MaxLiveKeys, stats.Receipts, stats.MaxReceipts,
-			stats.BaseBytes, stats.WALBytes, stats.StorageBytes, stats.MaxStorageBytes, stats.Ready)
+			stats.BaseBytes, stats.WALBytes, stats.StorageBytes, stats.MaxStorageBytes, availableSpace, stats.Ready)
 		return err
 	case "verify-store":
 		flags := flag.NewFlagSet("verify-store", flag.ContinueOnError)

@@ -276,6 +276,10 @@ granted `metrics` operation reports aggregate process counters, command and
 request durations, connections, store sequence, and Go heap usage without
 identity labels or stored content. The snapshot is in-memory and resets on
 restart; it is neither an audit log nor a latency histogram.
+The offline `nekodb-admin stats` command also reports available filesystem
+bytes for the store directory on Linux and Windows; other platforms or
+unavailable filesystem queries report `unknown`. This is a point-in-time
+diagnostic, not a reservation or guarantee that later writes will fit.
 
 The WAL itself is locked while open: Unix uses non-blocking `flock`, and
 Windows uses exclusive `LockFileEx`. A second process receives

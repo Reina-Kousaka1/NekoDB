@@ -1191,7 +1191,7 @@ func TestOfflineStatsReportsBoundedCountersWithoutStoreContents(t *testing.T) {
 		t.Fatalf("stats command failed: %v", err)
 	}
 	text := output.String()
-	for _, expected := range []string{"sequence=1", "live_keys=1/250000", "receipts=1/100000", "base_bytes=", "wal_bytes=", "storage_bytes=", "/268435456", "ready=true"} {
+	for _, expected := range []string{"sequence=1", "live_keys=1/250000", "receipts=1/100000", "base_bytes=", "wal_bytes=", "storage_bytes=", "/268435456", "filesystem_available_bytes=", "ready=true"} {
 		if !strings.Contains(text, expected) {
 			t.Errorf("stats output %q does not contain %q", text, expected)
 		}
