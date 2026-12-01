@@ -718,6 +718,70 @@ func TestKeyringRotateReplacesStoppedStoreAndKeepsVerifiedRollback(t *testing.T)
 	}
 }
 
+func TestKeyringRotateFailsClosedWhileStoreIsOpen(t *testing.T) {
+	root := t.TempDir()
+	keyDirectory := filepath.Join(root, "keys")
+	if err := os.Mkdir(keyDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldKey := []byte("0123456789abcdef0123456789abcdef")
+	newKey := []byte("fedcba9876543210fedcba9876543210")
+	for name, key := range map[string][]byte{"old-1.key": oldKey, "new-2.key": newKey} {
+		if err := os.WriteFile(filepath.Join(keyDirectory, name), key, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldRing, err := storage.NewKeyring("old-1", map[string][]byte{"old-1": oldKey}, "")
+	if err != nil {
+		t.Fatal("create source keyring:", err)
+	}
+	storePath := filepath.Join(root, "active.wal")
+	store, err := storage.OpenWithKeyring(storePath, oldRing)
+	if err != nil {
+		t.Fatal("open source store:", err)
+	}
+	if _, err := store.Commit("rotation-lock-check", []storage.Mutation{{Key: "wallet", Value: []byte("240")}}); err != nil {
+		_ = store.Close()
+		t.Fatal("seed source store:", err)
+	}
+	t.Setenv("NEKODB_MASTER_KEY_FILE", "")
+	t.Setenv("NEKODB_KEYRING_DIRECTORY", keyDirectory)
+	t.Setenv("NEKODB_ACTIVE_KEY_ID", "old-1")
+	t.Setenv("NEKODB_LEGACY_KEY_ID", "")
+	backupPath := filepath.Join(root, "rollback", "before-rotation.nekobak")
+	if err := os.Mkdir(filepath.Dir(backupPath), 0o700); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := run([]string{"keyring-rotate", "--store", storePath, "--new-key-id", "new-2",
+		"--rollback-backup", backupPath}, &bytes.Buffer{}); err == nil {
+		_ = store.Close()
+		t.Fatal("keyring-rotate accepted a store held open by another process context")
+	}
+	if _, err := os.Lstat(backupPath); !errors.Is(err, os.ErrNotExist) {
+		_ = store.Close()
+		t.Fatalf("failed rotation published a rollback backup: %v", err)
+	}
+	if value, ok, err := store.Get("wallet"); err != nil || !ok || string(value) != "240" {
+		_ = store.Close()
+		t.Fatalf("running source changed after rejected rotation: value=%q exists=%v err=%v", value, ok, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal("close source store:", err)
+	}
+	reopened, err := storage.OpenWithKeyring(storePath, oldRing)
+	if err != nil {
+		t.Fatal("reopen unchanged source store:", err)
+	}
+	defer reopened.Close()
+	if reopened.KeyID() != "old-1" {
+		t.Fatalf("rejected rotation changed active key ID: %q", reopened.KeyID())
+	}
+	if value, ok, err := reopened.Get("wallet"); err != nil || !ok || string(value) != "240" {
+		t.Fatalf("reopened source value=%q exists=%v err=%v", value, ok, err)
+	}
+}
+
 func TestKeygenCreatesPrivateKeyWithoutMasterKeyAndNeverReplaces(t *testing.T) {
 	t.Setenv("NEKODB_MASTER_KEY_FILE", "")
 	path := filepath.Join(t.TempDir(), "master.key")
