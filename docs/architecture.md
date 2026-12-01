@@ -173,8 +173,9 @@ and compatibility references only.
   per-application request token bucket. Configured client serials can be
   revoked; TLS and ALPN have no plaintext or version fallback.
 - The official Go client validates the server CA/name and presents an
-  individual client certificate. It performs one request per connection and
-  never retries a mutation automatically.
+  individual client certificate. It reuses bounded idle authenticated
+  connections for sequential framed requests, and never retries a mutation
+  automatically.
 - Protocol v1 offers direct daily-reward, balance, and guild-scoped transfer
   operations through explicit principal grants. Versioned command execution
   also supports configured daily, weekly, work, fishing, and mining rewards,
