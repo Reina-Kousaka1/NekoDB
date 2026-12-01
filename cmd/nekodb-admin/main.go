@@ -736,7 +736,8 @@ func runKeyringBackupSet(args []string, out io.Writer) error {
 		_ = store.Close()
 		return errors.New("source store document indexes failed integrity verification")
 	}
-	result, backupErr := store.CreateBackupGeneration(*directory, backupKey, *retain)
+	result, backupErr := store.CreateBackupGenerationWithKeyring(*directory, backupKey, ring,
+		os.Getenv("NEKODB_LEGACY_KEY_ID"), *retain)
 	closeErr := store.Close()
 	if backupErr != nil || closeErr != nil {
 		return errors.New("verified backup generation could not be completed; inspect the backup directory before retrying")

@@ -189,40 +189,42 @@ func TestInspectBackupSetWithKeyringVerifiesRotatedGenerations(t *testing.T) {
 	if _, err := store.Commit("keyring-inspect-1", []Mutation{{Key: "wallet", Value: []byte("1")}}); err != nil {
 		t.Fatal(err)
 	}
-	firstStage := filepath.Join(root, "first.nekobak")
-	first, err := store.CreateCompactBackup(firstStage, oldKey)
+	first, err := store.CreateBackupGenerationWithKeyring(backupDir, oldKey, oldRing, "", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Sequence != 1 {
-		t.Fatalf("first backup sequence=%d", first.Sequence)
-	}
-	if err := os.Rename(firstStage, filepath.Join(backupDir, generationFilename(first.Sequence, first.BackupID))); err != nil {
-		t.Fatal(err)
+	if first.Created.Sequence != 1 {
+		t.Fatalf("first backup sequence=%d", first.Created.Sequence)
 	}
 	if _, err := store.RotateKey(oldKey, newKey, "new-key", filepath.Join(root, "rollback.nekobak")); err != nil {
 		t.Fatalf("rotate test store key: %v", err)
-	}
-	if _, err := store.Commit("keyring-inspect-2", []Mutation{{Key: "wallet", Value: []byte("2")}}); err != nil {
-		t.Fatal(err)
-	}
-	secondStage := filepath.Join(root, "second.nekobak")
-	second, err := store.CreateCompactBackup(secondStage, newKey)
-	if err != nil || second.Sequence != 2 {
-		t.Fatalf("second backup=%+v err=%v", second, err)
-	}
-	if err := os.Rename(secondStage, filepath.Join(backupDir, generationFilename(second.Sequence, second.BackupID))); err != nil {
-		t.Fatal(err)
 	}
 	ring, err := NewKeyring("new-key", map[string][]byte{"old-key": oldKey, "new-key": newKey}, "old-key")
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := store.Commit("keyring-inspect-2", []Mutation{{Key: "wallet", Value: []byte("2")}}); err != nil {
+		t.Fatal(err)
+	}
+	second, err := store.CreateBackupGenerationWithKeyring(backupDir, newKey, ring, "old-key", 2)
+	if err != nil || second.Created.Sequence != 2 {
+		t.Fatalf("second backup=%+v err=%v", second, err)
+	}
+	if _, err := store.Commit("keyring-inspect-3", []Mutation{{Key: "wallet", Value: []byte("3")}}); err != nil {
+		t.Fatal(err)
+	}
+	third, err := store.CreateBackupGenerationWithKeyring(backupDir, newKey, ring, "old-key", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third.Created.Sequence != 3 || third.Removed != 1 || third.GenerationCount != 2 {
+		t.Fatalf("third backup retention=%+v", third)
+	}
 	status, err := InspectBackupSetWithKeyring(backupDir, ring, "old-key")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status.GenerationCount != 2 || status.OldestSequence != 1 || status.NewestSequence != 2 {
+	if status.GenerationCount != 2 || status.OldestSequence != 2 || status.NewestSequence != 3 {
 		t.Fatalf("rotated backup status=%+v", status)
 	}
 	if _, err := InspectBackupSetWithKeyring(backupDir, oldRing, ""); !errors.Is(err, ErrBackupSetCorrupt) {

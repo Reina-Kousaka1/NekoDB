@@ -58,7 +58,11 @@ reports the authenticated key ID but no key material.
 `nekodb-admin keyring-backup-set --store <stopped-store> --directory <existing-directory>`
 creates verified, bounded backup generations using the exact key selected by
 the store header. It does not modify the source and requires the store to be
-stopped so it can take the normal exclusive store lock.
+stopped so it can take the normal exclusive store lock. Every existing
+generation is authenticated with its own configured key ID, so a backup set
+can span a key rotation. Retained generations still require their keys to stay
+in the keyring; removal follows the configured retention limit only after each
+candidate has been reverified.
 `nekodb-admin keyring-restore --backup <artifact> --target <new-store-path>`
 uses the embedded key ID only to select one configured key, then authenticates
 the complete artifact and publishes through the normal no-replace restore

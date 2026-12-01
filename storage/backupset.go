@@ -2,6 +2,7 @@ package storage
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -71,7 +72,11 @@ func InspectBackupSetWithKeyring(directory string, keyring *Keyring, legacyKeyID
 	if keyring == nil || (legacyKeyID != "" && !validKeyID(legacyKeyID)) {
 		return BackupSetStatus{}, ErrInvalidKey
 	}
-	return inspectBackupSet(directory, func(path string) ([]byte, func(), error) {
+	return inspectBackupSet(directory, keyringBackupSetResolver(keyring, legacyKeyID))
+}
+
+func keyringBackupSetResolver(keyring *Keyring, legacyKeyID string) backupSetKeyResolver {
+	return func(path string) ([]byte, func(), error) {
 		keyID, err := BackupKeyID(path)
 		if err != nil {
 			return nil, nil, ErrBackupSetCorrupt
@@ -84,7 +89,7 @@ func InspectBackupSetWithKeyring(directory string, keyring *Keyring, legacyKeyID
 			return nil, nil, ErrBackupSetCorrupt
 		}
 		return key, func() { clear(key) }, nil
-	})
+	}
 }
 
 type backupSetKeyResolver func(path string) ([]byte, func(), error)
@@ -132,6 +137,38 @@ func inspectBackupSet(directory string, resolveKey backupSetKeyResolver) (Backup
 // never removed unless the new generation and every retained candidate have
 // passed full restore-based verification.
 func (s *Store) CreateBackupGeneration(directory string, masterKey []byte, retain int) (BackupSetInfo, error) {
+	if len(masterKey) != 32 {
+		return BackupSetInfo{}, ErrInvalidKey
+	}
+	return s.createBackupGeneration(directory, masterKey, retain, func(string) ([]byte, func(), error) {
+		return masterKey, func() {}, nil
+	})
+}
+
+// CreateBackupGenerationWithKeyring verifies and retains existing generations
+// with their individual configured keys, while encrypting the new artifact
+// with masterKey. The supplied key must match the key for the store's key ID.
+func (s *Store) CreateBackupGenerationWithKeyring(directory string, masterKey []byte, keyring *Keyring, legacyKeyID string, retain int) (BackupSetInfo, error) {
+	if s == nil || len(masterKey) != 32 || keyring == nil || (legacyKeyID != "" && !validKeyID(legacyKeyID)) {
+		return BackupSetInfo{}, ErrInvalidKey
+	}
+	storeKeyID := s.KeyID()
+	if storeKeyID == "" {
+		storeKeyID = legacyKeyID
+	}
+	configuredKey, err := keyring.KeyForID(storeKeyID)
+	if err != nil {
+		return BackupSetInfo{}, ErrInvalidKey
+	}
+	keyMatches := subtle.ConstantTimeCompare(configuredKey, masterKey) == 1
+	clear(configuredKey)
+	if !keyMatches {
+		return BackupSetInfo{}, ErrInvalidKey
+	}
+	return s.createBackupGeneration(directory, masterKey, retain, keyringBackupSetResolver(keyring, legacyKeyID))
+}
+
+func (s *Store) createBackupGeneration(directory string, masterKey []byte, retain int, resolveKey backupSetKeyResolver) (BackupSetInfo, error) {
 	if s == nil || len(masterKey) != 32 {
 		return BackupSetInfo{}, ErrInvalidKey
 	}
@@ -171,7 +208,7 @@ func (s *Store) CreateBackupGeneration(directory string, masterKey []byte, retai
 	sequence := s.sequence
 	s.mu.RUnlock()
 
-	existing, err := readVerifiedGenerations(abs, masterKey, databaseID)
+	existing, err := readVerifiedGenerationsWithKeyResolver(abs, resolveKey, databaseID)
 	if err != nil {
 		return BackupSetInfo{}, err
 	}
@@ -203,9 +240,9 @@ func (s *Store) CreateBackupGeneration(directory string, masterKey []byte, retai
 		return BackupSetInfo{}, fmt.Errorf("publish verified backup generation: %w", err)
 	}
 
-	all, removed, pruneErr := pruneBackupGenerations(
+	all, removed, pruneErr := pruneBackupGenerationsWithKeyResolver(
 		append(existing, backupGeneration{path: generationPath, name: name, info: created}),
-		retain, masterKey, os.Remove)
+		retain, resolveKey, os.Remove)
 	result := BackupSetInfo{Created: created}
 	result.Removed = removed
 	result.GenerationCount = len(all)
@@ -220,6 +257,13 @@ func (s *Store) CreateBackupGeneration(directory string, masterKey []byte, retai
 
 func pruneBackupGenerations(generations []backupGeneration, retain int, masterKey []byte,
 	remove func(string) error) ([]backupGeneration, int, error) {
+	return pruneBackupGenerationsWithKeyResolver(generations, retain, func(string) ([]byte, func(), error) {
+		return masterKey, func() {}, nil
+	}, remove)
+}
+
+func pruneBackupGenerationsWithKeyResolver(generations []backupGeneration, retain int, resolveKey backupSetKeyResolver,
+	remove func(string) error) ([]backupGeneration, int, error) {
 	all := append([]backupGeneration(nil), generations...)
 	sort.Slice(all, func(i, j int) bool {
 		if all[i].info.Sequence != all[j].info.Sequence {
@@ -230,8 +274,19 @@ func pruneBackupGenerations(generations []backupGeneration, retain int, masterKe
 	removed := 0
 	for len(all) > retain {
 		oldest := all[0]
-		if err := verifyGeneration(oldest.path, masterKey, oldest.info); err != nil {
-			return all, removed, fmt.Errorf("verified backup was published, but retention stopped safely: %w", err)
+		key, releaseKey, err := resolveKey(oldest.path)
+		if err != nil || len(key) != 32 {
+			if releaseKey != nil {
+				releaseKey()
+			}
+			return all, removed, fmt.Errorf("verified backup was published, but retention stopped safely: %w", ErrBackupSetCorrupt)
+		}
+		verifyErr := verifyGeneration(oldest.path, key, oldest.info)
+		if releaseKey != nil {
+			releaseKey()
+		}
+		if verifyErr != nil {
+			return all, removed, fmt.Errorf("verified backup was published, but retention stopped safely: %w", verifyErr)
 		}
 		if err := remove(oldest.path); err != nil {
 			return all, removed, fmt.Errorf("verified backup was published, but retention cleanup failed: %w", err)
