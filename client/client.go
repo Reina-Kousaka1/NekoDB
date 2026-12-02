@@ -1177,7 +1177,7 @@ func (c *Client) ExecuteStockMarket(ctx context.Context, namespace, guildID, use
 		return v1.CommandResult{}, v1.ErrInvalidFrame
 	}
 	switch action {
-	case "quote", "portfolio":
+	case "quote", "portfolio", "dividend":
 		if assetID != "" || shares != 0 {
 			return v1.CommandResult{}, v1.ErrInvalidFrame
 		}
@@ -1233,8 +1233,18 @@ func (c *Client) ExecuteStockMarket(ctx context.Context, namespace, guildID, use
 		if !foundQuote {
 			return v1.CommandResult{}, v1.ErrInvalidFrame
 		}
-	} else if market.AssetID != "" || market.Shares != 0 || market.UnitPrice != 0 || market.Total != 0 || market.Position != 0 {
-		return v1.CommandResult{}, v1.ErrInvalidFrame
+	} else {
+		if market.AssetID != "" || market.Shares != 0 || market.UnitPrice != 0 || market.Total != 0 || market.Position != 0 {
+			return v1.CommandResult{}, v1.ErrInvalidFrame
+		}
+		if action == "dividend" {
+			day, err := time.Parse("2006-01-02", market.DividendDay)
+			if market.Dividend <= 0 || market.Balance < market.Dividend || err != nil || day.Format("2006-01-02") != market.DividendDay {
+				return v1.CommandResult{}, v1.ErrInvalidFrame
+			}
+		} else if market.Dividend != 0 || market.DividendDay != "" {
+			return v1.CommandResult{}, v1.ErrInvalidFrame
+		}
 	}
 	return *result, nil
 }

@@ -152,10 +152,15 @@ one storage transaction. `quote` and `portfolio` return guild-scoped views;
 `buy` and `sell` accept 1 through 1,000,000,000 shares. Trades atomically update
 the wallet, share position, ledger, and replay receipt. Wallet-history entries
 include the virtual asset ID and share count alongside each NekoCoin delta.
-Retrying the same action
-returns its original quote or trade, while reusing the key with a different
-action or payload is rejected. This is a fictional simulation using NekoCoins;
-it does not represent securities, real cryptocurrency, dividends, or cash.
+An asset may configure a daily dividend rate from 0 through 1,000 basis points
+(at most 10%). The `dividend` action credits a member once per UTC day based on
+their current shares and the current virtual asset prices; payout arithmetic
+uses integer NekoCoins and truncates fractional coins. Market ticks, idempotency
+receipts, wallet changes, and trade or dividend ledger entries commit atomically.
+Retrying the same action returns its original result, while reusing the key with
+a different action or payload is rejected. A separate dividend request after
+the daily payout is rejected. This is a fictional simulation using NekoCoins;
+it does not represent securities, real cryptocurrency, or cash.
 
 Sorted-set operations derive their persistent identity from the authenticated
 application certificate, authorized namespace, guild ID, and set key. Clients

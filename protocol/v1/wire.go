@@ -238,6 +238,7 @@ type StockDefinition struct {
 	MinimumPrice    int64  `json:"minimum_price"`
 	MaximumPrice    int64  `json:"maximum_price"`
 	MaxDailyMoveBPS int64  `json:"max_daily_move_bps"`
+	DividendBPS     uint16 `json:"dividend_bps,omitempty"`
 }
 
 // CatalogRotation selects a stable, weighted subset of a purchase catalog for
@@ -479,6 +480,8 @@ type StockMarketResult struct {
 	Total             int64           `json:"total,omitempty"`
 	Balance           int64           `json:"balance,omitempty"`
 	Position          int64           `json:"position,omitempty"`
+	Dividend          int64           `json:"dividend,omitempty"`
+	DividendDay       string          `json:"dividend_day,omitempty"`
 	Quotes            []StockQuote    `json:"quotes,omitempty"`
 	Portfolio         []StockPosition `json:"portfolio,omitempty"`
 	TransactedAt      time.Time       `json:"transacted_at"`

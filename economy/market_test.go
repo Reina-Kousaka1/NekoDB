@@ -130,6 +130,47 @@ func TestStockMarketConcurrentDuplicateCannotDoubleBuy(t *testing.T) {
 	}
 }
 
+func TestStockMarketDividendIsGuildScopedDailyAndIdempotent(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	store, engine := openStockTestEngine(t, filepath.Join(t.TempDir(), "market-dividend.wal"), &now)
+	defer store.Close()
+	assets := []StockDefinition{{ID: "moon", Name: "Moonlight Co.", InitialPrice: 100, MinimumPrice: 10,
+		MaximumPrice: 1_000, MaxDailyMoveBPS: 0, DividendBPS: 500}}
+	if _, err := engine.AdjustWallet("guild", "member", "admin", 500, "synthetic test funding", "fund-dividend"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.StockMarket("guild", "member", "buy", "moon", 2, assets, "buy-dividend", 1); err != nil {
+		t.Fatal(err)
+	}
+	paid, err := engine.StockMarket("guild", "member", "dividend", "", 0, assets, "dividend-1", 1)
+	if err != nil || paid.Dividend != 10 || paid.Balance != 310 || paid.DividendDay != "2026-12-04" {
+		t.Fatalf("dividend result=%+v err=%v", paid, err)
+	}
+	replay, err := engine.StockMarket("guild", "member", "dividend", "", 0, assets, "dividend-1", 1)
+	if err != nil || !replay.Duplicate || replay.Dividend != 10 || replay.Balance != 310 {
+		t.Fatalf("dividend replay=%+v err=%v", replay, err)
+	}
+	if _, err := engine.StockMarket("guild", "member", "dividend", "", 0, assets, "dividend-second", 1); !errors.Is(err, ErrDividendAlreadyClaimed) {
+		t.Fatalf("second same-day payout error=%v", err)
+	}
+	if _, err := engine.StockMarket("other-guild", "member", "dividend", "", 0, assets, "dividend-other", 1); !errors.Is(err, ErrNoDividend) {
+		t.Fatalf("other-guild dividend error=%v", err)
+	}
+	now = now.Add(24 * time.Hour)
+	next, err := engine.StockMarket("guild", "member", "dividend", "", 0, assets, "dividend-next-day", 1)
+	if err != nil || next.Dividend != 10 || next.Balance != 320 || next.DividendDay != "2026-12-05" {
+		t.Fatalf("next-day dividend=%+v err=%v", next, err)
+	}
+	audit, err := engine.ReconcileWallet("guild", "member")
+	if err != nil || !audit.Consistent || audit.WalletBalance != 320 {
+		t.Fatalf("dividend wallet audit=%+v err=%v", audit, err)
+	}
+	ledger, _, _, err := engine.LedgerPage("guild", "member", "", 10)
+	if err != nil || len(ledger) < 3 || ledger[0].Kind != "stock-dividend" || ledger[0].Reference != "2026-12-05" {
+		t.Fatalf("dividend ledger=%+v err=%v", ledger, err)
+	}
+}
+
 func TestStockMarketRejectsBadAssetsAndInsufficientFundsWithoutTrades(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	store, engine := openStockTestEngine(t, filepath.Join(t.TempDir(), "market-invalid.wal"), &now)
@@ -148,6 +189,10 @@ func TestStockMarketRejectsBadAssetsAndInsufficientFundsWithoutTrades(t *testing
 	if _, err := engine.StockMarket("guild", "member", "quote", "", 0, []StockDefinition{{ID: "bad", Name: "@everyone",
 		InitialPrice: 1, MinimumPrice: 1, MaximumPrice: 2}}, "bad-config", 1); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("invalid asset config error=%v", err)
+	}
+	if _, err := engine.StockMarket("guild", "member", "quote", "", 0, []StockDefinition{{ID: "bad", Name: "Valid Co.",
+		InitialPrice: 1, MinimumPrice: 1, MaximumPrice: 2, DividendBPS: maxMarketDividendBPS + 1}}, "bad-dividend", 1); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("invalid dividend rate error=%v", err)
 	}
 	if _, err := engine.StockMarket("guild", "member", "quote", "", 0, assets, "clock-current", 1); err != nil {
 		t.Fatalf("initial quote before clock regression: %v", err)

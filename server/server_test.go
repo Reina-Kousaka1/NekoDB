@@ -497,7 +497,7 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		LoanLimit: 1_000, LoanInterestBPS: 500}
 	stockDefinition := v1.CommandDefinition{Name: "stocks", Version: 1, Kind: "economy.stockmarket.v1", Enabled: true,
 		StockAssets: []v1.StockDefinition{{ID: "moon", Name: "Moonlight Co.", InitialPrice: 100,
-			MinimumPrice: 50, MaximumPrice: 200, MaxDailyMoveBPS: 0}}}
+			MinimumPrice: 50, MaximumPrice: 200, MaxDailyMoveBPS: 0, DividendBPS: 1_000}}}
 	workDefinition := v1.CommandDefinition{Name: "work", Version: 1, Kind: "economy.work.v1", Enabled: true,
 		RewardAmount: 25, CooldownMS: int64(time.Hour / time.Millisecond)}
 	slotsDefinition := v1.CommandDefinition{Name: "slots", Version: 1, Kind: "economy.slots.v1", Enabled: true,
@@ -746,9 +746,19 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil || !marketReplay.Duplicate || marketReplay.StockMarket == nil || marketReplay.StockMarket.Balance != 50 {
 		t.Fatalf("stock purchase replay over mTLS=%+v err=%v", marketReplay, err)
 	}
+	marketDividend, err := db.ExecuteStockMarket(ctx, "test", "guild-command", "stock-user", "dividend", "", 0,
+		"market-dividend", "market-dividend")
+	if err != nil || marketDividend.StockMarket == nil || marketDividend.StockMarket.Dividend != 10 ||
+		marketDividend.StockMarket.Balance != 60 || marketDividend.StockMarket.DividendDay == "" {
+		t.Fatalf("stock dividend over mTLS=%+v err=%v", marketDividend, err)
+	}
+	if repeatedDividend, err := db.ExecuteStockMarket(ctx, "test", "guild-command", "stock-user", "dividend", "", 0,
+		"market-dividend-again", "market-dividend-again"); err == nil || repeatedDividend.StockMarket != nil {
+		t.Fatalf("second same-day dividend succeeded: %+v err=%v", repeatedDividend, err)
+	}
 	marketSell, err := db.ExecuteStockMarket(ctx, "test", "guild-command", "stock-user", "sell", "moon", 1,
 		"market-sell", "market-sell")
-	if err != nil || marketSell.StockMarket == nil || marketSell.StockMarket.Balance != 150 || marketSell.StockMarket.Position != 0 {
+	if err != nil || marketSell.StockMarket == nil || marketSell.StockMarket.Balance != 160 || marketSell.StockMarket.Position != 0 {
 		t.Fatalf("stock sale over mTLS=%+v err=%v", marketSell, err)
 	}
 	marketOtherGuild, err := db.ExecuteStockMarket(ctx, "test", "other-guild", "stock-user", "portfolio", "", 0,

@@ -70,6 +70,7 @@ func TestStockMarketRequestAndResponseRoundTrip(t *testing.T) {
 	response := Response{Version: Version, RequestID: request.RequestID, OK: true, CommandResult: &CommandResult{
 		Name: "stocks", Kind: "economy.stockmarket.v1", StockMarket: &StockMarketResult{Action: "buy", GuildID: "guild-1",
 			UserID: "user-1", AssetID: "moon", Shares: 3, UnitPrice: 10, Total: 30, Balance: 70, Position: 3,
+			Dividend: 12, DividendDay: "2026-12-01",
 			TransactedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), DefinitionVersion: 1}}}
 	var responseFrame bytes.Buffer
 	if err := WriteResponse(&responseFrame, response); err != nil {
@@ -77,7 +78,8 @@ func TestStockMarketRequestAndResponseRoundTrip(t *testing.T) {
 	}
 	decodedResponse, err := ReadResponse(&responseFrame)
 	if err != nil || decodedResponse.CommandResult == nil || decodedResponse.CommandResult.StockMarket == nil ||
-		decodedResponse.CommandResult.StockMarket.Total != 30 || decodedResponse.CommandResult.StockMarket.Position != 3 {
+		decodedResponse.CommandResult.StockMarket.Total != 30 || decodedResponse.CommandResult.StockMarket.Position != 3 ||
+		decodedResponse.CommandResult.StockMarket.Dividend != 12 || decodedResponse.CommandResult.StockMarket.DividendDay != "2026-12-01" {
 		t.Fatalf("stock response=%+v err=%v", decodedResponse, err)
 	}
 	request.Operation = "health"

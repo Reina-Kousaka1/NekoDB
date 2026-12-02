@@ -855,6 +855,10 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				response.Code, response.Message = "MARKET_LIMIT_REACHED", "this server's marketplace listing limit has been reached"
 			case errors.Is(err, economy.ErrMarketInsufficientShares):
 				response.Code, response.Message = "INSUFFICIENT_SHARES", "share balance is insufficient"
+			case errors.Is(err, economy.ErrDividendAlreadyClaimed):
+				response.Code, response.Message = "DIVIDEND_ALREADY_CLAIMED", "daily portfolio dividend was already claimed"
+			case errors.Is(err, economy.ErrNoDividend):
+				response.Code, response.Message = "NO_DIVIDEND", "portfolio has no eligible dividend today"
 			case errors.Is(err, economy.ErrLoanOutstanding):
 				response.Code, response.Message = "LOAN_OUTSTANDING", "an existing loan must be repaid before borrowing again"
 			case errors.Is(err, economy.ErrLoanNoDebt):
@@ -2054,7 +2058,7 @@ func validCommandExecution(req v1.Request) bool {
 	validRelationshipAction := req.RelationshipAction == "" || req.RelationshipAction == "get" || req.RelationshipAction == "propose" ||
 		req.RelationshipAction == "accept" || req.RelationshipAction == "decline" || req.RelationshipAction == "cancel" || req.RelationshipAction == "divorce"
 	return req.TargetApplicationID == "" && (req.ItemID == "" || productIDPattern.MatchString(req.ItemID)) && len(req.Slot) <= 16 && len(req.PresetAction) <= 8 && len(req.PresetName) <= 24 && len(req.TransformationAction) <= 8 && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) && req.Key == "" && len(req.Value) == 0 &&
-		(req.StockAction == "" || req.StockAction == "quote" || req.StockAction == "portfolio" || req.StockAction == "buy" || req.StockAction == "sell") &&
+		(req.StockAction == "" || req.StockAction == "quote" || req.StockAction == "portfolio" || req.StockAction == "buy" || req.StockAction == "sell" || req.StockAction == "dividend") &&
 		(req.LoanAction == "" || req.LoanAction == "status" || req.LoanAction == "borrow" || req.LoanAction == "repay") &&
 		(req.BountyAction == "" || req.BountyAction == "list" || req.BountyAction == "status" || req.BountyAction == "create" ||
 			req.BountyAction == "claim" || req.BountyAction == "approve" || req.BountyAction == "decline" || req.BountyAction == "cancel") &&
@@ -2217,7 +2221,8 @@ func commandStockAssets(assets []v1.StockDefinition) []economy.StockDefinition {
 	result := make([]economy.StockDefinition, len(assets))
 	for i, asset := range assets {
 		result[i] = economy.StockDefinition{ID: asset.ID, Name: asset.Name, InitialPrice: asset.InitialPrice,
-			MinimumPrice: asset.MinimumPrice, MaximumPrice: asset.MaximumPrice, MaxDailyMoveBPS: asset.MaxDailyMoveBPS}
+			MinimumPrice: asset.MinimumPrice, MaximumPrice: asset.MaximumPrice, MaxDailyMoveBPS: asset.MaxDailyMoveBPS,
+			DividendBPS: asset.DividendBPS}
 	}
 	return result
 }
@@ -2228,7 +2233,7 @@ func stockMarketToProtocol(value *economy.StockResult) *v1.StockMarketResult {
 	}
 	result := &v1.StockMarketResult{Action: value.Action, GuildID: value.GuildID, UserID: value.UserID,
 		AssetID: value.AssetID, Shares: value.Shares, UnitPrice: value.UnitPrice, Total: value.Total,
-		Balance: value.Balance, Position: value.Position, TransactedAt: value.TransactedAt,
+		Balance: value.Balance, Position: value.Position, Dividend: value.Dividend, DividendDay: value.DividendDay, TransactedAt: value.TransactedAt,
 		DefinitionVersion: value.DefinitionVersion}
 	if value.Quotes != nil {
 		result.Quotes = make([]v1.StockQuote, len(value.Quotes))

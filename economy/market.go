@@ -22,11 +22,14 @@ const (
 	maxMarketShareCount   = int64(1_000_000_000)
 	maxMarketSharePrice   = int64(1_000_000_000)
 	maxMarketDailyMoveBPS = int64(2_000)
+	maxMarketDividendBPS  = uint16(1_000)
 )
 
 var (
 	ErrMarketInsufficientShares = errors.New("investment share balance is insufficient")
 	ErrMarketClockRegression    = errors.New("market clock moved behind its committed UTC day")
+	ErrDividendAlreadyClaimed   = errors.New("daily market dividend was already claimed")
+	ErrNoDividend               = errors.New("portfolio has no configured dividend")
 	stockAssetID                = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 )
 
@@ -40,6 +43,7 @@ type StockDefinition struct {
 	MinimumPrice    int64  `json:"minimum_price"`
 	MaximumPrice    int64  `json:"maximum_price"`
 	MaxDailyMoveBPS int64  `json:"max_daily_move_bps"`
+	DividendBPS     uint16 `json:"dividend_bps,omitempty"`
 }
 
 // StockQuote is one guild-scoped virtual market price.
@@ -70,6 +74,8 @@ type StockResult struct {
 	Total             int64           `json:"total,omitempty"`
 	Balance           int64           `json:"balance,omitempty"`
 	Position          int64           `json:"position,omitempty"`
+	Dividend          int64           `json:"dividend,omitempty"`
+	DividendDay       string          `json:"dividend_day,omitempty"`
 	Quotes            []StockQuote    `json:"quotes,omitempty"`
 	Portfolio         []StockPosition `json:"portfolio,omitempty"`
 	TransactedAt      time.Time       `json:"transacted_at"`
@@ -95,9 +101,9 @@ type persistedStockResult struct {
 }
 
 // StockMarket executes guild-isolated stock operations using the wallet and
-// ledger already owned by NekoDB. action is quote, portfolio, buy, or sell.
-// Quotes and trades use one UTC daily tick; the tick and any trade commit in
-// the same durable transaction.
+// ledger already owned by NekoDB. action is quote, portfolio, buy, sell, or
+// dividend. Quotes, trades, and dividend payouts share one UTC daily tick; the
+// tick and mutation commit in the same durable transaction.
 func (e *Engine) StockMarket(guildID, userID, action, assetID string, shares int64,
 	assets []StockDefinition, requestID string, definitionVersion uint64) (StockResult, error) {
 	if e == nil || e.store == nil || !safeID.MatchString(guildID) || !safeID.MatchString(userID) ||
@@ -114,7 +120,7 @@ func (e *Engine) StockMarket(guildID, userID, action, assetID string, shares int
 		}
 	}
 	switch action {
-	case "quote", "portfolio":
+	case "quote", "portfolio", "dividend":
 		if assetID != "" || shares != 0 {
 			return StockResult{}, ErrInvalidRequest
 		}
@@ -220,6 +226,91 @@ func (e *Engine) StockMarket(guildID, userID, action, assetID string, shares int
 				}
 				result.Portfolio = append(result.Portfolio, StockPosition{AssetID: position.AssetID, Name: definition.Name, Shares: position.Shares})
 			}
+		case "dividend":
+			lastKey := e.key("stock-dividend-last:" + guildID + ":" + userID)
+			if encoded, found := tx.Get(lastKey); found {
+				var last struct {
+					Day string `json:"day"`
+				}
+				if json.Unmarshal(encoded, &last) != nil {
+					return nil, storage.ErrCorrupt
+				}
+				parsedDay, parseErr := time.Parse("2006-01-02", last.Day)
+				if parseErr != nil || parsedDay.Format("2006-01-02") != last.Day {
+					return nil, storage.ErrCorrupt
+				}
+				if last.Day > day {
+					return nil, ErrMarketClockRegression
+				}
+				if last.Day == day {
+					return nil, ErrDividendAlreadyClaimed
+				}
+			}
+			prefix := e.key("stock-position:" + guildID + ":" + userID + ":")
+			rows, _, more, scanErr := tx.Scan(prefix, "", maxMarketAssets+1)
+			if scanErr != nil || more || len(rows) > maxMarketAssets {
+				return nil, storage.ErrCorrupt
+			}
+			for _, row := range rows {
+				var position stockPositionRecord
+				if json.Unmarshal(row.Value, &position) != nil || position.Shares <= 0 ||
+					row.Key != prefix+hashID(position.AssetID) {
+					return nil, storage.ErrCorrupt
+				}
+				definition, ok := findStockDefinition(assets, position.AssetID)
+				if !ok {
+					return nil, storage.ErrCorrupt
+				}
+				if definition.DividendBPS == 0 {
+					continue
+				}
+				price := priceByID[position.AssetID]
+				if price > math.MaxInt64/position.Shares {
+					return nil, ErrOverflow
+				}
+				value := price * position.Shares
+				payout := value/10_000*int64(definition.DividendBPS) +
+					value%10_000*int64(definition.DividendBPS)/10_000
+				if payout > math.MaxInt64-result.Dividend {
+					return nil, ErrOverflow
+				}
+				result.Dividend += payout
+			}
+			if result.Dividend <= 0 {
+				return nil, ErrNoDividend
+			}
+			accountKey := e.key("account:" + guildID + ":" + userID)
+			var current account
+			if encoded, found := tx.Get(accountKey); found && json.Unmarshal(encoded, &current) != nil {
+				return nil, storage.ErrCorrupt
+			}
+			if invalidAccount(current) {
+				return nil, storage.ErrCorrupt
+			}
+			if current.Balance > math.MaxInt64-result.Dividend {
+				return nil, ErrOverflow
+			}
+			current.Balance += result.Dividend
+			result.Balance, result.DividendDay = current.Balance, day
+			accountBytes, marshalErr := json.Marshal(current)
+			if marshalErr != nil {
+				return nil, storage.ErrCorrupt
+			}
+			lastBytes, marshalErr := json.Marshal(struct {
+				Day string `json:"day"`
+			}{Day: day})
+			if marshalErr != nil {
+				return nil, storage.ErrCorrupt
+			}
+			mutations = append(mutations, storage.Mutation{Key: accountKey, Value: accountBytes},
+				storage.Mutation{Key: lastKey, Value: lastBytes})
+			ledger, ledgerErr := e.ledgerMutations(tx, LedgerEntry{ID: hashID(txID), GuildID: guildID, UserID: userID,
+				Kind: "stock-dividend", WalletDelta: result.Dividend, WalletBalance: current.Balance,
+				BankBalance: current.BankBalance, Reference: day, OccurredAt: now})
+			if ledgerErr != nil {
+				return nil, ledgerErr
+			}
+			mutations = append(mutations, ledger...)
 		case "buy", "sell":
 			unitPrice := priceByID[assetID]
 			if unitPrice > math.MaxInt64/shares {
@@ -330,7 +421,7 @@ func ValidateStockDefinitions(assets []StockDefinition) bool {
 		if !stockAssetID.MatchString(asset.ID) || !validProductName(asset.Name) || asset.InitialPrice < 1 ||
 			asset.MinimumPrice < 1 || asset.MaximumPrice < asset.MinimumPrice || asset.MaximumPrice > maxMarketSharePrice ||
 			asset.InitialPrice < asset.MinimumPrice || asset.InitialPrice > asset.MaximumPrice ||
-			asset.MaxDailyMoveBPS < 0 || asset.MaxDailyMoveBPS > maxMarketDailyMoveBPS {
+			asset.MaxDailyMoveBPS < 0 || asset.MaxDailyMoveBPS > maxMarketDailyMoveBPS || asset.DividendBPS > maxMarketDividendBPS {
 			return false
 		}
 		if _, found := seen[asset.ID]; found {
