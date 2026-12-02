@@ -76,6 +76,8 @@ const (
 	KindUpgrade = "economy.upgrade.v1"
 	// KindCompany identifies a guild-scoped virtual company.
 	KindCompany = "economy.company.v1"
+	// KindProperty identifies a guild-scoped virtual property asset.
+	KindProperty = "economy.property.v1"
 	// KindModerationCase identifies an immutable guild-scoped case record.
 	KindModerationCase = "moderation.case.v1"
 	// KindRefund identifies an idempotent reversal of a user's own purchase.
@@ -158,6 +160,8 @@ type Definition struct {
 	CompanyUpgradeCostStep int64                     `json:"company_upgrade_cost_step,omitempty"`
 	CompanyRevenuePerLevel int64                     `json:"company_revenue_per_level,omitempty"`
 	CompanyMaxLevel        uint16                    `json:"company_max_level,omitempty"`
+	PropertyPurchaseCost   int64                     `json:"property_purchase_cost,omitempty"`
+	PropertyDailyIncome    int64                     `json:"property_daily_income,omitempty"`
 	StockAssets            []economy.StockDefinition `json:"stock_assets,omitempty"`
 	SlotSymbols            []economy.SlotSymbol      `json:"slot_symbols,omitempty"`
 	CrateID                string                    `json:"crate_id,omitempty"`
@@ -276,6 +280,7 @@ type Invocation struct {
 	UpgradeAction           string
 	CompanyAction           string
 	CompanyName             string
+	PropertyAction          string
 	Quantity                int64
 	Slot                    string
 	PresetAction            string
@@ -334,6 +339,7 @@ type Result struct {
 	Bounty               *economy.BountyResult         `json:"bounty,omitempty"`
 	Upgrade              *economy.UpgradeResult        `json:"upgrade,omitempty"`
 	Company              *economy.CompanyResult        `json:"company,omitempty"`
+	Property             *economy.PropertyResult       `json:"property,omitempty"`
 	Reward               *economy.RewardResult         `json:"reward,omitempty"`
 	Slots                *economy.SlotsResult          `json:"slots,omitempty"`
 	CrateOpen            *economy.OpenCratesResult     `json:"crate_open,omitempty"`
@@ -466,6 +472,9 @@ func ValidateDefinition(definition Definition) error {
 		definition.CompanyRevenuePerLevel != 0 || definition.CompanyMaxLevel != 0) {
 		return ErrInvalid
 	}
+	if definition.Kind != KindProperty && (definition.PropertyPurchaseCost != 0 || definition.PropertyDailyIncome != 0) {
+		return ErrInvalid
+	}
 	switch definition.Kind {
 	case KindDaily:
 		if definition.DailyReward <= 0 || definition.RewardAmount != 0 || len(definition.Products) != 0 || definition.CooldownMS < 1 ||
@@ -536,6 +545,12 @@ func ValidateDefinition(definition Definition) error {
 			len(definition.Products) != 0 || definition.CompanyFoundingCost <= 0 || definition.CompanyDailyRevenue <= 0 ||
 			definition.CompanyFoundingCost > 1_000_000_000 || definition.CompanyDailyRevenue > 1_000_000_000 ||
 			!validCompanyUpgradeDefinition(definition) {
+			return ErrInvalid
+		}
+	case KindProperty:
+		if definition.Name != "immobilie" || definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 ||
+			len(definition.Products) != 0 || definition.PropertyPurchaseCost <= 0 || definition.PropertyDailyIncome <= 0 ||
+			definition.PropertyPurchaseCost > 1_000_000_000 || definition.PropertyDailyIncome > 1_000_000_000 {
 			return ErrInvalid
 		}
 	case KindSlots:
@@ -1119,6 +1134,9 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindCompany && (invocation.CompanyAction != "" || invocation.CompanyName != "") {
+		return Result{}, ErrInvalid
+	}
+	if definition.Kind != KindProperty && invocation.PropertyAction != "" {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindPersonaResponse && (invocation.ResponseContext != "" || invocation.ResponseLocale != "" || invocation.SelectionKey != "") {
@@ -1710,6 +1728,23 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		result.DefinitionVersion = definition.Version
 		result.Duplicate, result.Company = company.Duplicate, &company
+	case KindProperty:
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.BankAction != "" ||
+			invocation.PurchaseReference != "" || invocation.UpgradeAction != "" || invocation.StockAction != "" ||
+			invocation.LoanAction != "" || invocation.BountyAction != "" || invocation.BountyID != "" || invocation.BountyDescription != "" ||
+			(invocation.PropertyAction == "status" && invocation.IdempotencyKey != "") ||
+			((invocation.PropertyAction == "buy" || invocation.PropertyAction == "collect") && invocation.IdempotencyKey == "") ||
+			(invocation.PropertyAction != "status" && invocation.PropertyAction != "buy" && invocation.PropertyAction != "collect") {
+			return Result{}, ErrInvalid
+		}
+		property, err := economyEngine.Property(invocation.PropertyAction, invocation.GuildID, invocation.UserID, invocation.IdempotencyKey,
+			economy.PropertyConfig{PurchaseCost: definition.PropertyPurchaseCost, DailyIncome: definition.PropertyDailyIncome,
+				DefinitionVersion: definition.Version})
+		if err != nil {
+			return Result{}, err
+		}
+		result.DefinitionVersion = definition.Version
+		result.Duplicate, result.Property = property.Duplicate, &property
 	case KindModerationCase:
 		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
 			return Result{}, ErrInvalid

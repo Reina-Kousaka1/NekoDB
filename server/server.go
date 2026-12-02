@@ -524,7 +524,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		response.Code, response.Message = "FORBIDDEN", "operation is not authorized"
 		return response
 	}
-	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.LoanAction != "" || req.BountyAction != "" || req.BountyID != "" || req.BountyDescription != "" || req.UpgradeAction != "" || req.CompanyAction != "" || req.CompanyName != "" || req.StockAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.RelationshipAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
+	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.LoanAction != "" || req.BountyAction != "" || req.BountyID != "" || req.BountyDescription != "" || req.UpgradeAction != "" || req.CompanyAction != "" || req.CompanyName != "" || req.PropertyAction != "" || req.StockAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.RelationshipAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
 		req.ModmailMessageID != "" || req.ModmailDirection != "" || req.ModmailContent != "" || req.ModmailGeneration != 0 || req.ModmailCursor != "" || req.ModerationPhase != "" ||
 		req.ModmailDelivery != nil || req.ModmailClaimID != "" || req.ModmailChannelID != "" || req.ModmailChannelMessageID != "" ||
 		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0 ||
@@ -775,6 +775,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			CompanyFoundingCost: definition.CompanyFoundingCost, CompanyDailyRevenue: definition.CompanyDailyRevenue,
 			CompanyUpgradeBaseCost: definition.CompanyUpgradeBaseCost, CompanyUpgradeCostStep: definition.CompanyUpgradeCostStep,
 			CompanyRevenuePerLevel: definition.CompanyRevenuePerLevel, CompanyMaxLevel: definition.CompanyMaxLevel,
+			PropertyPurchaseCost: definition.PropertyPurchaseCost, PropertyDailyIncome: definition.PropertyDailyIncome,
 			SlotSymbols: commandSlotSymbols(definition.SlotSymbols), StockAssets: commandStockAssets(definition.StockAssets),
 			CrateID: definition.CrateID, CrateName: definition.CrateName, CrateOutcomes: commandCrateOutcomes(definition.CrateOutcomes),
 			Products: commandProducts(definition.Products), Rotation: commandRotation(definition.Rotation),
@@ -811,7 +812,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			CareerAction: req.CareerAction, CareerCode: req.CareerCode, CareerActivity: req.CareerActivity,
 			PurchaseReference: req.PurchaseReference,
 			BankAction:        req.BankAction, LoanAction: req.LoanAction, BountyAction: req.BountyAction,
-			UpgradeAction: req.UpgradeAction, CompanyAction: req.CompanyAction, CompanyName: req.CompanyName,
+			UpgradeAction: req.UpgradeAction, CompanyAction: req.CompanyAction, CompanyName: req.CompanyName, PropertyAction: req.PropertyAction,
 			BountyID: req.BountyID, BountyDescription: req.BountyDescription, Amount: req.Amount,
 			ModerationAction: req.ModerationAction, ModerationPhase: req.ModerationPhase,
 			ModerationOutcome: req.ModerationOutcome, ModerationCaseNumber: req.ModerationCaseNumber, TargetID: req.TargetID,
@@ -849,6 +850,12 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				response.Code, response.Message = "COMPANY_COOLDOWN", "company revenue is not ready to collect"
 			case errors.Is(err, economy.ErrCompanyMaxLevel):
 				response.Code, response.Message = "COMPANY_MAX_LEVEL", "company is already at its maximum level"
+			case errors.Is(err, economy.ErrPropertyOwned):
+				response.Code, response.Message = "PROPERTY_OWNED", "guild member already owns a property"
+			case errors.Is(err, economy.ErrPropertyMissing):
+				response.Code, response.Message = "PROPERTY_MISSING", "guild member has no property"
+			case errors.Is(err, economy.ErrPropertyCooldown):
+				response.Code, response.Message = "PROPERTY_COOLDOWN", "property income is not ready to collect"
 			case errors.Is(err, economy.ErrItemNotFound):
 				response.Code, response.Message = "ITEM_NOT_FOUND", "catalog item is unavailable"
 			case errors.Is(err, economy.ErrItemNotOwned):
@@ -1040,6 +1047,12 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				DailyRevenue: item.DailyRevenue, Level: item.Level, UpgradeCost: item.UpgradeCost, NextUpgradeCost: item.NextUpgradeCost,
 				FoundedAt: item.FoundedAt, LastCollectedAt: item.LastCollectedAt, NextCollectionAt: item.NextCollectionAt,
 				DefinitionVersion: item.DefinitionVersion}
+		}
+		if result.Property != nil {
+			item := result.Property
+			response.CommandResult.Property = &v1.PropertyResult{Action: item.Action, GuildID: item.GuildID, OwnerID: item.OwnerID,
+				PurchaseCost: item.PurchaseCost, Income: item.Income, Balance: item.Balance, PurchasedAt: item.PurchasedAt,
+				LastCollectedAt: item.LastCollectedAt, NextCollectionAt: item.NextCollectionAt, DefinitionVersion: item.DefinitionVersion}
 		}
 		if result.Reward != nil {
 			response.CommandResult.Reward = &v1.RewardResult{Kind: result.Reward.Kind, GuildID: result.Reward.GuildID,
@@ -2097,7 +2110,7 @@ func validCommandExecution(req v1.Request) bool {
 		len(req.BountyID) <= 16 && len(req.BountyDescription) <= 1024 &&
 		(req.UpgradeAction == "" || req.UpgradeAction == "status" || req.UpgradeAction == "buy") &&
 		(req.CompanyAction == "" || req.CompanyAction == "status" || req.CompanyAction == "found" || req.CompanyAction == "collect" || req.CompanyAction == "upgrade") &&
-		len(req.CompanyName) <= 256 &&
+		len(req.CompanyName) <= 256 && (req.PropertyAction == "" || req.PropertyAction == "status" || req.PropertyAction == "buy" || req.PropertyAction == "collect") &&
 		len(req.PurchaseReference) <= 64 && len(req.ResponseContext) <= 32 && len(req.ResponseLocale) <= 35 &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
 		validModerationPhase && validModerationOutcome && validModerationCaseNumber && len(req.BankAction) <= 8 && len(req.LoanAction) <= 8 &&

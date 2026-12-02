@@ -1762,3 +1762,47 @@ func TestCompanyCommandUsesAtomicGuildScopedLedger(t *testing.T) {
 		t.Fatalf("cross-guild company status=%+v err=%v", otherGuild.Company, err)
 	}
 }
+
+func TestPropertyCommandUsesAtomicGuildScopedLedger(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "property-command.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.PutDefinition("nekotori", "nekotori", Definition{Name: "immobilie", Version: 1,
+		Kind: KindProperty, Enabled: true, PropertyPurchaseCost: 100, PropertyDailyIncome: 15}); err != nil {
+		t.Fatal(err)
+	}
+	wallet, err := economy.NewScoped(store, economy.DailyConfig{Reward: 1, Cooldown: time.Hour}, "nekotori\x00nekotori")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wallet.AdjustWallet("guild-a", "member", "admin", 150, "synthetic property command funds", "property-command-fund"); err != nil {
+		t.Fatal(err)
+	}
+	invoke := func(action, key string) (Result, error) {
+		return engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "nekotori", Name: "immobilie",
+			GuildID: "guild-a", UserID: "member", PropertyAction: action, IdempotencyKey: key})
+	}
+	bought, err := invoke("buy", "property-buy-1")
+	if err != nil || bought.Property == nil || bought.Property.PurchaseCost != 100 || bought.Property.Balance != 50 {
+		t.Fatalf("property buy=%+v err=%v", bought.Property, err)
+	}
+	status, err := invoke("status", "")
+	if err != nil || status.Property == nil || status.Property.Balance != 50 || status.Property.NextCollectionAt.IsZero() {
+		t.Fatalf("property status=%+v err=%v", status.Property, err)
+	}
+	income, err := invoke("collect", "property-income-1")
+	if err != nil || income.Property == nil || income.Property.Income != 15 || income.Property.Balance != 65 {
+		t.Fatalf("property income=%+v err=%v", income.Property, err)
+	}
+	replay, err := invoke("collect", "property-income-1")
+	if err != nil || !replay.Duplicate || replay.Property == nil || replay.Property.Balance != 65 {
+		t.Fatalf("property replay=%+v err=%v", replay.Property, err)
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "nekotori", Name: "immobilie",
+		GuildID: "guild-b", UserID: "member", PropertyAction: "status"}); !errors.Is(err, economy.ErrPropertyMissing) {
+		t.Fatalf("cross-guild property status err=%v", err)
+	}
+}

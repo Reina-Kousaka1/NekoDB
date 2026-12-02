@@ -68,7 +68,7 @@ corpus through `go test` and does not run a sustained fuzz campaign.
 | `moderation-history` | explicitly granted application namespace, `guild_id`, and either `limit` from 1 to 20 or one positive `moderation_case_number` | Returns newest cases for the guild or one exact guild-scoped case; exact lookup uses no `limit`. This operation is not granted to read-only or controller roles. |
 | `moderation-automod` | explicitly granted application namespace, `guild_id`, action-specific fields | Reads or version-updates one guild's detection-only policy, records one content-free detection, or reads up to 20 recent events. It is not granted to read-only or controller roles. |
 | `command-register` | admin-granted namespace, target application ID, command name, versioned definition JSON | Atomically installs or updates one allowlisted data-only command definition. Definition version and content form its idempotency identity. |
-| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases require `item_id`; wardrobe changes use `slot` and optional `item_id`; refunds require `purchase_reference`; social commands use `social_action` and, for an interaction, `recipient_id`; relationship commands use `relationship_action` and a target `recipient_id` for proposals; upgrade commands use `upgrade_action`; company commands use `company_action` and `company_name` only when founding; mutations require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog reads and purchases, inventory and wardrobe reads, wardrobe changes, one-time purchase refunds, moderation-case recording, bounded Modmail lifecycle actions, encrypted Modmail transcript and delivery-outbox operations, consent-gated social actions, guild-scoped relationship lifecycle transitions, atomic work-reward upgrades, and virtual company founding, upgrades, and revenue collection. |
+| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases require `item_id`; wardrobe changes use `slot` and optional `item_id`; refunds require `purchase_reference`; social commands use `social_action` and, for an interaction, `recipient_id`; relationship commands use `relationship_action` and a target `recipient_id` for proposals; upgrade commands use `upgrade_action`; company commands use `company_action` and `company_name` only when founding; property commands use `property_action`; mutations require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog reads and purchases, inventory and wardrobe reads, wardrobe changes, one-time purchase refunds, moderation-case recording, bounded Modmail lifecycle actions, encrypted Modmail transcript and delivery-outbox operations, consent-gated social actions, guild-scoped relationship lifecycle transitions, atomic work-reward upgrades, virtual company founding/upgrades/revenue, and virtual property purchases/income collection. |
 
 `economy.bank.v1` definitions implement `deposit` and `withdraw` through
 `command-execute` using the bounded `bank_action` field and positive integer
@@ -176,6 +176,16 @@ atomically charges the owner, increments that stored revenue and level, and
 records a `company-upgrade` ledger entry. Company data, wallet changes, ledger
 entries, history, and idempotency receipts are committed atomically. These are
 virtual role-play amounts, not real businesses or investments.
+
+The `economy.property.v1` command kind uses a positive configured NekoCoin
+purchase cost and fixed daily income, each bounded at 1,000,000,000. Each guild
+member can own one virtual property in that guild. `property_action` is
+`status`, `buy`, or `collect`. A purchase records its timestamp and debits the
+wallet atomically. Income collection is available immediately after purchase,
+then once per 24 hours; missed periods do not accumulate. Property state,
+wallet changes, ledger entries, history, and idempotency receipts commit in one
+transaction. The property is a game asset only; it has no real-world title,
+cash value, or transfer path.
 
 Sorted-set operations derive their persistent identity from the authenticated
 application certificate, authorized namespace, guild ID, and set key. Clients

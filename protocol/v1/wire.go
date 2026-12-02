@@ -61,6 +61,7 @@ type Request struct {
 	UpgradeAction           string                  `json:"upgrade_action,omitempty"`
 	CompanyAction           string                  `json:"company_action,omitempty"`
 	CompanyName             string                  `json:"company_name,omitempty"`
+	PropertyAction          string                  `json:"property_action,omitempty"`
 	Amount                  int64                   `json:"amount,omitempty"`
 	ExpectedCounter         *int64                  `json:"expected_counter,omitempty"`
 	ExpectedCounterExists   *bool                   `json:"expected_counter_exists,omitempty"`
@@ -210,6 +211,8 @@ type CommandDefinition struct {
 	CompanyUpgradeCostStep int64                    `json:"company_upgrade_cost_step,omitempty"`
 	CompanyRevenuePerLevel int64                    `json:"company_revenue_per_level,omitempty"`
 	CompanyMaxLevel        uint16                   `json:"company_max_level,omitempty"`
+	PropertyPurchaseCost   int64                    `json:"property_purchase_cost,omitempty"`
+	PropertyDailyIncome    int64                    `json:"property_daily_income,omitempty"`
 	SlotSymbols            []SlotSymbol             `json:"slot_symbols,omitempty"`
 	CrateID                string                   `json:"crate_id,omitempty"`
 	CrateName              string                   `json:"crate_name,omitempty"`
@@ -451,6 +454,7 @@ type CommandResult struct {
 	Bounty               *BountyResult          `json:"bounty,omitempty"`
 	Upgrade              *UpgradeResult         `json:"upgrade,omitempty"`
 	Company              *CompanyResult         `json:"company,omitempty"`
+	Property             *PropertyResult        `json:"property,omitempty"`
 	Wardrobe             []WardrobeItem         `json:"wardrobe"`
 	WardrobeChange       *WardrobeResult        `json:"wardrobe_change,omitempty"`
 	WardrobePresets      []WardrobePreset       `json:"wardrobe_presets"`
@@ -502,6 +506,20 @@ type CompanyResult struct {
 	FoundedAt         time.Time `json:"founded_at"`
 	LastCollectedAt   time.Time `json:"last_collected_at,omitempty"`
 	NextCollectionAt  time.Time `json:"next_collection_at,omitempty"`
+	DefinitionVersion uint64    `json:"definition_version,omitempty"`
+}
+
+// PropertyResult reports one configured, guild-scoped virtual property action.
+type PropertyResult struct {
+	Action            string    `json:"action"`
+	GuildID           string    `json:"guild_id"`
+	OwnerID           string    `json:"owner_id"`
+	PurchaseCost      int64     `json:"purchase_cost,omitempty"`
+	Income            int64     `json:"income,omitempty"`
+	Balance           int64     `json:"balance"`
+	PurchasedAt       time.Time `json:"purchased_at"`
+	LastCollectedAt   time.Time `json:"last_collected_at,omitempty"`
+	NextCollectionAt  time.Time `json:"next_collection_at"`
 	DefinitionVersion uint64    `json:"definition_version,omitempty"`
 }
 
@@ -1101,7 +1119,7 @@ func ValidateRequest(req Request) error {
 		len(req.ItemID) > 32 || len(req.ListingID) > maxIDBytes || len(req.MarketplaceCursor) > maxIDBytes || len(req.MarketplaceAction) > 16 ||
 		len(req.StockAction) > 16 || len(req.LoanAction) > 8 || len(req.BountyAction) > 8 || len(req.BountyID) > 16 ||
 		len(req.BountyDescription) > 1024 || req.Quantity < 0 || len(req.UpgradeAction) > 8 ||
-		len(req.CompanyAction) > 16 || len(req.CompanyName) > 256 ||
+		len(req.CompanyAction) > 16 || len(req.CompanyName) > 256 || len(req.PropertyAction) > 16 ||
 		len(req.Slot) > 16 || len(req.PresetAction) > 8 || len(req.PresetName) > 24 || len(req.DataTypeAction) > 16 ||
 		len(req.Member) > 192 || len(req.BankAction) > 8 ||
 		req.Limit < 0 || req.Limit > maxLimit ||
@@ -1126,7 +1144,7 @@ func ValidateRequest(req Request) error {
 	if req.UpgradeAction != "" && req.Operation != "command-execute" {
 		return ErrInvalidFrame
 	}
-	if (req.CompanyAction != "" || req.CompanyName != "") && req.Operation != "command-execute" {
+	if (req.CompanyAction != "" || req.CompanyName != "" || req.PropertyAction != "") && req.Operation != "command-execute" {
 		return ErrInvalidFrame
 	}
 	if req.ModmailDelivery != nil {

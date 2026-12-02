@@ -505,6 +505,8 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	companyDefinition := v1.CommandDefinition{Name: "firma", Version: 1, Kind: "economy.company.v1", Enabled: true,
 		CompanyFoundingCost: 25, CompanyDailyRevenue: 10, CompanyUpgradeBaseCost: 10,
 		CompanyUpgradeCostStep: 5, CompanyRevenuePerLevel: 2, CompanyMaxLevel: 3}
+	propertyDefinition := v1.CommandDefinition{Name: "immobilie", Version: 1, Kind: "economy.property.v1", Enabled: true,
+		PropertyPurchaseCost: 20, PropertyDailyIncome: 5}
 	slotsDefinition := v1.CommandDefinition{Name: "slots", Version: 1, Kind: "economy.slots.v1", Enabled: true,
 		CooldownMS: 1_000, MaxBet: 50, SlotSymbols: []v1.SlotSymbol{{ID: "moon", Name: "Moon", Weight: 1, PayoutMultiplier: 20_000},
 			{ID: "star", Name: "Star", Weight: 1, PayoutMultiplier: 10_000}, {ID: "bell", Name: "Bell", Weight: 1}}}
@@ -680,7 +682,7 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", transferDefinition); err != nil {
 		t.Fatal(err)
 	}
-	for _, definition := range []v1.CommandDefinition{weeklyDefinition, workDefinition, experienceDefinition, slotsDefinition, robDefinition, stockDefinition, loanDefinition, upgradeDefinition, companyDefinition} {
+	for _, definition := range []v1.CommandDefinition{weeklyDefinition, workDefinition, experienceDefinition, slotsDefinition, robDefinition, stockDefinition, loanDefinition, upgradeDefinition, companyDefinition, propertyDefinition} {
 		if _, err := admin.RegisterCommand(ctx, "nekotori", "test", definition); err != nil {
 			t.Fatalf("register %s: %v", definition.Name, err)
 		}
@@ -750,6 +752,20 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil || !companyUpgradeReplay.OK || companyUpgradeReplay.CommandResult == nil || !companyUpgradeReplay.CommandResult.Duplicate ||
 		companyUpgradeReplay.CommandResult.Company == nil || companyUpgradeReplay.CommandResult.Company.Balance != 52 {
 		t.Fatalf("company upgrade replay over mTLS response=%+v err=%v", companyUpgradeReplay, err)
+	}
+	propertyBuy, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "property-buy-1", Operation: "command-execute",
+		Command: "immobilie", Namespace: "test", GuildID: "upgrade-guild", UserID: "upgrade-user",
+		PropertyAction: "buy", IdempotencyKey: "property-buy-key"})
+	if err != nil || !propertyBuy.OK || propertyBuy.CommandResult == nil || propertyBuy.CommandResult.Property == nil ||
+		propertyBuy.CommandResult.Property.PurchaseCost != 20 || propertyBuy.CommandResult.Property.Balance != 32 {
+		t.Fatalf("property purchase over mTLS response=%+v err=%v", propertyBuy, err)
+	}
+	propertyIncome, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "property-income-1", Operation: "command-execute",
+		Command: "immobilie", Namespace: "test", GuildID: "upgrade-guild", UserID: "upgrade-user",
+		PropertyAction: "collect", IdempotencyKey: "property-income-key"})
+	if err != nil || !propertyIncome.OK || propertyIncome.CommandResult == nil || propertyIncome.CommandResult.Property == nil ||
+		propertyIncome.CommandResult.Property.Income != 5 || propertyIncome.CommandResult.Property.Balance != 37 {
+		t.Fatalf("property income over mTLS response=%+v err=%v", propertyIncome, err)
 	}
 	if _, err := db.ExecuteCommand(ctx, "test", "daily", "guild-command", "stock-user", "", 0,
 		"stock-user-fund", "stock-user-fund"); err != nil {
