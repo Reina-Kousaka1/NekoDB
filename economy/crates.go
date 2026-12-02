@@ -128,12 +128,6 @@ func (e *Engine) OpenCrates(guildID, userID, requestID string, amount int64, con
 		}
 		var crate inventoryRecord
 		encodedCrate, ok := tx.Get(crateKey)
-		if !ok || json.Unmarshal(encodedCrate, &crate) != nil || crate.ItemID != config.CrateID || crate.Quantity <= 0 {
-			return nil, ErrItemNotOwned
-		}
-		if crate.Quantity < amount {
-			return nil, ErrItemNotOwned
-		}
 		var cooldown struct {
 			LastOpenedMS int64 `json:"last_opened_ms"`
 		}
@@ -144,6 +138,12 @@ func (e *Engine) OpenCrates(guildID, userID, requestID string, amount int64, con
 			if now.UnixMilli()-cooldown.LastOpenedMS < config.Cooldown.Milliseconds() {
 				return nil, ErrCooldown
 			}
+		}
+		if !ok || json.Unmarshal(encodedCrate, &crate) != nil || crate.ItemID != config.CrateID || crate.Quantity <= 0 {
+			return nil, ErrItemNotOwned
+		}
+		if crate.Quantity < amount {
+			return nil, ErrItemNotOwned
 		}
 		rows, _, more, err := tx.Scan(inventoryPrefix, "", maxInventoryItems+1)
 		if err != nil {

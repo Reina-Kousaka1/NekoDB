@@ -749,11 +749,22 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		"slots-user-fund", "slots-user-fund"); err != nil {
 		t.Fatalf("fund slots test wallet: %v", err)
 	}
+	slotsWalletBeforeResult, err := db.ExecuteCommand(ctx, "test", "balance", "guild-command", "slots-user", "", 0,
+		"slots-wallet-before", "")
+	if err != nil || slotsWalletBeforeResult.Balance == nil {
+		t.Fatalf("read slots test wallet: result=%+v err=%v", slotsWalletBeforeResult, err)
+	}
+	slotsWalletBefore := *slotsWalletBeforeResult.Balance
 	slots, err := db.ExecuteCommand(ctx, "test", "slots", "guild-command", "slots-user", "", 25,
 		"slots-command-1", "slots-command-1")
-	if err != nil || slots.Slots == nil || slots.Slots.Bet != 25 || slots.Slots.Balance < 125 || slots.Slots.Balance > 175 ||
+	if err != nil || slots.Slots == nil || slots.Slots.Bet != 25 || slots.Slots.Payout < 0 || slots.Slots.Payout > 250 ||
+		slots.Slots.Balance != slotsWalletBefore-25+slots.Slots.Payout || slots.Slots.Net != slots.Slots.Payout-25 ||
 		slots.Slots.GuildID != "guild-command" || slots.Slots.UserID != "slots-user" || slots.DefinitionVersion != 1 {
-		t.Fatalf("slots command=%+v err=%v", slots, err)
+		var spin any
+		if slots.Slots != nil {
+			spin = *slots.Slots
+		}
+		t.Fatalf("slots command=%+v spin=%+v err=%v", slots, spin, err)
 	}
 	slotsReplay, err := db.ExecuteCommand(ctx, "test", "slots", "guild-command", "slots-user", "", 25,
 		"slots-command-replay", "slots-command-1")
