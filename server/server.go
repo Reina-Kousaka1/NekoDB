@@ -842,6 +842,8 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				response.Code, response.Message = "CAREER_NOT_FOUND", "career or activity is not configured"
 			case errors.Is(err, economy.ErrCareerActionLocked):
 				response.Code, response.Message = "CAREER_ACTION_LOCKED", "career action requires a higher career level"
+			case errors.Is(err, economy.ErrPrestigeLevel):
+				response.Code, response.Message = "PRESTIGE_LEVEL", "prestige requires a higher profile level"
 			case errors.Is(err, economy.ErrInsufficient):
 				response.Code, response.Message = "INSUFFICIENT_FUNDS", "wallet balance is insufficient"
 			case errors.Is(err, economy.ErrUpgradeMaxLevel):
