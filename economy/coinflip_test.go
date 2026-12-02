@@ -114,6 +114,50 @@ func TestConcurrentCoinflipReplayCreatesOneLedgerMutation(t *testing.T) {
 	}
 }
 
+func TestConcurrentCoinflipRequestsRespectOneCooldown(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "coinflip-distinct-concurrent.wal"), &now)
+	defer store.Close()
+	if _, err := engine.ClaimDaily("guild", "user", "fund"); err != nil {
+		t.Fatal(err)
+	}
+	config := CoinflipConfig{MaxBet: 10, Cooldown: time.Minute, DefinitionVersion: 1,
+		SelectSide: func() (string, error) { return "tails", nil }}
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, key := range []string{"flip-a", "flip-b"} {
+		go func(key string) {
+			<-start
+			_, err := engine.PlayCoinflip("guild", "user", key, "heads", 5, config)
+			results <- err
+		}(key)
+	}
+	close(start)
+	errorsSeen := []error{<-results, <-results}
+	succeeded, cooledDown := 0, 0
+	for _, err := range errorsSeen {
+		switch {
+		case err == nil:
+			succeeded++
+		case errors.Is(err, ErrCooldown):
+			cooledDown++
+		default:
+			t.Fatalf("distinct concurrent coinflip error=%v", err)
+		}
+	}
+	if succeeded != 1 || cooledDown != 1 {
+		t.Fatalf("concurrent distinct requests: succeeded=%d cooled_down=%d errors=%v", succeeded, cooledDown, errorsSeen)
+	}
+	balance, err := engine.Balance("guild", "user")
+	if err != nil || balance != 95 {
+		t.Fatalf("balance after one concurrent wager=%d err=%v; want 95", balance, err)
+	}
+	entries, _, more, err := engine.LedgerPage("guild", "user", "", 10)
+	if err != nil || more || len(entries) != 2 || entries[0].Kind != "coinflip" || entries[0].WalletDelta != -5 {
+		t.Fatalf("ledger after concurrent distinct wagers=%+v more=%v err=%v", entries, more, err)
+	}
+}
+
 func TestCoinflipRejectsInvalidConfigurationAndInputs(t *testing.T) {
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "coinflip-invalid.wal"), &now)
