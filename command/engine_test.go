@@ -60,6 +60,8 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "bank", Version: 1, Kind: KindBank, Enabled: true},
 		{Name: "loan", Version: 1, Kind: KindLoan, Enabled: true, LoanLimit: 10_000, LoanInterestBPS: 250},
 		{Name: "bounty", Version: 1, Kind: KindBounty, Enabled: true, BountyMaxReward: 1_000},
+		{Name: "upgrade", Version: 1, Kind: KindUpgrade, Enabled: true, UpgradeBaseCost: 250,
+			UpgradeCostStep: 100, UpgradeMaxLevel: 5, UpgradeBonusBPS: 500},
 		{Name: "moderation-case", Version: 1, Kind: KindModerationCase, Enabled: true},
 		{Name: "modmail", Version: 1, Kind: KindModmailSession, Enabled: true},
 		{Name: "social", Version: 1, Kind: KindSocial, Enabled: true, SocialCooldownMS: 10000},
@@ -1652,5 +1654,56 @@ func TestVersionedWeeklyAndWorkCommandsKeepSeparateCooldowns(t *testing.T) {
 		GuildID: "guild", UserID: "member"})
 	if err != nil || profile.Profile == nil || profile.Profile.Balance != 525 || profile.Profile.DailyStreak != 0 {
 		t.Fatalf("profile command=%+v err=%v", profile, err)
+	}
+}
+
+func TestWorkUpgradeCommandAndRewardBonusAreAtomicAndGuildScoped(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "work-upgrade-command.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, definition := range []Definition{
+		{Name: "work", Version: 1, Kind: KindWork, Enabled: true, RewardAmount: 25, CooldownMS: int64(time.Hour / time.Millisecond)},
+		{Name: "upgrade", Version: 1, Kind: KindUpgrade, Enabled: true, UpgradeBaseCost: 100,
+			UpgradeCostStep: 50, UpgradeMaxLevel: 2, UpgradeBonusBPS: 1_000},
+	} {
+		if _, err := engine.PutDefinition("nekotori", "nekotori", definition); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wallet, err := economy.NewScoped(store, economy.DailyConfig{Reward: 1, Cooldown: time.Hour}, "nekotori\x00nekotori")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wallet.AdjustWallet("guild-a", "member", "admin", 500, "synthetic test funds", "upgrade-seed"); err != nil {
+		t.Fatal(err)
+	}
+	invoke := func(name, action, key string) (Result, error) {
+		return engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "nekotori", Name: name,
+			GuildID: "guild-a", UserID: "member", UpgradeAction: action, IdempotencyKey: key})
+	}
+	bought, err := invoke("upgrade", "buy", "upgrade-buy-1")
+	if err != nil || bought.Upgrade == nil || bought.Upgrade.Level != 1 || bought.Upgrade.Cost != 100 || bought.Upgrade.Balance != 400 {
+		t.Fatalf("upgrade buy=%+v err=%v", bought.Upgrade, err)
+	}
+	replay, err := invoke("upgrade", "buy", "upgrade-buy-1")
+	if err != nil || !replay.Duplicate || replay.Upgrade == nil || replay.Upgrade.Balance != 400 {
+		t.Fatalf("upgrade replay=%+v err=%v", replay.Upgrade, err)
+	}
+	status, err := invoke("upgrade", "status", "")
+	if err != nil || status.Upgrade == nil || status.Upgrade.Level != 1 || status.Upgrade.NextCost != 150 {
+		t.Fatalf("upgrade status=%+v err=%v", status.Upgrade, err)
+	}
+	work, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "nekotori", Name: "work",
+		GuildID: "guild-a", UserID: "member", IdempotencyKey: "work-after-upgrade"})
+	if err != nil || work.Reward == nil || work.Reward.Amount != 27 || work.Reward.BaseAmount != 25 || work.Reward.UpgradeLevel != 1 {
+		t.Fatalf("upgraded work=%+v err=%v", work.Reward, err)
+	}
+	otherGuild, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "nekotori", Name: "upgrade",
+		GuildID: "guild-b", UserID: "member", UpgradeAction: "status"})
+	if err != nil || otherGuild.Upgrade == nil || otherGuild.Upgrade.Level != 0 || otherGuild.Upgrade.Balance != 0 {
+		t.Fatalf("cross-guild upgrade=%+v err=%v", otherGuild.Upgrade, err)
 	}
 }

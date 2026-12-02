@@ -500,6 +500,8 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 			MinimumPrice: 50, MaximumPrice: 200, MaxDailyMoveBPS: 0, DividendBPS: 1_000}}}
 	workDefinition := v1.CommandDefinition{Name: "work", Version: 1, Kind: "economy.work.v1", Enabled: true,
 		RewardAmount: 25, CooldownMS: int64(time.Hour / time.Millisecond)}
+	upgradeDefinition := v1.CommandDefinition{Name: "upgrade", Version: 1, Kind: "economy.upgrade.v1", Enabled: true,
+		UpgradeBaseCost: 100, UpgradeCostStep: 50, UpgradeMaxLevel: 2, UpgradeBonusBPS: 1_000}
 	slotsDefinition := v1.CommandDefinition{Name: "slots", Version: 1, Kind: "economy.slots.v1", Enabled: true,
 		CooldownMS: 1_000, MaxBet: 50, SlotSymbols: []v1.SlotSymbol{{ID: "moon", Name: "Moon", Weight: 1, PayoutMultiplier: 20_000},
 			{ID: "star", Name: "Star", Weight: 1, PayoutMultiplier: 10_000}, {ID: "bell", Name: "Bell", Weight: 1}}}
@@ -675,10 +677,40 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", transferDefinition); err != nil {
 		t.Fatal(err)
 	}
-	for _, definition := range []v1.CommandDefinition{weeklyDefinition, workDefinition, experienceDefinition, slotsDefinition, robDefinition, stockDefinition, loanDefinition} {
+	for _, definition := range []v1.CommandDefinition{weeklyDefinition, workDefinition, experienceDefinition, slotsDefinition, robDefinition, stockDefinition, loanDefinition, upgradeDefinition} {
 		if _, err := admin.RegisterCommand(ctx, "nekotori", "test", definition); err != nil {
 			t.Fatalf("register %s: %v", definition.Name, err)
 		}
+	}
+	if _, err := db.ExecuteCommand(ctx, "test", "daily", "upgrade-guild", "upgrade-user", "", 0,
+		"upgrade-fund", "upgrade-fund"); err != nil {
+		t.Fatalf("fund upgrade integration user: %v", err)
+	}
+	upgradeBuyRequest := v1.Request{Version: v1.Version, RequestID: "upgrade-buy-1", Operation: "command-execute",
+		Command: "upgrade", Namespace: "test", GuildID: "upgrade-guild", UserID: "upgrade-user",
+		UpgradeAction: "buy", IdempotencyKey: "upgrade-purchase-1"}
+	upgradeBuy, err := db.Do(ctx, upgradeBuyRequest)
+	if err != nil || !upgradeBuy.OK || upgradeBuy.CommandResult == nil || upgradeBuy.CommandResult.Upgrade == nil ||
+		upgradeBuy.CommandResult.Upgrade.Level != 1 || upgradeBuy.CommandResult.Upgrade.Balance != 50 {
+		t.Fatalf("work upgrade mTLS request=%+v err=%v", upgradeBuy, err)
+	}
+	upgradeBuyRequest.RequestID = "upgrade-buy-retry"
+	upgradeReplay, err := db.Do(ctx, upgradeBuyRequest)
+	if err != nil || !upgradeReplay.OK || upgradeReplay.CommandResult == nil || !upgradeReplay.CommandResult.Duplicate ||
+		upgradeReplay.CommandResult.Upgrade == nil || upgradeReplay.CommandResult.Upgrade.Balance != 50 {
+		t.Fatalf("work upgrade replay over mTLS response=%+v err=%v", upgradeReplay, err)
+	}
+	upgradeStatus, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "upgrade-status", Operation: "command-execute",
+		Command: "upgrade", Namespace: "test", GuildID: "upgrade-guild", UserID: "upgrade-user", UpgradeAction: "status"})
+	if err != nil || !upgradeStatus.OK || upgradeStatus.CommandResult == nil || upgradeStatus.CommandResult.Upgrade == nil ||
+		upgradeStatus.CommandResult.Upgrade.Level != 1 || upgradeStatus.CommandResult.Upgrade.NextCost != 150 {
+		t.Fatalf("work upgrade status over mTLS response=%+v err=%v", upgradeStatus, err)
+	}
+	upgradedWork, err := db.ExecuteCommand(ctx, "test", "work", "upgrade-guild", "upgrade-user", "", 0,
+		"upgrade-work-claim", "upgrade-work-claim")
+	if err != nil || upgradedWork.Reward == nil || upgradedWork.Reward.Amount != 27 || upgradedWork.Reward.BaseAmount != 25 ||
+		upgradedWork.Reward.UpgradeLevel != 1 {
+		t.Fatalf("upgraded work reward over mTLS=%+v err=%v", upgradedWork.Reward, err)
 	}
 	if _, err := db.ExecuteCommand(ctx, "test", "daily", "guild-command", "stock-user", "", 0,
 		"stock-user-fund", "stock-user-fund"); err != nil {

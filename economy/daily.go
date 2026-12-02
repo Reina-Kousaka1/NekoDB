@@ -67,9 +67,11 @@ type DailyResult struct {
 
 // RewardConfig defines a fixed reward or a lazily selected outcome with a rolling cooldown.
 type RewardConfig struct {
-	Amount            int64
-	Cooldown          time.Duration
-	DefinitionVersion uint64
+	Amount              int64
+	Cooldown            time.Duration
+	DefinitionVersion   uint64
+	WorkUpgradeMaxLevel uint16
+	WorkUpgradeBonusBPS uint16
 	// SelectOutcome is called only while preparing a new transaction. Its result
 	// is persisted with the wallet update and never called for an idempotent replay.
 	SelectOutcome func() (amount int64, outcomeID, outcomeName string, err error)
@@ -81,6 +83,8 @@ type RewardResult struct {
 	GuildID           string    `json:"guild_id"`
 	UserID            string    `json:"user_id"`
 	Amount            int64     `json:"amount"`
+	BaseAmount        int64     `json:"base_amount,omitempty"`
+	UpgradeLevel      uint16    `json:"upgrade_level,omitempty"`
 	OutcomeID         string    `json:"outcome_id,omitempty"`
 	OutcomeName       string    `json:"outcome_name,omitempty"`
 	Balance           int64     `json:"balance"`
@@ -496,7 +500,9 @@ func (e *Engine) ClaimReward(kind, guildID, userID, requestID string, config Rew
 	if e == nil || e.store == nil || !rewardKindPattern.MatchString(kind) || !safeID.MatchString(guildID) ||
 		!safeID.MatchString(userID) || !safeID.MatchString(requestID) ||
 		(config.Amount <= 0 && config.SelectOutcome == nil) || (config.Amount > 0 && config.SelectOutcome != nil) ||
-		config.Cooldown.Milliseconds() < 1 || config.Cooldown > maxCooldown {
+		config.Cooldown.Milliseconds() < 1 || config.Cooldown > maxCooldown ||
+		(kind != "work" && (config.WorkUpgradeMaxLevel != 0 || config.WorkUpgradeBonusBPS != 0)) ||
+		config.WorkUpgradeMaxLevel > maxWorkUpgradeLevel || config.WorkUpgradeBonusBPS > maxWorkUpgradeBonusBPS {
 		return RewardResult{}, ErrInvalidRequest
 	}
 	txID := "reward:" + hashID(e.scope+"\x00"+kind+"\x00"+guildID+"\x00"+userID+"\x00"+requestID)
@@ -541,13 +547,42 @@ func (e *Engine) ClaimReward(kind, guildID, userID, requestID string, config Rew
 				return nil, ErrInvalidRequest
 			}
 		}
+		baseAmount := amount
+		var upgradeLevel uint16
+		if kind == "work" && config.WorkUpgradeMaxLevel > 0 && config.WorkUpgradeBonusBPS > 0 {
+			level, levelErr := readWorkUpgradeLevel(tx, e.key("work-upgrade-level:"+guildID+":"+userID))
+			if levelErr != nil {
+				return nil, levelErr
+			}
+			if level > config.WorkUpgradeMaxLevel {
+				return nil, storage.ErrCorrupt
+			}
+			upgradeLevel = level
+			bonusBPS := int64(level) * int64(config.WorkUpgradeBonusBPS)
+			if bonusBPS > 0 {
+				whole, fraction := amount/10_000, amount%10_000
+				fractionalBonus := fraction * bonusBPS / 10_000
+				if whole > (math.MaxInt64-fractionalBonus)/bonusBPS {
+					return nil, ErrOverflow
+				}
+				extra := whole*bonusBPS + fractionalBonus
+				if amount > math.MaxInt64-extra {
+					return nil, ErrOverflow
+				}
+				amount += extra
+				if amount <= 0 {
+					return nil, ErrOverflow
+				}
+			}
+		}
 		if current.Balance > math.MaxInt64-amount {
 			return nil, ErrOverflow
 		}
 		current.Balance += amount
 		cooldown.LastClaimMS = nowMS
-		result = RewardResult{Kind: kind, GuildID: guildID, UserID: userID, Amount: amount,
-			OutcomeID: outcomeID, OutcomeName: outcomeName,
+		result = RewardResult{Kind: kind, GuildID: guildID, UserID: userID, Amount: amount, BaseAmount: baseAmount,
+			UpgradeLevel: upgradeLevel,
+			OutcomeID:    outcomeID, OutcomeName: outcomeName,
 			Balance: current.Balance, ClaimedAt: now, DefinitionVersion: config.DefinitionVersion}
 		accountBytes, err := json.Marshal(current)
 		if err != nil {

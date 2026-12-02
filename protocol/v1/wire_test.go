@@ -88,6 +88,37 @@ func TestStockMarketRequestAndResponseRoundTrip(t *testing.T) {
 	}
 }
 
+func TestWorkUpgradeRequestAndResponseRoundTrip(t *testing.T) {
+	request := Request{Version: Version, RequestID: "upgrade-buy", Operation: "command-execute", Command: "upgrade",
+		Namespace: "nekotori", GuildID: "guild-1", UserID: "user-1", UpgradeAction: "buy", IdempotencyKey: "upgrade-buy-key"}
+	var frame bytes.Buffer
+	if err := WriteRequest(&frame, request); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadRequest(&frame)
+	if err != nil || decoded.UpgradeAction != "buy" {
+		t.Fatalf("upgrade request=%+v err=%v", decoded, err)
+	}
+	response := Response{Version: Version, RequestID: request.RequestID, OK: true, CommandResult: &CommandResult{
+		Name: "upgrade", Kind: "economy.upgrade.v1", Upgrade: &UpgradeResult{Action: "buy", GuildID: "guild-1",
+			UserID: "user-1", Level: 1, MaxLevel: 5, BonusPerLevelBPS: 500, Cost: 250, NextCost: 350,
+			Balance: 750, TransactedAt: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC), DefinitionVersion: 1}}}
+	frame.Reset()
+	if err := WriteResponse(&frame, response); err != nil {
+		t.Fatal(err)
+	}
+	decodedResponse, err := ReadResponse(&frame)
+	if err != nil || decodedResponse.CommandResult == nil || decodedResponse.CommandResult.Upgrade == nil ||
+		decodedResponse.CommandResult.Upgrade.Cost != 250 || decodedResponse.CommandResult.Upgrade.Level != 1 {
+		t.Fatalf("upgrade response=%+v err=%v", decodedResponse.CommandResult, err)
+	}
+	request.UpgradeAction = "status"
+	request.Operation = "health"
+	if ValidateRequest(request) == nil {
+		t.Fatal("accepted upgrade fields on non-command operation")
+	}
+}
+
 func TestPersonaResponseLocaleRoundTripAndBounds(t *testing.T) {
 	request := Request{Version: Version, RequestID: "persona-locale", Operation: "command-execute", Command: "persona-mention",
 		Namespace: "nekotori", GuildID: "guild-1", UserID: "user-1", ResponseContext: "mention", ResponseLocale: "de-CH"}

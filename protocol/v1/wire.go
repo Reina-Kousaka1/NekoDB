@@ -58,6 +58,7 @@ type Request struct {
 	BountyAction            string                  `json:"bounty_action,omitempty"`
 	BountyID                string                  `json:"bounty_id,omitempty"`
 	BountyDescription       string                  `json:"bounty_description,omitempty"`
+	UpgradeAction           string                  `json:"upgrade_action,omitempty"`
 	Amount                  int64                   `json:"amount,omitempty"`
 	ExpectedCounter         *int64                  `json:"expected_counter,omitempty"`
 	ExpectedCounterExists   *bool                   `json:"expected_counter_exists,omitempty"`
@@ -197,6 +198,10 @@ type CommandDefinition struct {
 	LoanLimit              int64                    `json:"loan_limit,omitempty"`
 	LoanInterestBPS        uint16                   `json:"loan_interest_bps,omitempty"`
 	BountyMaxReward        int64                    `json:"bounty_max_reward,omitempty"`
+	UpgradeBaseCost        int64                    `json:"upgrade_base_cost,omitempty"`
+	UpgradeCostStep        int64                    `json:"upgrade_cost_step,omitempty"`
+	UpgradeMaxLevel        uint16                   `json:"upgrade_max_level,omitempty"`
+	UpgradeBonusBPS        uint16                   `json:"upgrade_bonus_bps,omitempty"`
 	SlotSymbols            []SlotSymbol             `json:"slot_symbols,omitempty"`
 	CrateID                string                   `json:"crate_id,omitempty"`
 	CrateName              string                   `json:"crate_name,omitempty"`
@@ -436,6 +441,7 @@ type CommandResult struct {
 	Bank                 *BankResult            `json:"bank,omitempty"`
 	Loan                 *LoanResult            `json:"loan,omitempty"`
 	Bounty               *BountyResult          `json:"bounty,omitempty"`
+	Upgrade              *UpgradeResult         `json:"upgrade,omitempty"`
 	Wardrobe             []WardrobeItem         `json:"wardrobe"`
 	WardrobeChange       *WardrobeResult        `json:"wardrobe_change,omitempty"`
 	WardrobePresets      []WardrobePreset       `json:"wardrobe_presets"`
@@ -454,6 +460,21 @@ type CommandResult struct {
 	CareerProfile        *CareerProfile         `json:"career_profile,omitempty"`
 	Career               *CareerResult          `json:"career,omitempty"`
 	PersonaResponse      string                 `json:"persona_response,omitempty"`
+}
+
+// UpgradeResult is the bounded result of viewing or buying a work-upgrade level.
+type UpgradeResult struct {
+	Action            string    `json:"action"`
+	GuildID           string    `json:"guild_id"`
+	UserID            string    `json:"user_id"`
+	Level             uint16    `json:"level"`
+	MaxLevel          uint16    `json:"max_level"`
+	BonusPerLevelBPS  uint16    `json:"bonus_per_level_bps"`
+	Cost              int64     `json:"cost,omitempty"`
+	NextCost          int64     `json:"next_cost,omitempty"`
+	Balance           int64     `json:"balance"`
+	TransactedAt      time.Time `json:"transacted_at"`
+	DefinitionVersion uint64    `json:"definition_version,omitempty"`
 }
 
 // RobResult is the durable result of one guild-scoped robbery attempt.
@@ -805,6 +826,8 @@ type RewardResult struct {
 	GuildID           string    `json:"guild_id"`
 	UserID            string    `json:"user_id"`
 	Amount            int64     `json:"amount"`
+	BaseAmount        int64     `json:"base_amount,omitempty"`
+	UpgradeLevel      uint16    `json:"upgrade_level,omitempty"`
 	OutcomeID         string    `json:"outcome_id,omitempty"`
 	OutcomeName       string    `json:"outcome_name,omitempty"`
 	Balance           int64     `json:"balance"`
@@ -1049,7 +1072,7 @@ func ValidateRequest(req Request) error {
 		len(req.RecipientID) > maxNameBytes ||
 		len(req.ItemID) > 32 || len(req.ListingID) > maxIDBytes || len(req.MarketplaceCursor) > maxIDBytes || len(req.MarketplaceAction) > 16 ||
 		len(req.StockAction) > 16 || len(req.LoanAction) > 8 || len(req.BountyAction) > 8 || len(req.BountyID) > 16 ||
-		len(req.BountyDescription) > 1024 || req.Quantity < 0 ||
+		len(req.BountyDescription) > 1024 || req.Quantity < 0 || len(req.UpgradeAction) > 8 ||
 		len(req.Slot) > 16 || len(req.PresetAction) > 8 || len(req.PresetName) > 24 || len(req.DataTypeAction) > 16 ||
 		len(req.Member) > 192 || len(req.BankAction) > 8 ||
 		req.Limit < 0 || req.Limit > maxLimit ||
@@ -1069,6 +1092,9 @@ func ValidateRequest(req Request) error {
 		return ErrInvalidFrame
 	}
 	if (req.BountyAction != "" || req.BountyID != "" || req.BountyDescription != "") && req.Operation != "command-execute" {
+		return ErrInvalidFrame
+	}
+	if req.UpgradeAction != "" && req.Operation != "command-execute" {
 		return ErrInvalidFrame
 	}
 	if req.ModmailDelivery != nil {

@@ -72,6 +72,8 @@ const (
 	KindLoan = "economy.loan.v1"
 	// KindBounty identifies guild-scoped escrowed task rewards.
 	KindBounty = "economy.bounty.v1"
+	// KindUpgrade identifies the guild-scoped work-reward upgrade.
+	KindUpgrade = "economy.upgrade.v1"
 	// KindModerationCase identifies an immutable guild-scoped case record.
 	KindModerationCase = "moderation.case.v1"
 	// KindRefund identifies an idempotent reversal of a user's own purchase.
@@ -144,6 +146,10 @@ type Definition struct {
 	LoanLimit              int64                     `json:"loan_limit,omitempty"`
 	LoanInterestBPS        uint16                    `json:"loan_interest_bps,omitempty"`
 	BountyMaxReward        int64                     `json:"bounty_max_reward,omitempty"`
+	UpgradeBaseCost        int64                     `json:"upgrade_base_cost,omitempty"`
+	UpgradeCostStep        int64                     `json:"upgrade_cost_step,omitempty"`
+	UpgradeMaxLevel        uint16                    `json:"upgrade_max_level,omitempty"`
+	UpgradeBonusBPS        uint16                    `json:"upgrade_bonus_bps,omitempty"`
 	StockAssets            []economy.StockDefinition `json:"stock_assets,omitempty"`
 	SlotSymbols            []economy.SlotSymbol      `json:"slot_symbols,omitempty"`
 	CrateID                string                    `json:"crate_id,omitempty"`
@@ -259,6 +265,7 @@ type Invocation struct {
 	MarketplaceCursor       string
 	MarketplaceAction       string
 	StockAction             string
+	UpgradeAction           string
 	Quantity                int64
 	Slot                    string
 	PresetAction            string
@@ -315,6 +322,7 @@ type Result struct {
 	Bank                 *economy.BankResult           `json:"bank,omitempty"`
 	Loan                 *economy.LoanResult           `json:"loan,omitempty"`
 	Bounty               *economy.BountyResult         `json:"bounty,omitempty"`
+	Upgrade              *economy.UpgradeResult        `json:"upgrade,omitempty"`
 	Reward               *economy.RewardResult         `json:"reward,omitempty"`
 	Slots                *economy.SlotsResult          `json:"slots,omitempty"`
 	CrateOpen            *economy.OpenCratesResult     `json:"crate_open,omitempty"`
@@ -438,6 +446,10 @@ func ValidateDefinition(definition Definition) error {
 	if definition.Kind != KindBounty && definition.BountyMaxReward != 0 {
 		return ErrInvalid
 	}
+	if definition.Kind != KindUpgrade && (definition.UpgradeBaseCost != 0 || definition.UpgradeCostStep != 0 ||
+		definition.UpgradeMaxLevel != 0 || definition.UpgradeBonusBPS != 0) {
+		return ErrInvalid
+	}
 	switch definition.Kind {
 	case KindDaily:
 		if definition.DailyReward <= 0 || definition.RewardAmount != 0 || len(definition.Products) != 0 || definition.CooldownMS < 1 ||
@@ -492,6 +504,15 @@ func ValidateDefinition(definition Definition) error {
 		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 ||
 			len(definition.Products) != 0 || len(definition.RewardOutcomes) != 0 || definition.BountyMaxReward < 1 ||
 			definition.BountyMaxReward > 1_000_000_000 {
+			return ErrInvalid
+		}
+	case KindUpgrade:
+		if definition.Name != "upgrade" || definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 ||
+			len(definition.Products) != 0 || economy.ValidateWorkUpgradeConfig(economy.WorkUpgradeConfig{
+			BaseCost: definition.UpgradeBaseCost, CostStep: definition.UpgradeCostStep,
+			MaxLevel: definition.UpgradeMaxLevel, BonusPerLevelBPS: definition.UpgradeBonusBPS,
+			DefinitionVersion: definition.Version,
+		}) != nil {
 			return ErrInvalid
 		}
 	case KindSlots:
@@ -1059,6 +1080,9 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 	if definition.Kind != KindStockMarket && invocation.StockAction != "" {
 		return Result{}, ErrInvalid
 	}
+	if definition.Kind != KindUpgrade && invocation.UpgradeAction != "" {
+		return Result{}, ErrInvalid
+	}
 	if definition.Kind != KindPersonaResponse && (invocation.ResponseContext != "" || invocation.ResponseLocale != "" || invocation.SelectionKey != "") {
 		return Result{}, ErrInvalid
 	}
@@ -1610,6 +1634,22 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		result.DefinitionVersion = definition.Version
 		result.Duplicate, result.Bounty = bounty.Duplicate, &bounty
+	case KindUpgrade:
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.BankAction != "" ||
+			invocation.PurchaseReference != "" || (invocation.UpgradeAction != "buy" && invocation.UpgradeAction != "status") ||
+			(invocation.UpgradeAction == "status" && invocation.IdempotencyKey != "") ||
+			(invocation.UpgradeAction == "buy" && invocation.IdempotencyKey == "") {
+			return Result{}, ErrInvalid
+		}
+		upgrade, err := economyEngine.WorkUpgrade(invocation.UpgradeAction, invocation.GuildID, invocation.UserID,
+			invocation.IdempotencyKey, economy.WorkUpgradeConfig{BaseCost: definition.UpgradeBaseCost,
+				CostStep: definition.UpgradeCostStep, MaxLevel: definition.UpgradeMaxLevel,
+				BonusPerLevelBPS: definition.UpgradeBonusBPS, DefinitionVersion: definition.Version})
+		if err != nil {
+			return Result{}, err
+		}
+		result.DefinitionVersion = definition.Version
+		result.Duplicate, result.Upgrade = upgrade.Duplicate, &upgrade
 	case KindModerationCase:
 		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
 			return Result{}, ErrInvalid
@@ -1842,9 +1882,25 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		if definition.Kind == KindWork {
 			rewardKind = "work"
 		}
+		upgradeConfig := economy.WorkUpgradeConfig{}
+		if definition.Kind == KindWork {
+			upgradeDefinition, exists, lookupErr := e.Definition(invocation.ApplicationID, invocation.Namespace, "upgrade")
+			if lookupErr != nil {
+				return Result{}, lookupErr
+			}
+			if exists && upgradeDefinition.Enabled {
+				if upgradeDefinition.Kind != KindUpgrade {
+					return Result{}, ErrInvalid
+				}
+				upgradeConfig = economy.WorkUpgradeConfig{BaseCost: upgradeDefinition.UpgradeBaseCost,
+					CostStep: upgradeDefinition.UpgradeCostStep, MaxLevel: upgradeDefinition.UpgradeMaxLevel,
+					BonusPerLevelBPS: upgradeDefinition.UpgradeBonusBPS, DefinitionVersion: upgradeDefinition.Version}
+			}
+		}
 		reward, err := economyEngine.ClaimReward(rewardKind, invocation.GuildID, invocation.UserID, invocation.IdempotencyKey,
 			economy.RewardConfig{Amount: definition.RewardAmount, Cooldown: time.Duration(definition.CooldownMS) * time.Millisecond,
-				DefinitionVersion: definition.Version})
+				DefinitionVersion: definition.Version, WorkUpgradeMaxLevel: upgradeConfig.MaxLevel,
+				WorkUpgradeBonusBPS: upgradeConfig.BonusPerLevelBPS})
 		if err != nil {
 			return Result{}, err
 		}
