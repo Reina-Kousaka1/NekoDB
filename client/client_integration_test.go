@@ -64,13 +64,18 @@ func TestOfficialClientMTLSCommandIdempotencyPoolingAndIdentityReload(t *testing
 	}
 
 	storeKeyID := "client-test-v1"
-	keyring, err := storage.NewKeyring(storeKeyID, map[string][]byte{storeKeyID: []byte("0123456789abcdef0123456789abcdef")}, "")
+	masterKey := []byte("0123456789abcdef0123456789abcdef")
+	keyring, err := storage.NewKeyring(storeKeyID, map[string][]byte{storeKeyID: masterKey}, "")
 	if err != nil {
 		t.Fatal("create synthetic keyring:", err)
 	}
 	store, err := storage.OpenWithKeyring(filepath.Join(root, "store.wal"), keyring)
 	if err != nil {
 		t.Fatal("open synthetic store:", err)
+	}
+	if _, err := store.Compact(masterKey); err != nil {
+		_ = store.Close()
+		t.Fatal("upgrade synthetic store for bounded suggestion receipts:", err)
 	}
 	commandEngine, err := command.New(store)
 	if err != nil {
@@ -255,6 +260,37 @@ func TestOfficialClientMTLSCommandIdempotencyPoolingAndIdentityReload(t *testing
 	senderBalance, err = client.Balance(ctx, "nekotori", guildID, senderID, "balance-after-admin-adjustment")
 	if err != nil || senderBalance != 65 {
 		t.Fatalf("application balance changed by another principal=%d err=%v", senderBalance, err)
+	}
+	if duplicate, err := admin.RegisterCommand(ctx, "nekotori", "nekotori", v1.CommandDefinition{
+		Name: "suggestion-outbox", Version: 1, Kind: command.KindSuggestionOutbox, Enabled: true,
+	}); err != nil || duplicate {
+		t.Fatalf("register suggestion outbox duplicate=%t err=%v", duplicate, err)
+	}
+	suggestionAt := time.Now().UTC()
+	duplicate, err = client.EnqueueSuggestionDelivery(ctx, "nekotori", guildID, senderID, "555555555555555555", "666666666666666666",
+		"Please add a useful feature", "suggestion-enqueue-1", suggestionAt)
+	if err != nil || duplicate {
+		t.Fatalf("enqueue suggestion duplicate=%t err=%v", duplicate, err)
+	}
+	duplicate, err = client.EnqueueSuggestionDelivery(ctx, "nekotori", guildID, senderID, "555555555555555555", "666666666666666666",
+		"Please add a useful feature", "suggestion-enqueue-replay", suggestionAt.Add(time.Minute))
+	if err != nil || !duplicate {
+		t.Fatalf("suggestion replay duplicate=%t err=%v", duplicate, err)
+	}
+	if _, err := client.EnqueueSuggestionDelivery(ctx, "nekotori", guildID, senderID, "555555555555555555", "666666666666666666",
+		"Please add a different useful feature", "suggestion-enqueue-conflict", suggestionAt); err == nil {
+		t.Fatal("suggestion payload change under one interaction ID was accepted")
+	}
+	claimedSuggestion, found, err := client.ClaimSuggestionDelivery(ctx, "nekotori", guildID, "777777777777777777", "suggestion-claim-1")
+	if err != nil || !found || claimedSuggestion.Message.Content != "Please add a useful feature" {
+		t.Fatalf("claim suggestion=%+v found=%v err=%v", claimedSuggestion, found, err)
+	}
+	if err := client.ResolveSuggestionDelivery(ctx, "nekotori", guildID, "777777777777777777", "555555555555555555", "delivered", "888888888888888888", "suggestion-delivered-1"); err != nil {
+		t.Fatal("resolve suggestion delivery:", err)
+	}
+	storedSuggestion, found, err := client.GetSuggestionDelivery(ctx, "nekotori", guildID, senderID, "555555555555555555", "suggestion-get-1")
+	if err != nil || !found || storedSuggestion.State != "delivered" || storedSuggestion.Message.Content != "" || storedSuggestion.DiscordMessageID != "888888888888888888" {
+		t.Fatalf("suggestion receipt=%+v found=%v err=%v", storedSuggestion, found, err)
 	}
 
 	counter, duplicate, _, err := client.CounterAdd(ctx, "nekotori", guildID, "messages", 7, "counter-write-1", "counter-idempotency-1")

@@ -1947,6 +1947,145 @@ func (c *Client) PruneModmailTranscript(ctx context.Context, namespace, guildID,
 	return page, response.CommandResult.TranscriptPruned, nil
 }
 
+// EnqueueSuggestionDelivery durably stores one suggestion before Discord I/O.
+// The Discord interaction ID must remain stable when retrying the same request.
+func (c *Client) EnqueueSuggestionDelivery(ctx context.Context, namespace, guildID, userID, interactionID, channelID, content, requestID string, createdAt time.Time) (bool, error) {
+	if namespace == "" || !validDiscordSnowflake(guildID) || !validDiscordSnowflake(userID) || !validDiscordSnowflake(interactionID) ||
+		!validDiscordSnowflake(channelID) || requestID == "" || createdAt.IsZero() || !utf8.ValidString(content) || len(content) == 0 || len(content) > 6<<10 || utf8.RuneCountInString(content) < 8 || utf8.RuneCountInString(content) > 1500 {
+		return false, v1.ErrInvalidFrame
+	}
+	message := &v1.SuggestionDeliveryMessage{GuildID: guildID, RequestID: interactionID, UserID: userID, ChannelID: channelID, Content: content, CreatedAt: createdAt.UTC()}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "command-execute", Command: "suggestion-outbox",
+		Namespace: namespace, GuildID: guildID, UserID: userID, SuggestionAction: "enqueue", SuggestionDelivery: message})
+	if err != nil {
+		return false, err
+	}
+	if !response.OK || response.CommandResult == nil || response.CommandResult.Name != "suggestion-outbox" || response.CommandResult.Kind != "suggestion.delivery.v1" || response.CommandResult.SuggestionDelivery != nil {
+		return false, fmt.Errorf("NekoDB suggestion enqueue was rejected: %s", response.Code)
+	}
+	return response.CommandResult.Duplicate, nil
+}
+
+// GetSuggestionDelivery reads one durable receipt by interaction ID.
+func (c *Client) GetSuggestionDelivery(ctx context.Context, namespace, guildID, userID, interactionID, requestID string) (v1.SuggestionDeliveryItem, bool, error) {
+	if namespace == "" || !validDiscordSnowflake(guildID) || !validDiscordSnowflake(userID) || !validDiscordSnowflake(interactionID) || requestID == "" {
+		return v1.SuggestionDeliveryItem{}, false, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "command-execute", Command: "suggestion-outbox", Namespace: namespace,
+		GuildID: guildID, UserID: userID, SuggestionAction: "get", SuggestionMessageID: interactionID})
+	if err != nil {
+		return v1.SuggestionDeliveryItem{}, false, err
+	}
+	if !response.OK || response.CommandResult == nil || response.CommandResult.Name != "suggestion-outbox" || response.CommandResult.Kind != "suggestion.delivery.v1" || response.CommandResult.SuggestionAffected != 0 {
+		return v1.SuggestionDeliveryItem{}, false, fmt.Errorf("NekoDB suggestion read was rejected: %s", response.Code)
+	}
+	item := response.CommandResult.SuggestionDelivery
+	if item == nil {
+		return v1.SuggestionDeliveryItem{}, false, nil
+	}
+	if !validSuggestionDeliveryItem(*item, guildID, interactionID, userID) {
+		return v1.SuggestionDeliveryItem{}, false, v1.ErrInvalidFrame
+	}
+	return *item, true, nil
+}
+
+func validSuggestionDeliveryItem(item v1.SuggestionDeliveryItem, guildID, interactionID, userID string) bool {
+	digest, err := hex.DecodeString(item.Digest)
+	if err != nil || len(digest) != 32 || item.Message.GuildID != guildID || item.Message.RequestID != interactionID || item.Message.UserID != userID ||
+		!validDiscordSnowflake(item.Message.ChannelID) || item.CreatedAt.IsZero() || !item.CreatedAt.Equal(item.Message.CreatedAt) ||
+		!item.ExpiresAt.After(item.CreatedAt) || item.ExpiresAt.Sub(item.CreatedAt) < 24*time.Hour || item.ExpiresAt.Sub(item.CreatedAt) > 30*24*time.Hour {
+		return false
+	}
+	switch item.State {
+	case "pending":
+		return validSuggestionDeliveryMessage(item.Message) && item.ClaimID == "" && item.ClaimUntil.IsZero() && item.DiscordMessageID == "" && item.DeliveredAt.IsZero()
+	case "claimed":
+		return validSuggestionDeliveryMessage(item.Message) && validSuggestionClaimID(item.ClaimID) && item.ClaimUntil.After(item.CreatedAt) && item.DiscordMessageID == "" && item.DeliveredAt.IsZero()
+	case "unknown":
+		return validSuggestionDeliveryMessage(item.Message) && item.ClaimID == "" && item.ClaimUntil.IsZero() && item.DiscordMessageID == "" && item.DeliveredAt.IsZero()
+	case "delivered":
+		return item.Message.Content == "" && item.ClaimID == "" && item.ClaimUntil.IsZero() && validDiscordSnowflake(item.DiscordMessageID) && !item.DeliveredAt.Before(item.CreatedAt)
+	case "expired":
+		return item.Message.Content == "" && item.ClaimID == "" && item.ClaimUntil.IsZero() && item.DiscordMessageID == "" && item.DeliveredAt.IsZero()
+	default:
+		return false
+	}
+}
+
+func validSuggestionDeliveryMessage(message v1.SuggestionDeliveryMessage) bool {
+	return validDiscordSnowflake(message.GuildID) && validDiscordSnowflake(message.RequestID) && validDiscordSnowflake(message.UserID) &&
+		validDiscordSnowflake(message.ChannelID) && utf8.ValidString(message.Content) && len(message.Content) > 0 && len(message.Content) <= 6<<10 &&
+		utf8.RuneCountInString(message.Content) >= 8 && utf8.RuneCountInString(message.Content) <= 1500 && message.CreatedAt.UnixMilli() > 0
+}
+
+func validSuggestionClaimID(value string) bool {
+	if value == "" || len(value) > 64 {
+		return false
+	}
+	for _, char := range value {
+		if !(char >= 'a' && char <= 'z') && !(char >= 'A' && char <= 'Z') && !(char >= '0' && char <= '9') && char != '-' && char != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+// ClaimSuggestionDelivery leases the oldest pending suggestion for one guild.
+func (c *Client) ClaimSuggestionDelivery(ctx context.Context, namespace, guildID, workerID, requestID string) (v1.SuggestionDeliveryItem, bool, error) {
+	if namespace == "" || !validDiscordSnowflake(guildID) || workerID == "" || len(workerID) > 64 || requestID == "" {
+		return v1.SuggestionDeliveryItem{}, false, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "command-execute", Command: "suggestion-outbox", Namespace: namespace,
+		GuildID: guildID, UserID: workerID, SuggestionAction: "claim", SuggestionClaimID: workerID})
+	if err != nil {
+		return v1.SuggestionDeliveryItem{}, false, err
+	}
+	if !response.OK || response.CommandResult == nil || response.CommandResult.Name != "suggestion-outbox" || response.CommandResult.Kind != "suggestion.delivery.v1" || response.CommandResult.SuggestionAffected != 0 {
+		return v1.SuggestionDeliveryItem{}, false, fmt.Errorf("NekoDB suggestion claim was rejected: %s", response.Code)
+	}
+	item := response.CommandResult.SuggestionDelivery
+	if item == nil {
+		return v1.SuggestionDeliveryItem{}, false, nil
+	}
+	if !validSuggestionDeliveryItem(*item, guildID, item.Message.RequestID, item.Message.UserID) || item.State != "claimed" || item.ClaimID != workerID {
+		return v1.SuggestionDeliveryItem{}, false, v1.ErrInvalidFrame
+	}
+	return *item, true, nil
+}
+
+// ResolveSuggestionDelivery records delivery, an ambiguous outcome, or a safe no-send release.
+func (c *Client) ResolveSuggestionDelivery(ctx context.Context, namespace, guildID, workerID, interactionID, action, discordMessageID, requestID string) error {
+	if namespace == "" || !validDiscordSnowflake(guildID) || workerID == "" || !validDiscordSnowflake(interactionID) || requestID == "" ||
+		(action != "delivered" && action != "unknown" && action != "release") || (action == "delivered" && !validDiscordSnowflake(discordMessageID)) || (action != "delivered" && discordMessageID != "") {
+		return v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "command-execute", Command: "suggestion-outbox", Namespace: namespace,
+		GuildID: guildID, UserID: workerID, SuggestionAction: action, SuggestionMessageID: interactionID, SuggestionClaimID: workerID, SuggestionDiscordMessageID: discordMessageID})
+	if err != nil {
+		return err
+	}
+	if !response.OK || response.CommandResult == nil || response.CommandResult.Name != "suggestion-outbox" || response.CommandResult.Kind != "suggestion.delivery.v1" || response.CommandResult.SuggestionDelivery != nil || response.CommandResult.SuggestionAffected != 0 {
+		return fmt.Errorf("NekoDB suggestion resolution was rejected: %s", response.Code)
+	}
+	return nil
+}
+
+// MaintainSuggestionOutbox performs one bounded recovery or retention-prune page.
+func (c *Client) MaintainSuggestionOutbox(ctx context.Context, namespace, guildID, actorID, action, key, requestID string, limit int) (int, error) {
+	if namespace == "" || !validDiscordSnowflake(guildID) || !validDiscordSnowflake(actorID) || (action != "recover" && action != "prune") || key == "" || requestID == "" || limit < 1 || limit > 64 {
+		return 0, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "command-execute", Command: "suggestion-outbox", Namespace: namespace,
+		GuildID: guildID, UserID: actorID, SuggestionAction: action, Limit: limit, IdempotencyKey: key})
+	if err != nil {
+		return 0, err
+	}
+	if !response.OK || response.CommandResult == nil || response.CommandResult.Name != "suggestion-outbox" || response.CommandResult.Kind != "suggestion.delivery.v1" || response.CommandResult.SuggestionDelivery != nil || response.CommandResult.SuggestionAffected < 0 || response.CommandResult.SuggestionAffected > limit {
+		return 0, fmt.Errorf("NekoDB suggestion maintenance was rejected: %s", response.Code)
+	}
+	return response.CommandResult.SuggestionAffected, nil
+}
+
 // ExecuteCatalog reads products from the same versioned definition used for
 // purchases. It carries no mutation idempotency key and performs no write.
 func (c *Client) ExecuteCatalog(ctx context.Context, namespace, name, guildID, userID, requestID string) ([]v1.CatalogProduct, error) {

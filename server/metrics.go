@@ -30,7 +30,8 @@ func validEmptyMonitoringRequest(req v1.Request) bool {
 		req.ExpectedVersion == 0 && req.AutoModConfig == nil && req.AutoModEvent == nil && req.ModmailAction == "" &&
 		req.ModmailMessageID == "" && req.ModmailDirection == "" && req.ModmailContent == "" && req.ModmailGeneration == 0 &&
 		req.ModmailCursor == "" && req.ModmailDelivery == nil && req.ModmailClaimID == "" && req.ModmailChannelID == "" &&
-		req.ModmailChannelMessageID == "" && req.SocialAction == "" && req.TargetID == "" && req.Reason == "" &&
+		req.ModmailChannelMessageID == "" && req.SuggestionAction == "" && req.SuggestionMessageID == "" && req.SuggestionDelivery == nil &&
+		req.SuggestionClaimID == "" && req.SuggestionDiscordMessageID == "" && req.SocialAction == "" && req.TargetID == "" && req.Reason == "" &&
 		req.DurationMS == 0 && req.PurgeLimit == 0 && len(req.Value) == 0 && req.IdempotencyKey == ""
 }
 

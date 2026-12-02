@@ -28,6 +28,7 @@ import (
 	"github.com/Reina-Kousaka1/NekoDB/reminder"
 	"github.com/Reina-Kousaka1/NekoDB/social"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
+	"github.com/Reina-Kousaka1/NekoDB/suggestion"
 )
 
 const (
@@ -110,6 +111,8 @@ const (
 	// KindModmailOutbox stores private Modmail delivery payloads in the encrypted
 	// store until delivery is resolved or the bounded retention period expires.
 	KindModmailOutbox = "modmail.delivery.v1"
+	// KindSuggestionOutbox stores bounded, encrypted suggestion deliveries.
+	KindSuggestionOutbox = "suggestion.delivery.v1"
 	// KindReminder stores durable guild-scoped scheduled member messages.
 	KindReminder = "utility.reminder.v1"
 	// KindSocial provides consent-gated, guild-scoped social interactions.
@@ -289,75 +292,81 @@ type CatalogEntry struct {
 // Invocation contains identifiers already authenticated and authorized by the
 // protocol server. Mutation idempotency uses IdempotencyKey, not RequestID.
 type Invocation struct {
-	ApplicationID           string
-	Namespace               string
-	Name                    string
-	GuildID                 string
-	UserID                  string
-	RecipientID             string
-	ItemID                  string
-	ListingID               string
-	MarketplaceCursor       string
-	MarketplaceAction       string
-	StockAction             string
-	CryptoAction            string
-	UpgradeAction           string
-	CompanyAction           string
-	CompanyName             string
-	PropertyAction          string
-	MiningRigAction         string
-	PrestigeAction          string
-	AchievementAction       string
-	AchievementID           string
-	Quantity                int64
-	Slot                    string
-	PresetAction            string
-	PresetName              string
-	TransformationAction    string
-	PurchaseReference       string
-	BankAction              string
-	LoanAction              string
-	BountyAction            string
-	BountyID                string
-	BountyDescription       string
-	GiveawayAction          string
-	GiveawayID              string
-	GiveawayTitle           string
-	Amount                  int64
-	ModerationAction        string
-	ModerationPhase         string
-	ModerationOutcome       string
-	ModerationCaseNumber    uint64
-	TargetID                string
-	Reason                  string
-	DurationMS              int64
-	PurgeLimit              int
-	ModmailAction           string
-	ModmailMessageID        string
-	ModmailDirection        string
-	ModmailContent          string
-	ModmailGeneration       uint64
-	ModmailCursor           string
-	ModmailDelivery         *modmail.DeliveryMessage
-	ModmailClaimID          string
-	ModmailChannelID        string
-	ModmailChannelMessageID string
-	TranscriptLimit         int
-	ReminderAction          string
-	ReminderID              string
-	ReminderText            string
-	ReminderDueAt           time.Time
-	ReminderClaimID         string
-	ReminderLimit           int
-	ResponseContext         string
-	ResponseLocale          string
-	SelectionKey            string
-	SocialAction            string
-	RelationshipAction      string
-	CareerAction            string
-	CareerCode              string
-	CareerActivity          string
-	IdempotencyKey          string
+	ApplicationID              string
+	Namespace                  string
+	Name                       string
+	GuildID                    string
+	UserID                     string
+	RecipientID                string
+	ItemID                     string
+	ListingID                  string
+	MarketplaceCursor          string
+	MarketplaceAction          string
+	StockAction                string
+	CryptoAction               string
+	UpgradeAction              string
+	CompanyAction              string
+	CompanyName                string
+	PropertyAction             string
+	MiningRigAction            string
+	PrestigeAction             string
+	AchievementAction          string
+	AchievementID              string
+	Quantity                   int64
+	Slot                       string
+	PresetAction               string
+	PresetName                 string
+	TransformationAction       string
+	PurchaseReference          string
+	BankAction                 string
+	LoanAction                 string
+	BountyAction               string
+	BountyID                   string
+	BountyDescription          string
+	GiveawayAction             string
+	GiveawayID                 string
+	GiveawayTitle              string
+	Amount                     int64
+	ModerationAction           string
+	ModerationPhase            string
+	ModerationOutcome          string
+	ModerationCaseNumber       uint64
+	TargetID                   string
+	Reason                     string
+	DurationMS                 int64
+	PurgeLimit                 int
+	ModmailAction              string
+	ModmailMessageID           string
+	ModmailDirection           string
+	ModmailContent             string
+	ModmailGeneration          uint64
+	ModmailCursor              string
+	ModmailDelivery            *modmail.DeliveryMessage
+	ModmailClaimID             string
+	ModmailChannelID           string
+	ModmailChannelMessageID    string
+	SuggestionAction           string
+	SuggestionMessageID        string
+	SuggestionDelivery         *suggestion.Message
+	SuggestionClaimID          string
+	SuggestionDiscordMessageID string
+	SuggestionLimit            int
+	TranscriptLimit            int
+	ReminderAction             string
+	ReminderID                 string
+	ReminderText               string
+	ReminderDueAt              time.Time
+	ReminderClaimID            string
+	ReminderLimit              int
+	ResponseContext            string
+	ResponseLocale             string
+	SelectionKey               string
+	SocialAction               string
+	RelationshipAction         string
+	CareerAction               string
+	CareerCode                 string
+	CareerActivity             string
+	IdempotencyKey             string
 }
 
 // Result is a typed result for one executed command definition.
@@ -410,6 +419,8 @@ type Result struct {
 	ModmailDelivery      *modmail.DeliveryItem         `json:"modmail_delivery,omitempty"`
 	TranscriptPruned     int                           `json:"transcript_pruned,omitempty"`
 	ModmailAffected      int                           `json:"modmail_affected,omitempty"`
+	SuggestionDelivery   *suggestion.Item              `json:"suggestion_delivery,omitempty"`
+	SuggestionAffected   int                           `json:"suggestion_affected,omitempty"`
 	SocialConsent        *social.ConsentResult         `json:"social_consent,omitempty"`
 	SocialAction         *social.ActionResult          `json:"social_action,omitempty"`
 	Relationship         *relationship.Result          `json:"relationship,omitempty"`
@@ -466,7 +477,7 @@ func ValidateDefinition(definition Definition) error {
 			}
 		}
 	}
-	if definition.Kind != KindModmailOutbox && definition.DeliveryRetentionMS != 0 {
+	if definition.Kind != KindModmailOutbox && definition.Kind != KindSuggestionOutbox && definition.DeliveryRetentionMS != 0 {
 		return ErrInvalid
 	}
 	if definition.Kind != KindSocial && definition.SocialCooldownMS != 0 {
@@ -882,6 +893,13 @@ func ValidateDefinition(definition Definition) error {
 				definition.DeliveryRetentionMS > int64(modmail.MaxOutboxRetention/time.Millisecond))) {
 			return ErrInvalid
 		}
+	case KindSuggestionOutbox:
+		if definition.CalendarCommand != "" || definition.Calendar != nil || definition.DailyReward != 0 || definition.RewardAmount != 0 ||
+			definition.CooldownMS != 0 || len(definition.Products) != 0 || len(definition.Transformations) != 0 || definition.TranscriptRetentionMS != 0 ||
+			(definition.DeliveryRetentionMS != 0 && (definition.DeliveryRetentionMS < int64(suggestion.MinRetention/time.Millisecond) ||
+				definition.DeliveryRetentionMS > int64(suggestion.MaxRetention/time.Millisecond))) {
+			return ErrInvalid
+		}
 	case KindReminder:
 		if definition.CalendarCommand != "" || definition.Calendar != nil || definition.DailyReward != 0 || definition.RewardAmount != 0 ||
 			definition.CooldownMS != 0 || len(definition.Products) != 0 || len(definition.Transformations) != 0 ||
@@ -1287,6 +1305,10 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 	}
 	if definition.Kind != KindModmailOutbox && (invocation.ModmailDelivery != nil || invocation.ModmailClaimID != "" ||
 		invocation.ModmailChannelID != "" || invocation.ModmailChannelMessageID != "") {
+		return Result{}, ErrInvalid
+	}
+	if definition.Kind != KindSuggestionOutbox && (invocation.SuggestionAction != "" || invocation.SuggestionMessageID != "" ||
+		invocation.SuggestionDelivery != nil || invocation.SuggestionClaimID != "" || invocation.SuggestionDiscordMessageID != "" || invocation.SuggestionLimit != 0) {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindReminder && (invocation.ReminderAction != "" || invocation.ReminderID != "" || invocation.ReminderText != "" ||
@@ -2195,6 +2217,98 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 				return Result{}, err
 			}
 			result.ModmailAffected = affected
+		default:
+			return Result{}, ErrInvalid
+		}
+	case KindSuggestionOutbox:
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.ModerationAction != "" ||
+			invocation.ModmailAction != "" || invocation.ModmailMessageID != "" || invocation.ModmailDirection != "" || invocation.ModmailContent != "" ||
+			invocation.ModmailGeneration != 0 || invocation.ModmailCursor != "" || invocation.ModmailDelivery != nil || invocation.ModmailClaimID != "" ||
+			invocation.ModmailChannelID != "" || invocation.ModmailChannelMessageID != "" || invocation.ResponseContext != "" ||
+			invocation.ResponseLocale != "" || invocation.SelectionKey != "" || invocation.SocialAction != "" || invocation.SuggestionLimit < 0 ||
+			invocation.SuggestionLimit > 64 {
+			return Result{}, ErrInvalid
+		}
+		retention := suggestion.DefaultRetention
+		if definition.DeliveryRetentionMS != 0 {
+			retention = time.Duration(definition.DeliveryRetentionMS) * time.Millisecond
+		}
+		outbox, err := suggestion.New(e.store, invocation.ApplicationID+"\x00"+invocation.Namespace, e.now, retention)
+		if err != nil {
+			return Result{}, err
+		}
+		switch invocation.SuggestionAction {
+		case "get":
+			if invocation.SuggestionMessageID == "" || invocation.SuggestionDelivery != nil || invocation.SuggestionClaimID != "" ||
+				invocation.SuggestionDiscordMessageID != "" || invocation.SuggestionLimit != 0 || invocation.IdempotencyKey != "" {
+				return Result{}, ErrInvalid
+			}
+			item, found, getErr := outbox.Get(invocation.GuildID, invocation.SuggestionMessageID)
+			if getErr != nil {
+				return Result{}, getErr
+			}
+			if found {
+				result.SuggestionDelivery = &item
+			}
+		case "enqueue":
+			if invocation.SuggestionDelivery == nil || invocation.SuggestionDelivery.GuildID != invocation.GuildID ||
+				invocation.SuggestionDelivery.UserID != invocation.UserID || invocation.SuggestionMessageID != "" || invocation.SuggestionClaimID != "" ||
+				invocation.SuggestionDiscordMessageID != "" || invocation.SuggestionLimit != 0 || invocation.IdempotencyKey != "" {
+				return Result{}, ErrInvalid
+			}
+			duplicate, enqueueErr := outbox.Enqueue(*invocation.SuggestionDelivery)
+			if enqueueErr != nil {
+				return Result{}, enqueueErr
+			}
+			result.Duplicate = duplicate
+		case "claim":
+			if invocation.SuggestionMessageID != "" || invocation.SuggestionClaimID == "" || invocation.SuggestionDelivery != nil ||
+				invocation.SuggestionDiscordMessageID != "" || invocation.SuggestionLimit != 0 || invocation.IdempotencyKey != "" {
+				return Result{}, ErrInvalid
+			}
+			item, found, claimErr := outbox.ClaimNext(invocation.GuildID, invocation.SuggestionClaimID)
+			if claimErr != nil {
+				return Result{}, claimErr
+			}
+			if found {
+				result.SuggestionDelivery = &item
+			}
+		case "delivered", "unknown", "release":
+			if invocation.SuggestionMessageID == "" || invocation.SuggestionClaimID == "" || invocation.SuggestionDelivery != nil || invocation.SuggestionLimit != 0 || invocation.IdempotencyKey != "" {
+				return Result{}, ErrInvalid
+			}
+			switch invocation.SuggestionAction {
+			case "delivered":
+				err = outbox.Complete(invocation.GuildID, invocation.SuggestionMessageID, invocation.SuggestionClaimID, invocation.SuggestionDiscordMessageID)
+			case "unknown":
+				if invocation.SuggestionDiscordMessageID != "" {
+					return Result{}, ErrInvalid
+				}
+				err = outbox.MarkUnknown(invocation.GuildID, invocation.SuggestionMessageID, invocation.SuggestionClaimID)
+			case "release":
+				if invocation.SuggestionDiscordMessageID != "" {
+					return Result{}, ErrInvalid
+				}
+				err = outbox.Release(invocation.GuildID, invocation.SuggestionMessageID, invocation.SuggestionClaimID)
+			}
+			if err != nil {
+				return Result{}, err
+			}
+		case "recover", "prune":
+			if invocation.SuggestionMessageID != "" || invocation.SuggestionClaimID != "" || invocation.SuggestionDelivery != nil || invocation.SuggestionDiscordMessageID != "" ||
+				!identifier.MatchString(invocation.IdempotencyKey) || invocation.SuggestionLimit < 1 {
+				return Result{}, ErrInvalid
+			}
+			var affected int
+			if invocation.SuggestionAction == "recover" {
+				affected, err = outbox.RecoverExpiredClaims(invocation.GuildID, invocation.IdempotencyKey, invocation.SuggestionLimit)
+			} else {
+				affected, err = outbox.PruneExpired(invocation.GuildID, invocation.IdempotencyKey, invocation.SuggestionLimit)
+			}
+			if err != nil {
+				return Result{}, err
+			}
+			result.SuggestionAffected = affected
 		default:
 			return Result{}, ErrInvalid
 		}

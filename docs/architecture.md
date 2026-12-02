@@ -228,6 +228,12 @@ and compatibility references only.
   retention (30 days by default),
   and moves expired claims to an ambiguous state rather than automatically
   retrying them. It does not make Discord delivery exactly once.
+- The `suggestion.delivery.v1` command is a separate, bounded encrypted outbox
+  for explicitly retained suggestion text. It uses stable interaction IDs,
+  stores delivery receipts, clears text after confirmed delivery, and turns
+  expired claims into `unknown` rather than risking an automatic duplicate.
+  It requires checkpoint-v3 receipt retention and does not guarantee exactly-once
+  delivery to Discord.
 - `economy.Engine.ReconcileWallet` performs a bounded, consistent read of one
   guild wallet, validates every ledger sequence and the chained wallet/bank
   balances, and compares the final ledger values with the stored account. It

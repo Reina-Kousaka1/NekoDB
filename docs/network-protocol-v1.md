@@ -797,6 +797,34 @@ expose claimed payloads through public commands or logs. See
 [`modmail-delivery-outbox.md`](modmail-delivery-outbox.md) for the operational
 contract.
 
+## Suggestion delivery outbox
+
+The separately registered `suggestion-outbox` command uses kind
+`suggestion.delivery.v1`. It is application/namespace scoped and requires an
+explicitly enabled command definition. `suggestion_delivery` contains the
+guild, stable Discord interaction ID, submitting user, configured destination,
+and bounded suggestion text. The top-level guild and user must match the
+payload. NekoDB stores text only in its authenticated encrypted store and never
+posts to Discord.
+
+The definition's `delivery_retention_ms` is bounded from 24 hours to 30 days,
+with a seven-day default. Each guild is limited to 128 pending and 256 total
+retained records. Text is limited to 1,500 Unicode code points and 6 KiB.
+Receipt TTL requires checkpoint-v3; legacy stores reject the operation until
+they are upgraded and verified offline. Repeating the same interaction and
+payload is idempotent even when retry timestamps vary; a changed payload under
+the same interaction ID is rejected.
+
+`claim` leases the oldest pending suggestion for two minutes. `delivered`
+stores the Discord message ID and clears text atomically. `release` is only for
+a conclusively unsent request. `unknown` and recovered expired claims cannot be
+automatically redelivered. `prune` removes expired records in bounded pages.
+Responses use `command_result.suggestion_delivery` and
+`command_result.suggestion_affected`. The outbox records durable intent and
+conservative delivery state; it cannot guarantee exactly-once posting because
+Discord and NekoDB do not share a transaction coordinator. See
+[`suggestion-delivery-outbox.md`](suggestion-delivery-outbox.md).
+
 ## Scheduled reminders
 
 The separately registered `reminder` command uses kind

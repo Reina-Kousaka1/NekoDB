@@ -1259,6 +1259,30 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil || !outboxCompleted.OK || outboxCompleted.CommandResult == nil || outboxCompleted.CommandResult.ModmailDelivery != nil {
 		t.Fatalf("complete Modmail outbox response=%+v err=%v", outboxCompleted, err)
 	}
+	if _, err := adminDB.RegisterCommand(ctx, "nekotori", "test", v1.CommandDefinition{
+		Name: "suggestion-outbox", Version: 1, Kind: command.KindSuggestionOutbox, Enabled: true,
+	}); err != nil {
+		t.Fatalf("register suggestion delivery outbox command: %v", err)
+	}
+	suggestionMessage := v1.SuggestionDeliveryMessage{GuildID: "9001", RequestID: "2001", UserID: "9002", ChannelID: "9005",
+		Content: "A synthetic suggestion for durable delivery", CreatedAt: time.Now().UTC()}
+	suggestionEnqueued, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "suggestion-outbox-enqueue", Operation: "command-execute",
+		Command: "suggestion-outbox", Namespace: "test", GuildID: "9001", UserID: "9002", SuggestionAction: "enqueue", SuggestionDelivery: &suggestionMessage})
+	if err != nil || !suggestionEnqueued.OK || suggestionEnqueued.CommandResult == nil || suggestionEnqueued.CommandResult.Kind != command.KindSuggestionOutbox {
+		t.Fatalf("enqueue suggestion outbox response=%+v err=%v", suggestionEnqueued, err)
+	}
+	suggestionClaim, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "suggestion-outbox-claim", Operation: "command-execute",
+		Command: "suggestion-outbox", Namespace: "test", GuildID: "9001", UserID: "9003", SuggestionAction: "claim", SuggestionClaimID: "suggestion-worker-1"})
+	if err != nil || !suggestionClaim.OK || suggestionClaim.CommandResult == nil || suggestionClaim.CommandResult.SuggestionDelivery == nil ||
+		suggestionClaim.CommandResult.SuggestionDelivery.Message.Content != suggestionMessage.Content {
+		t.Fatalf("claim suggestion outbox response=%+v err=%v", suggestionClaim, err)
+	}
+	suggestionCompleted, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "suggestion-outbox-complete", Operation: "command-execute",
+		Command: "suggestion-outbox", Namespace: "test", GuildID: "9001", UserID: "9003", SuggestionAction: "delivered",
+		SuggestionMessageID: "2001", SuggestionClaimID: "suggestion-worker-1", SuggestionDiscordMessageID: "2002"})
+	if err != nil || !suggestionCompleted.OK || suggestionCompleted.CommandResult == nil || suggestionCompleted.CommandResult.SuggestionDelivery != nil {
+		t.Fatalf("complete suggestion outbox response=%+v err=%v", suggestionCompleted, err)
+	}
 	if _, err := db.ExecuteCommand(ctx, "test", "weekly", "guild-command", "weekly-user", "", 0,
 		"weekly-command-2", "weekly-command-2"); err == nil || !strings.Contains(err.Error(), "COOLDOWN") {
 		t.Fatalf("second weekly claim ignored cooldown: %v", err)

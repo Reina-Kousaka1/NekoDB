@@ -690,6 +690,27 @@ func TestModmailOutboxFieldsRoundTripAndAreBounded(t *testing.T) {
 	}
 }
 
+func TestSuggestionOutboxFieldsRoundTripAndAreBounded(t *testing.T) {
+	created := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	req := Request{Version: Version, RequestID: "protocol-call", Operation: "command-execute", Command: "suggestion-outbox", Namespace: "nekotori", GuildID: "100", UserID: "200",
+		SuggestionAction: "enqueue", SuggestionDelivery: &SuggestionDeliveryMessage{GuildID: "100", RequestID: "300", UserID: "200", ChannelID: "400", Content: "A useful feature idea", CreatedAt: created}}
+	var frame bytes.Buffer
+	if err := WriteRequest(&frame, req); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadRequest(&frame)
+	if err != nil || decoded.SuggestionDelivery == nil || decoded.SuggestionDelivery.Content != req.SuggestionDelivery.Content || decoded.SuggestionAction != "enqueue" {
+		t.Fatalf("decoded=%+v err=%v", decoded, err)
+	}
+	req.SuggestionDelivery.Content = string(bytes.Repeat([]byte("x"), 6<<10+1))
+	if err := ValidateRequest(req); err == nil {
+		t.Fatal("oversized suggestion was accepted")
+	}
+	if err := ValidateRequest(Request{Version: Version, RequestID: "bad", Operation: "health", SuggestionAction: "get"}); err == nil {
+		t.Fatal("suggestion action was accepted outside command execution")
+	}
+}
+
 func TestReminderCommandFieldsAndResultsRoundTripWithBounds(t *testing.T) {
 	due := time.Date(2026, 12, 2, 12, 5, 0, 0, time.UTC)
 	request := Request{Version: Version, RequestID: "reminder-1", Operation: "command-execute", Command: "reminder",

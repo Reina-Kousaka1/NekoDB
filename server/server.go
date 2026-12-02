@@ -35,6 +35,7 @@ import (
 	"github.com/Reina-Kousaka1/NekoDB/reminder"
 	"github.com/Reina-Kousaka1/NekoDB/social"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
+	"github.com/Reina-Kousaka1/NekoDB/suggestion"
 )
 
 const (
@@ -528,6 +529,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.LoanAction != "" || req.BountyAction != "" || req.BountyID != "" || req.BountyDescription != "" || req.GiveawayAction != "" || req.GiveawayID != "" || req.GiveawayTitle != "" || req.UpgradeAction != "" || req.CompanyAction != "" || req.CompanyName != "" || req.PropertyAction != "" || req.MiningRigAction != "" || req.PrestigeAction != "" || req.AchievementAction != "" || req.AchievementID != "" || req.ReminderAction != "" || req.ReminderID != "" || req.ReminderText != "" || req.ReminderDueAt != nil || req.ReminderClaimID != "" || req.ReminderLimit != 0 || req.StockAction != "" || req.CryptoAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.RelationshipAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
 		req.ModmailMessageID != "" || req.ModmailDirection != "" || req.ModmailContent != "" || req.ModmailGeneration != 0 || req.ModmailCursor != "" || req.ModerationPhase != "" ||
 		req.ModmailDelivery != nil || req.ModmailClaimID != "" || req.ModmailChannelID != "" || req.ModmailChannelMessageID != "" ||
+		req.SuggestionAction != "" || req.SuggestionMessageID != "" || req.SuggestionDelivery != nil || req.SuggestionClaimID != "" || req.SuggestionDiscordMessageID != "" ||
 		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0 ||
 		req.MarketplaceAction != "" || req.MarketplaceCursor != "" || req.ListingID != "" || req.Quantity != 0) {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
@@ -558,7 +560,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 	}
 	if req.Operation != "moderation-history" && req.Operation != "moderation-automod" && req.Operation != "economy-history" &&
 		!(req.Operation == "sorted-set-read" && req.DataTypeAction == "range") &&
-		!(req.Operation == "command-execute" && (req.Command == "modmail-transcript" || req.Command == "modmail-outbox")) && req.Limit != 0 {
+		!(req.Operation == "command-execute" && (req.Command == "modmail-transcript" || req.Command == "modmail-outbox" || req.Command == "suggestion-outbox")) && req.Limit != 0 {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
 	}
@@ -808,8 +810,15 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			return response
 		}
 		var reminderDueAt time.Time
+		var transcriptLimit, suggestionLimit int
 		if req.ReminderDueAt != nil {
 			reminderDueAt = *req.ReminderDueAt
+		}
+		if req.Command == "modmail-transcript" {
+			transcriptLimit = req.Limit
+		}
+		if req.Command == "suggestion-outbox" {
+			suggestionLimit = req.Limit
 		}
 		result, err := s.commands.Execute(command.Invocation{ApplicationID: appID, Namespace: req.Namespace,
 			Name: req.Command, GuildID: req.GuildID, UserID: req.UserID, RecipientID: req.RecipientID, ItemID: req.ItemID,
@@ -834,7 +843,10 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			ModmailContent: req.ModmailContent, ModmailGeneration: req.ModmailGeneration, ModmailCursor: req.ModmailCursor,
 			ModmailDelivery: modmailDeliveryFromProtocol(req.ModmailDelivery), ModmailClaimID: req.ModmailClaimID,
 			ModmailChannelID: req.ModmailChannelID, ModmailChannelMessageID: req.ModmailChannelMessageID,
-			TranscriptLimit: req.Limit, ResponseContext: req.ResponseContext, ResponseLocale: req.ResponseLocale,
+			SuggestionAction: req.SuggestionAction, SuggestionMessageID: req.SuggestionMessageID,
+			SuggestionDelivery: suggestionDeliveryFromProtocol(req.SuggestionDelivery), SuggestionClaimID: req.SuggestionClaimID,
+			SuggestionDiscordMessageID: req.SuggestionDiscordMessageID, SuggestionLimit: suggestionLimit,
+			TranscriptLimit: transcriptLimit, ResponseContext: req.ResponseContext, ResponseLocale: req.ResponseLocale,
 			SelectionKey:   responseSelectionKey(req),
 			IdempotencyKey: req.IdempotencyKey})
 		if err != nil {
@@ -981,6 +993,12 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "Modmail source message conflicts with a recorded delivery"
 			case errors.Is(err, modmail.ErrOutboxFull):
 				response.Code, response.Message = "QUEUE_FULL", "Modmail delivery queue is full"
+			case errors.Is(err, suggestion.ErrConflict):
+				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "suggestion request conflicts with a recorded delivery"
+			case errors.Is(err, suggestion.ErrFull):
+				response.Code, response.Message = "QUEUE_FULL", "suggestion delivery queue is full"
+			case errors.Is(err, suggestion.ErrClaim):
+				response.Code, response.Message = "CLAIM_INVALID", "suggestion delivery claim is no longer valid"
 			case errors.Is(err, reminder.ErrConflict):
 				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "reminder identity conflicts with an existing request"
 			case errors.Is(err, reminder.ErrLimit):
@@ -989,7 +1007,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				response.Code, response.Message = "CLAIM_INVALID", "reminder claim is no longer valid"
 			case errors.Is(err, storage.ErrOutcomeUnknown):
 				response.Code, response.Message = "COMMIT_UNKNOWN", "commit outcome is unknown; retry only with the same idempotency key"
-			case errors.Is(err, command.ErrInvalid), errors.Is(err, economy.ErrInvalidRequest), errors.Is(err, moderation.ErrInvalidRequest), errors.Is(err, modmail.ErrInvalidRequest), errors.Is(err, reminder.ErrInvalidRequest), errors.Is(err, social.ErrInvalid), errors.Is(err, relationship.ErrInvalid):
+			case errors.Is(err, command.ErrInvalid), errors.Is(err, economy.ErrInvalidRequest), errors.Is(err, moderation.ErrInvalidRequest), errors.Is(err, modmail.ErrInvalidRequest), errors.Is(err, reminder.ErrInvalidRequest), errors.Is(err, suggestion.ErrInvalid), errors.Is(err, social.ErrInvalid), errors.Is(err, relationship.ErrInvalid):
 				response.Code, response.Message = "INVALID_REQUEST", "command invocation is invalid"
 			default:
 				response.Code, response.Message = "UNAVAILABLE", "command execution is unavailable"
@@ -1003,6 +1021,10 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		if item := result.ModmailDelivery; item != nil {
 			response.CommandResult.ModmailDelivery = modmailDeliveryItemToProtocol(*item)
 		}
+		if item := result.SuggestionDelivery; item != nil {
+			response.CommandResult.SuggestionDelivery = suggestionDeliveryItemToProtocol(*item)
+		}
+		response.CommandResult.SuggestionAffected = result.SuggestionAffected
 		if item := result.Reminder; item != nil {
 			response.CommandResult.Reminder = reminderItemToProtocol(*item)
 		}
@@ -2091,6 +2113,7 @@ func validAutoModRequest(req v1.Request) bool {
 		req.BankAction != "" || req.LoanAction != "" || req.BountyAction != "" || req.BountyID != "" || req.BountyDescription != "" || req.Amount != 0 || req.Score != nil || req.MinScore != nil || req.MaxScore != nil ||
 		req.DataTypeAction != "" || req.Member != "" || req.ModerationAction != "" || req.ModerationPhase != "" ||
 		req.ModerationOutcome != "" || req.ModmailAction != "" || req.ModmailMessageID != "" || req.ModmailDirection != "" ||
+		req.SuggestionAction != "" || req.SuggestionMessageID != "" || req.SuggestionDelivery != nil || req.SuggestionClaimID != "" || req.SuggestionDiscordMessageID != "" ||
 		req.ModmailContent != "" || req.ModmailGeneration != 0 || req.ModmailCursor != "" ||
 		req.TransformationAction != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0 || len(req.Value) != 0 ||
 		!namespacePattern.MatchString(req.Namespace) || !economyIDPattern.MatchString(req.GuildID) {
@@ -2158,6 +2181,7 @@ func validEconomyAdjustmentRequest(req v1.Request) bool {
 		req.AutoModAction == "" && req.AutoModConfig == nil && req.AutoModEvent == nil && req.ModmailAction == "" && req.ModmailMessageID == "" &&
 		req.ModmailDirection == "" && req.ModmailContent == "" && req.ModmailGeneration == 0 && req.ModmailCursor == "" &&
 		req.ModmailDelivery == nil && req.ModmailClaimID == "" && req.ModmailChannelID == "" && req.ModmailChannelMessageID == "" &&
+		req.SuggestionAction == "" && req.SuggestionMessageID == "" && req.SuggestionDelivery == nil && req.SuggestionClaimID == "" && req.SuggestionDiscordMessageID == "" &&
 		req.TargetID == "" && req.DurationMS == 0 && req.PurgeLimit == 0 && len(req.Value) == 0 &&
 		namespacePattern.MatchString(req.Namespace) && economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
 		economyIDPattern.MatchString(req.ActorID) && req.Amount != 0 && len(req.Reason) <= 256 && strings.TrimSpace(req.Reason) == req.Reason &&
@@ -2189,6 +2213,7 @@ func validCommandRegistration(req v1.Request) bool {
 		req.ItemID == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && req.Key == "" && req.GuildID == "" && req.UserID == "" && req.RecipientID == "" && req.Amount == 0 &&
 		req.ModerationAction == "" && req.TargetID == "" && req.Reason == "" && req.DurationMS == 0 && req.PurgeLimit == 0 &&
 		req.ModerationPhase == "" && req.ModerationOutcome == "" && req.ModmailDelivery == nil && req.ModmailClaimID == "" &&
+		req.SuggestionAction == "" && req.SuggestionMessageID == "" && req.SuggestionDelivery == nil && req.SuggestionClaimID == "" && req.SuggestionDiscordMessageID == "" &&
 		req.ModmailChannelID == "" && req.ModmailChannelMessageID == "" && req.ModmailMessageID == "" && req.ModmailDirection == "" &&
 		req.ModmailContent == "" && req.ModmailGeneration == 0 && req.ModmailCursor == "" &&
 		req.BankAction == "" && req.LoanAction == "" && req.IdempotencyKey == "" && len(req.Value) > 0 && len(req.Value) <= 8<<10
@@ -2231,6 +2256,7 @@ func validCommandExecution(req v1.Request) bool {
 			req.ModmailAction == "release" || req.ModmailAction == "close" || req.ModmailAction == "reopen" || req.ModmailAction == "append" ||
 			req.ModmailAction == "read" || req.ModmailAction == "prune" || req.ModmailAction == "enqueue" || req.ModmailAction == "claim" ||
 			req.ModmailAction == "delivered" || req.ModmailAction == "unknown" || req.ModmailAction == "recover") &&
+		(req.SuggestionAction == "" || req.Command == "suggestion-outbox" && (req.SuggestionAction == "get" || req.SuggestionAction == "enqueue" || req.SuggestionAction == "claim" || req.SuggestionAction == "delivered" || req.SuggestionAction == "unknown" || req.SuggestionAction == "release" || req.SuggestionAction == "recover" || req.SuggestionAction == "prune")) &&
 		((req.ModerationPhase != "complete" && req.ModerationPhase != "reconcile") || req.ModerationOutcome != "") &&
 		((req.ModerationPhase == "complete" || req.ModerationPhase == "reconcile") || req.ModerationOutcome == "") &&
 		(req.ModerationPhase != "reconcile" || ((req.ModerationOutcome == "succeeded" || req.ModerationOutcome == "failed") &&
@@ -2357,6 +2383,22 @@ func modmailDeliveryItemToProtocol(value modmail.DeliveryItem) *v1.ModmailDelive
 		State: value.State, ContentDigest: value.ContentDigest, EnqueuedAt: value.EnqueuedAt, ExpiresAt: value.ExpiresAt,
 		ClaimID: value.ClaimID, ClaimUntil: value.ClaimUntil, ChannelID: value.ChannelID,
 		ChannelMessageID: value.ChannelMessageID, DeliveredAt: value.DeliveredAt}
+}
+
+func suggestionDeliveryFromProtocol(value *v1.SuggestionDeliveryMessage) *suggestion.Message {
+	if value == nil {
+		return nil
+	}
+	return &suggestion.Message{GuildID: value.GuildID, RequestID: value.RequestID, UserID: value.UserID,
+		ChannelID: value.ChannelID, Content: value.Content, CreatedAt: value.CreatedAt}
+}
+
+func suggestionDeliveryItemToProtocol(value suggestion.Item) *v1.SuggestionDeliveryItem {
+	return &v1.SuggestionDeliveryItem{Message: v1.SuggestionDeliveryMessage{GuildID: value.Message.GuildID,
+		RequestID: value.Message.RequestID, UserID: value.Message.UserID, ChannelID: value.Message.ChannelID,
+		Content: value.Message.Content, CreatedAt: value.Message.CreatedAt}, State: value.State, Digest: value.Digest,
+		CreatedAt: value.CreatedAt, ExpiresAt: value.ExpiresAt, ClaimID: value.ClaimID, ClaimUntil: value.ClaimUntil,
+		DiscordMessageID: value.DiscordMessageID, DeliveredAt: value.DeliveredAt}
 }
 
 func reminderItemToProtocol(value reminder.Item) *v1.ReminderItem {

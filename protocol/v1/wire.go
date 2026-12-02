@@ -27,92 +27,97 @@ const (
 var ErrInvalidFrame = errors.New("invalid NekoDB protocol frame")
 
 type Request struct {
-	Version                 int                     `json:"version"`
-	RequestID               string                  `json:"request_id"`
-	Operation               string                  `json:"operation"`
-	Command                 string                  `json:"command,omitempty"`
-	ResponseContext         string                  `json:"response_context,omitempty"`
-	ResponseLocale          string                  `json:"response_locale,omitempty"`
-	TargetApplicationID     string                  `json:"target_application_id,omitempty"`
-	Namespace               string                  `json:"namespace,omitempty"`
-	Key                     string                  `json:"key,omitempty"`
-	GuildID                 string                  `json:"guild_id,omitempty"`
-	UserID                  string                  `json:"user_id,omitempty"`
-	ActorID                 string                  `json:"actor_id,omitempty"`
-	RecipientID             string                  `json:"recipient_id,omitempty"`
-	ItemID                  string                  `json:"item_id,omitempty"`
-	ListingID               string                  `json:"listing_id,omitempty"`
-	MarketplaceCursor       string                  `json:"marketplace_cursor,omitempty"`
-	MarketplaceAction       string                  `json:"marketplace_action,omitempty"`
-	StockAction             string                  `json:"stock_action,omitempty"`
-	CryptoAction            string                  `json:"crypto_action,omitempty"`
-	Quantity                int64                   `json:"quantity,omitempty"`
-	Slot                    string                  `json:"slot,omitempty"`
-	PresetAction            string                  `json:"preset_action,omitempty"`
-	PresetName              string                  `json:"preset_name,omitempty"`
-	TransformationAction    string                  `json:"transformation_action,omitempty"`
-	DataTypeAction          string                  `json:"data_type_action,omitempty"`
-	Member                  string                  `json:"member,omitempty"`
-	PurchaseReference       string                  `json:"purchase_reference,omitempty"`
-	BankAction              string                  `json:"bank_action,omitempty"`
-	LoanAction              string                  `json:"loan_action,omitempty"`
-	BountyAction            string                  `json:"bounty_action,omitempty"`
-	BountyID                string                  `json:"bounty_id,omitempty"`
-	BountyDescription       string                  `json:"bounty_description,omitempty"`
-	GiveawayAction          string                  `json:"giveaway_action,omitempty"`
-	GiveawayID              string                  `json:"giveaway_id,omitempty"`
-	GiveawayTitle           string                  `json:"giveaway_title,omitempty"`
-	UpgradeAction           string                  `json:"upgrade_action,omitempty"`
-	CompanyAction           string                  `json:"company_action,omitempty"`
-	CompanyName             string                  `json:"company_name,omitempty"`
-	PropertyAction          string                  `json:"property_action,omitempty"`
-	MiningRigAction         string                  `json:"mining_rig_action,omitempty"`
-	PrestigeAction          string                  `json:"prestige_action,omitempty"`
-	AchievementAction       string                  `json:"achievement_action,omitempty"`
-	AchievementID           string                  `json:"achievement_id,omitempty"`
-	ReminderAction          string                  `json:"reminder_action,omitempty"`
-	ReminderID              string                  `json:"reminder_id,omitempty"`
-	ReminderText            string                  `json:"reminder_text,omitempty"`
-	ReminderDueAt           *time.Time              `json:"reminder_due_at,omitempty"`
-	ReminderClaimID         string                  `json:"reminder_claim_id,omitempty"`
-	ReminderLimit           int                     `json:"reminder_limit,omitempty"`
-	Amount                  int64                   `json:"amount,omitempty"`
-	ExpectedCounter         *int64                  `json:"expected_counter,omitempty"`
-	ExpectedCounterExists   *bool                   `json:"expected_counter_exists,omitempty"`
-	CounterValue            *int64                  `json:"counter_value,omitempty"`
-	Limit                   int                     `json:"limit,omitempty"`
-	Score                   *int64                  `json:"score,omitempty"`
-	MinScore                *int64                  `json:"min_score,omitempty"`
-	MaxScore                *int64                  `json:"max_score,omitempty"`
-	ModerationAction        string                  `json:"moderation_action,omitempty"`
-	ModerationPhase         string                  `json:"moderation_phase,omitempty"`
-	ModerationOutcome       string                  `json:"moderation_outcome,omitempty"`
-	ModerationCaseNumber    uint64                  `json:"moderation_case_number,omitempty"`
-	AutoModAction           string                  `json:"automod_action,omitempty"`
-	ExpectedVersion         uint64                  `json:"expected_version,omitempty"`
-	AutoModConfig           *AutoModConfig          `json:"automod_config,omitempty"`
-	AutoModEvent            *AutoModEvent           `json:"automod_event,omitempty"`
-	ModmailAction           string                  `json:"modmail_action,omitempty"`
-	ModmailMessageID        string                  `json:"modmail_message_id,omitempty"`
-	ModmailDirection        string                  `json:"modmail_direction,omitempty"`
-	ModmailContent          string                  `json:"modmail_content,omitempty"`
-	ModmailGeneration       uint64                  `json:"modmail_generation,omitempty"`
-	ModmailCursor           string                  `json:"modmail_cursor,omitempty"`
-	ModmailDelivery         *ModmailDeliveryMessage `json:"modmail_delivery,omitempty"`
-	ModmailClaimID          string                  `json:"modmail_claim_id,omitempty"`
-	ModmailChannelID        string                  `json:"modmail_channel_id,omitempty"`
-	ModmailChannelMessageID string                  `json:"modmail_channel_message_id,omitempty"`
-	SocialAction            string                  `json:"social_action,omitempty"`
-	RelationshipAction      string                  `json:"relationship_action,omitempty"`
-	CareerAction            string                  `json:"career_action,omitempty"`
-	CareerCode              string                  `json:"career_code,omitempty"`
-	CareerActivity          string                  `json:"career_activity,omitempty"`
-	TargetID                string                  `json:"target_id,omitempty"`
-	Reason                  string                  `json:"reason,omitempty"`
-	DurationMS              int64                   `json:"duration_ms,omitempty"`
-	PurgeLimit              int                     `json:"purge_limit,omitempty"`
-	Value                   []byte                  `json:"value,omitempty"`
-	IdempotencyKey          string                  `json:"idempotency_key,omitempty"`
+	Version                    int                        `json:"version"`
+	RequestID                  string                     `json:"request_id"`
+	Operation                  string                     `json:"operation"`
+	Command                    string                     `json:"command,omitempty"`
+	ResponseContext            string                     `json:"response_context,omitempty"`
+	ResponseLocale             string                     `json:"response_locale,omitempty"`
+	TargetApplicationID        string                     `json:"target_application_id,omitempty"`
+	Namespace                  string                     `json:"namespace,omitempty"`
+	Key                        string                     `json:"key,omitempty"`
+	GuildID                    string                     `json:"guild_id,omitempty"`
+	UserID                     string                     `json:"user_id,omitempty"`
+	ActorID                    string                     `json:"actor_id,omitempty"`
+	RecipientID                string                     `json:"recipient_id,omitempty"`
+	ItemID                     string                     `json:"item_id,omitempty"`
+	ListingID                  string                     `json:"listing_id,omitempty"`
+	MarketplaceCursor          string                     `json:"marketplace_cursor,omitempty"`
+	MarketplaceAction          string                     `json:"marketplace_action,omitempty"`
+	StockAction                string                     `json:"stock_action,omitempty"`
+	CryptoAction               string                     `json:"crypto_action,omitempty"`
+	Quantity                   int64                      `json:"quantity,omitempty"`
+	Slot                       string                     `json:"slot,omitempty"`
+	PresetAction               string                     `json:"preset_action,omitempty"`
+	PresetName                 string                     `json:"preset_name,omitempty"`
+	TransformationAction       string                     `json:"transformation_action,omitempty"`
+	DataTypeAction             string                     `json:"data_type_action,omitempty"`
+	Member                     string                     `json:"member,omitempty"`
+	PurchaseReference          string                     `json:"purchase_reference,omitempty"`
+	BankAction                 string                     `json:"bank_action,omitempty"`
+	LoanAction                 string                     `json:"loan_action,omitempty"`
+	BountyAction               string                     `json:"bounty_action,omitempty"`
+	BountyID                   string                     `json:"bounty_id,omitempty"`
+	BountyDescription          string                     `json:"bounty_description,omitempty"`
+	GiveawayAction             string                     `json:"giveaway_action,omitempty"`
+	GiveawayID                 string                     `json:"giveaway_id,omitempty"`
+	GiveawayTitle              string                     `json:"giveaway_title,omitempty"`
+	UpgradeAction              string                     `json:"upgrade_action,omitempty"`
+	CompanyAction              string                     `json:"company_action,omitempty"`
+	CompanyName                string                     `json:"company_name,omitempty"`
+	PropertyAction             string                     `json:"property_action,omitempty"`
+	MiningRigAction            string                     `json:"mining_rig_action,omitempty"`
+	PrestigeAction             string                     `json:"prestige_action,omitempty"`
+	AchievementAction          string                     `json:"achievement_action,omitempty"`
+	AchievementID              string                     `json:"achievement_id,omitempty"`
+	ReminderAction             string                     `json:"reminder_action,omitempty"`
+	ReminderID                 string                     `json:"reminder_id,omitempty"`
+	ReminderText               string                     `json:"reminder_text,omitempty"`
+	ReminderDueAt              *time.Time                 `json:"reminder_due_at,omitempty"`
+	ReminderClaimID            string                     `json:"reminder_claim_id,omitempty"`
+	ReminderLimit              int                        `json:"reminder_limit,omitempty"`
+	Amount                     int64                      `json:"amount,omitempty"`
+	ExpectedCounter            *int64                     `json:"expected_counter,omitempty"`
+	ExpectedCounterExists      *bool                      `json:"expected_counter_exists,omitempty"`
+	CounterValue               *int64                     `json:"counter_value,omitempty"`
+	Limit                      int                        `json:"limit,omitempty"`
+	Score                      *int64                     `json:"score,omitempty"`
+	MinScore                   *int64                     `json:"min_score,omitempty"`
+	MaxScore                   *int64                     `json:"max_score,omitempty"`
+	ModerationAction           string                     `json:"moderation_action,omitempty"`
+	ModerationPhase            string                     `json:"moderation_phase,omitempty"`
+	ModerationOutcome          string                     `json:"moderation_outcome,omitempty"`
+	ModerationCaseNumber       uint64                     `json:"moderation_case_number,omitempty"`
+	AutoModAction              string                     `json:"automod_action,omitempty"`
+	ExpectedVersion            uint64                     `json:"expected_version,omitempty"`
+	AutoModConfig              *AutoModConfig             `json:"automod_config,omitempty"`
+	AutoModEvent               *AutoModEvent              `json:"automod_event,omitempty"`
+	ModmailAction              string                     `json:"modmail_action,omitempty"`
+	ModmailMessageID           string                     `json:"modmail_message_id,omitempty"`
+	ModmailDirection           string                     `json:"modmail_direction,omitempty"`
+	ModmailContent             string                     `json:"modmail_content,omitempty"`
+	ModmailGeneration          uint64                     `json:"modmail_generation,omitempty"`
+	ModmailCursor              string                     `json:"modmail_cursor,omitempty"`
+	ModmailDelivery            *ModmailDeliveryMessage    `json:"modmail_delivery,omitempty"`
+	ModmailClaimID             string                     `json:"modmail_claim_id,omitempty"`
+	ModmailChannelID           string                     `json:"modmail_channel_id,omitempty"`
+	ModmailChannelMessageID    string                     `json:"modmail_channel_message_id,omitempty"`
+	SuggestionAction           string                     `json:"suggestion_action,omitempty"`
+	SuggestionMessageID        string                     `json:"suggestion_message_id,omitempty"`
+	SuggestionDelivery         *SuggestionDeliveryMessage `json:"suggestion_delivery,omitempty"`
+	SuggestionClaimID          string                     `json:"suggestion_claim_id,omitempty"`
+	SuggestionDiscordMessageID string                     `json:"suggestion_discord_message_id,omitempty"`
+	SocialAction               string                     `json:"social_action,omitempty"`
+	RelationshipAction         string                     `json:"relationship_action,omitempty"`
+	CareerAction               string                     `json:"career_action,omitempty"`
+	CareerCode                 string                     `json:"career_code,omitempty"`
+	CareerActivity             string                     `json:"career_activity,omitempty"`
+	TargetID                   string                     `json:"target_id,omitempty"`
+	Reason                     string                     `json:"reason,omitempty"`
+	DurationMS                 int64                      `json:"duration_ms,omitempty"`
+	PurgeLimit                 int                        `json:"purge_limit,omitempty"`
+	Value                      []byte                     `json:"value,omitempty"`
+	IdempotencyKey             string                     `json:"idempotency_key,omitempty"`
 }
 
 type Response struct {
@@ -463,63 +468,65 @@ type NailDesign struct {
 
 // CommandResult is the typed result of executing one stored command definition.
 type CommandResult struct {
-	Name                 string                 `json:"name"`
-	DefinitionVersion    uint64                 `json:"definition_version"`
-	Kind                 string                 `json:"kind"`
-	Duplicate            bool                   `json:"duplicate,omitempty"`
-	Daily                *DailyResult           `json:"daily,omitempty"`
-	Balance              *int64                 `json:"balance,omitempty"`
-	Transfer             *TransferResult        `json:"transfer,omitempty"`
-	Rob                  *RobResult             `json:"rob,omitempty"`
-	StockMarket          *StockMarketResult     `json:"stock_market,omitempty"`
-	CryptoMarket         *CryptoMarketResult    `json:"crypto_market,omitempty"`
-	Reward               *RewardResult          `json:"reward,omitempty"`
-	Slots                *SlotsResult           `json:"slots,omitempty"`
-	Coinflip             *CoinflipResult        `json:"coinflip,omitempty"`
-	CrateOpen            *CrateOpenResult       `json:"crate_open,omitempty"`
-	Profile              *ProfileResult         `json:"profile,omitempty"`
-	Purchase             *PurchaseResult        `json:"purchase,omitempty"`
-	MarketListings       []MarketListing        `json:"market_listings,omitempty"`
-	MarketCursor         string                 `json:"market_cursor,omitempty"`
-	MarketMore           bool                   `json:"market_more,omitempty"`
-	MarketListing        *MarketListingResult   `json:"market_listing,omitempty"`
-	MarketPurchase       *MarketPurchaseResult  `json:"market_purchase,omitempty"`
-	Refund               *RefundResult          `json:"refund,omitempty"`
-	Inventory            []InventoryItem        `json:"inventory,omitempty"`
-	Catalog              []CatalogProduct       `json:"catalog,omitempty"`
-	Experience           *ExperienceResult      `json:"experience,omitempty"`
-	ModerationCase       *ModerationCase        `json:"moderation_case,omitempty"`
-	Bank                 *BankResult            `json:"bank,omitempty"`
-	Loan                 *LoanResult            `json:"loan,omitempty"`
-	Bounty               *BountyResult          `json:"bounty,omitempty"`
-	Giveaway             *GiveawayResult        `json:"giveaway,omitempty"`
-	Upgrade              *UpgradeResult         `json:"upgrade,omitempty"`
-	Company              *CompanyResult         `json:"company,omitempty"`
-	Property             *PropertyResult        `json:"property,omitempty"`
-	MiningRig            *MiningRigResult       `json:"mining_rig,omitempty"`
-	Prestige             *PrestigeResult        `json:"prestige,omitempty"`
-	Achievements         *AchievementsResult    `json:"achievements,omitempty"`
-	Wardrobe             []WardrobeItem         `json:"wardrobe"`
-	WardrobeChange       *WardrobeResult        `json:"wardrobe_change,omitempty"`
-	WardrobePresets      []WardrobePreset       `json:"wardrobe_presets"`
-	WardrobePreset       *WardrobePresetResult  `json:"wardrobe_preset,omitempty"`
-	ActiveCollection     *ActiveCollection      `json:"active_collection,omitempty"`
-	Transformation       *Transformation        `json:"transformation,omitempty"`
-	TransformationActive bool                   `json:"transformation_active,omitempty"`
-	ModmailSession       *ModmailSession        `json:"modmail_session,omitempty"`
-	ModmailTranscript    *ModmailTranscriptPage `json:"modmail_transcript,omitempty"`
-	TranscriptPruned     int                    `json:"transcript_pruned,omitempty"`
-	ModmailDelivery      *ModmailDeliveryItem   `json:"modmail_delivery,omitempty"`
-	ModmailAffected      int                    `json:"modmail_affected,omitempty"`
-	SocialConsent        *SocialConsentResult   `json:"social_consent,omitempty"`
-	SocialAction         *SocialActionResult    `json:"social_action,omitempty"`
-	Relationship         *RelationshipResult    `json:"relationship,omitempty"`
-	CareerProfile        *CareerProfile         `json:"career_profile,omitempty"`
-	Career               *CareerResult          `json:"career,omitempty"`
-	Reminder             *ReminderItem          `json:"reminder,omitempty"`
-	Reminders            []ReminderItem         `json:"reminders,omitempty"`
-	ReminderAffected     int                    `json:"reminder_affected,omitempty"`
-	PersonaResponse      string                 `json:"persona_response,omitempty"`
+	Name                 string                  `json:"name"`
+	DefinitionVersion    uint64                  `json:"definition_version"`
+	Kind                 string                  `json:"kind"`
+	Duplicate            bool                    `json:"duplicate,omitempty"`
+	Daily                *DailyResult            `json:"daily,omitempty"`
+	Balance              *int64                  `json:"balance,omitempty"`
+	Transfer             *TransferResult         `json:"transfer,omitempty"`
+	Rob                  *RobResult              `json:"rob,omitempty"`
+	StockMarket          *StockMarketResult      `json:"stock_market,omitempty"`
+	CryptoMarket         *CryptoMarketResult     `json:"crypto_market,omitempty"`
+	Reward               *RewardResult           `json:"reward,omitempty"`
+	Slots                *SlotsResult            `json:"slots,omitempty"`
+	Coinflip             *CoinflipResult         `json:"coinflip,omitempty"`
+	CrateOpen            *CrateOpenResult        `json:"crate_open,omitempty"`
+	Profile              *ProfileResult          `json:"profile,omitempty"`
+	Purchase             *PurchaseResult         `json:"purchase,omitempty"`
+	MarketListings       []MarketListing         `json:"market_listings,omitempty"`
+	MarketCursor         string                  `json:"market_cursor,omitempty"`
+	MarketMore           bool                    `json:"market_more,omitempty"`
+	MarketListing        *MarketListingResult    `json:"market_listing,omitempty"`
+	MarketPurchase       *MarketPurchaseResult   `json:"market_purchase,omitempty"`
+	Refund               *RefundResult           `json:"refund,omitempty"`
+	Inventory            []InventoryItem         `json:"inventory,omitempty"`
+	Catalog              []CatalogProduct        `json:"catalog,omitempty"`
+	Experience           *ExperienceResult       `json:"experience,omitempty"`
+	ModerationCase       *ModerationCase         `json:"moderation_case,omitempty"`
+	Bank                 *BankResult             `json:"bank,omitempty"`
+	Loan                 *LoanResult             `json:"loan,omitempty"`
+	Bounty               *BountyResult           `json:"bounty,omitempty"`
+	Giveaway             *GiveawayResult         `json:"giveaway,omitempty"`
+	Upgrade              *UpgradeResult          `json:"upgrade,omitempty"`
+	Company              *CompanyResult          `json:"company,omitempty"`
+	Property             *PropertyResult         `json:"property,omitempty"`
+	MiningRig            *MiningRigResult        `json:"mining_rig,omitempty"`
+	Prestige             *PrestigeResult         `json:"prestige,omitempty"`
+	Achievements         *AchievementsResult     `json:"achievements,omitempty"`
+	Wardrobe             []WardrobeItem          `json:"wardrobe"`
+	WardrobeChange       *WardrobeResult         `json:"wardrobe_change,omitempty"`
+	WardrobePresets      []WardrobePreset        `json:"wardrobe_presets"`
+	WardrobePreset       *WardrobePresetResult   `json:"wardrobe_preset,omitempty"`
+	ActiveCollection     *ActiveCollection       `json:"active_collection,omitempty"`
+	Transformation       *Transformation         `json:"transformation,omitempty"`
+	TransformationActive bool                    `json:"transformation_active,omitempty"`
+	ModmailSession       *ModmailSession         `json:"modmail_session,omitempty"`
+	ModmailTranscript    *ModmailTranscriptPage  `json:"modmail_transcript,omitempty"`
+	TranscriptPruned     int                     `json:"transcript_pruned,omitempty"`
+	ModmailDelivery      *ModmailDeliveryItem    `json:"modmail_delivery,omitempty"`
+	ModmailAffected      int                     `json:"modmail_affected,omitempty"`
+	SuggestionDelivery   *SuggestionDeliveryItem `json:"suggestion_delivery,omitempty"`
+	SuggestionAffected   int                     `json:"suggestion_affected,omitempty"`
+	SocialConsent        *SocialConsentResult    `json:"social_consent,omitempty"`
+	SocialAction         *SocialActionResult     `json:"social_action,omitempty"`
+	Relationship         *RelationshipResult     `json:"relationship,omitempty"`
+	CareerProfile        *CareerProfile          `json:"career_profile,omitempty"`
+	Career               *CareerResult           `json:"career,omitempty"`
+	Reminder             *ReminderItem           `json:"reminder,omitempty"`
+	Reminders            []ReminderItem          `json:"reminders,omitempty"`
+	ReminderAffected     int                     `json:"reminder_affected,omitempty"`
+	PersonaResponse      string                  `json:"persona_response,omitempty"`
 }
 
 // ReminderItem is a bounded, durable scheduled message owned by a guild member.
@@ -892,6 +899,29 @@ type ModmailDeliveryItem struct {
 	ChannelID        string                 `json:"channel_id,omitempty"`
 	ChannelMessageID string                 `json:"channel_message_id,omitempty"`
 	DeliveredAt      time.Time              `json:"delivered_at,omitempty"`
+}
+
+// SuggestionDeliveryMessage is the bounded content retained for a suggestion post.
+type SuggestionDeliveryMessage struct {
+	GuildID   string    `json:"guild_id"`
+	RequestID string    `json:"request_id"`
+	UserID    string    `json:"user_id"`
+	ChannelID string    `json:"channel_id"`
+	Content   string    `json:"content,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// SuggestionDeliveryItem is a durable, guild-scoped suggestion receipt.
+type SuggestionDeliveryItem struct {
+	Message          SuggestionDeliveryMessage `json:"message"`
+	State            string                    `json:"state"`
+	Digest           string                    `json:"digest"`
+	CreatedAt        time.Time                 `json:"created_at"`
+	ExpiresAt        time.Time                 `json:"expires_at"`
+	ClaimID          string                    `json:"claim_id,omitempty"`
+	ClaimUntil       time.Time                 `json:"claim_until,omitempty"`
+	DiscordMessageID string                    `json:"discord_message_id,omitempty"`
+	DeliveredAt      time.Time                 `json:"delivered_at,omitempty"`
 }
 
 // ModmailSession is the protocol representation of privacy-minimal lifecycle state.
@@ -1275,9 +1305,12 @@ type Receipt struct {
 
 func ValidateRequest(req Request) error {
 	maxLimit := 20
-	if req.Operation == "command-execute" && (req.Command == "modmail-transcript" || req.Command == "modmail-outbox" || req.Command == "reminder") {
+	if req.Operation == "command-execute" && (req.Command == "modmail-transcript" || req.Command == "modmail-outbox" || req.Command == "suggestion-outbox" || req.Command == "reminder") {
 		maxLimit = 32
 		if req.Command == "modmail-outbox" {
+			maxLimit = 64
+		}
+		if req.Command == "suggestion-outbox" {
 			maxLimit = 64
 		}
 	}
@@ -1304,6 +1337,7 @@ func ValidateRequest(req Request) error {
 		len(req.ModerationAction) > 32 || len(req.ModerationPhase) > 16 || len(req.ModerationOutcome) > 16 || len(req.AutoModAction) > 24 || len(req.ModmailAction) > 24 ||
 		len(req.ModmailMessageID) > maxIDBytes || len(req.ModmailDirection) > 16 || len(req.ModmailContent) > 12<<10 || len(req.ModmailCursor) > maxKeyBytes ||
 		len(req.ModmailClaimID) > 64 || len(req.ModmailChannelID) > maxIDBytes || len(req.ModmailChannelMessageID) > maxIDBytes ||
+		len(req.SuggestionAction) > 16 || len(req.SuggestionMessageID) > maxIDBytes || len(req.SuggestionClaimID) > 64 || len(req.SuggestionDiscordMessageID) > maxIDBytes ||
 		len(req.SocialAction) > 16 || len(req.RelationshipAction) > 16 || len(req.CareerAction) > 16 || len(req.CareerCode) > 24 || len(req.CareerActivity) > 24 ||
 		len(req.TargetID) > maxNameBytes || len(req.Reason) > 512 || req.DurationMS < 0 ||
 		req.PurgeLimit < 0 || req.PurgeLimit > 100 ||
@@ -1356,6 +1390,15 @@ func ValidateRequest(req Request) error {
 			if len(attachment.Name) > 256 || len(attachment.URL) > 2048 {
 				return ErrInvalidFrame
 			}
+		}
+	}
+	if (req.SuggestionAction != "" || req.SuggestionMessageID != "" || req.SuggestionDelivery != nil || req.SuggestionClaimID != "" || req.SuggestionDiscordMessageID != "") && req.Operation != "command-execute" {
+		return ErrInvalidFrame
+	}
+	if req.SuggestionDelivery != nil {
+		item := req.SuggestionDelivery
+		if len(item.GuildID) > maxNameBytes || len(item.RequestID) > maxIDBytes || len(item.UserID) > maxNameBytes || len(item.ChannelID) > maxNameBytes || len(item.Content) > 6<<10 || item.CreatedAt.IsZero() {
+			return ErrInvalidFrame
 		}
 	}
 	if req.AutoModConfig != nil {
