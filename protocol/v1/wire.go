@@ -390,6 +390,7 @@ type CommandResult struct {
 	Daily                *DailyResult           `json:"daily,omitempty"`
 	Balance              *int64                 `json:"balance,omitempty"`
 	Transfer             *TransferResult        `json:"transfer,omitempty"`
+	Rob                  *RobResult             `json:"rob,omitempty"`
 	Reward               *RewardResult          `json:"reward,omitempty"`
 	Slots                *SlotsResult           `json:"slots,omitempty"`
 	CrateOpen            *CrateOpenResult       `json:"crate_open,omitempty"`
@@ -424,6 +425,19 @@ type CommandResult struct {
 	CareerProfile        *CareerProfile         `json:"career_profile,omitempty"`
 	Career               *CareerResult          `json:"career,omitempty"`
 	PersonaResponse      string                 `json:"persona_response,omitempty"`
+}
+
+// RobResult is the durable result of one guild-scoped robbery attempt.
+type RobResult struct {
+	GuildID           string    `json:"guild_id"`
+	ActorID           string    `json:"actor_id"`
+	TargetID          string    `json:"target_id"`
+	Succeeded         bool      `json:"succeeded"`
+	Amount            int64     `json:"amount"`
+	ActorBalance      int64     `json:"actor_balance"`
+	TargetBalance     int64     `json:"target_balance"`
+	AttemptedAt       time.Time `json:"attempted_at"`
+	DefinitionVersion uint64    `json:"definition_version"`
 }
 
 // SlotsResult is the committed result of one configured, guild-scoped spin.

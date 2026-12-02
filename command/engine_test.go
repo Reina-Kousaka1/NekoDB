@@ -1459,6 +1459,67 @@ func TestConcurrentCommandTransferWithOneIdempotencyKeyCreditsOnce(t *testing.T)
 	}
 }
 
+func TestConcurrentCommandRobberyWithOneIdempotencyKeyTransfersOnce(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "rob-command.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, definition := range []Definition{
+		{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 100, CooldownMS: int64(time.Hour / time.Millisecond)},
+		{Name: "rob", Version: 1, Kind: KindRob, Enabled: true, CooldownMS: int64(time.Hour / time.Millisecond), RobSuccessBPS: 10_000, RobMaxAmount: 25},
+	} {
+		if _, err := engine.PutDefinition("nekotori", "economy", definition); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "daily", GuildID: "guild", UserID: "target", IdempotencyKey: "seed-target"}); err != nil {
+		t.Fatal(err)
+	}
+	const workers = 12
+	results := make(chan Result, workers)
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			result, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "rob",
+				GuildID: "guild", UserID: "actor", RecipientID: "target", IdempotencyKey: "same-rob-request"})
+			if err != nil {
+				errs <- err
+				return
+			}
+			results <- result
+		}()
+	}
+	duplicates := 0
+	for i := 0; i < workers; i++ {
+		select {
+		case err := <-errs:
+			t.Fatalf("concurrent robbery: %v", err)
+		case result := <-results:
+			if result.Rob == nil || !result.Rob.Succeeded || result.Rob.Amount != 25 {
+				t.Fatalf("rob result=%+v", result.Rob)
+			}
+			if result.Duplicate {
+				duplicates++
+			}
+		}
+	}
+	if duplicates != workers-1 {
+		t.Fatalf("duplicate results=%d, want %d", duplicates, workers-1)
+	}
+	economyEngine, err := economy.NewScoped(store, economy.DailyConfig{Reward: 1, Cooldown: time.Millisecond}, "nekotori\x00economy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for user, want := range map[string]int64{"actor": 25, "target": 75} {
+		got, err := economyEngine.Balance("guild", user)
+		if err != nil || got != want {
+			t.Fatalf("%s balance=%d want=%d err=%v", user, got, want, err)
+		}
+	}
+}
+
 func TestVersionedWeeklyAndWorkCommandsKeepSeparateCooldowns(t *testing.T) {
 	store := openCommandStore(t, filepath.Join(t.TempDir(), "reward-commands.wal"))
 	defer store.Close()

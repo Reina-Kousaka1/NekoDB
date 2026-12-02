@@ -92,6 +92,10 @@ and compatibility references only.
   persist a transfer-history record and idempotency receipt. Concurrent sends
   serialize through the storage transaction boundary and cannot overdraw a
   wallet.
+- Configured robbery attempts are durable and guild-scoped. NekoDB uses
+  cryptographic randomness, a persistent per-actor cooldown, an atomic result
+  receipt, and paired ledger entries on success; failed attempts leave balances
+  unchanged while still consuming their cooldown.
 - Wallet and guild bank balances share one account record. Versioned bank
   commands deposit or withdraw in one transaction with durable history and
   idempotency receipts; old account records default the bank balance to zero.

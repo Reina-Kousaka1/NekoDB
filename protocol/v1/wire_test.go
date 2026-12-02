@@ -267,6 +267,21 @@ func TestWeightedRewardOutcomeResponseRoundTrip(t *testing.T) {
 	}
 }
 
+func TestRobberyResultResponseRoundTrip(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	want := RobResult{GuildID: "guild", ActorID: "actor", TargetID: "target", Succeeded: true,
+		Amount: 25, ActorBalance: 25, TargetBalance: 75, AttemptedAt: now, DefinitionVersion: 3}
+	var frame bytes.Buffer
+	if err := WriteResponse(&frame, Response{Version: Version, RequestID: "rob-request", OK: true,
+		CommandResult: &CommandResult{Name: "rob", Kind: "economy.rob.v1", Rob: &want}}); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadResponse(&frame)
+	if err != nil || decoded.CommandResult == nil || decoded.CommandResult.Rob == nil || *decoded.CommandResult.Rob != want {
+		t.Fatalf("robbery result round trip=%+v err=%v", decoded.CommandResult, err)
+	}
+}
+
 func TestModmailOutboxFieldsRoundTripAndAreBounded(t *testing.T) {
 	request := Request{Version: Version, RequestID: "outbox-1", Operation: "command-execute", Command: "modmail-outbox",
 		Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678", ModmailAction: "enqueue",

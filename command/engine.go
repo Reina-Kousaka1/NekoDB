@@ -42,6 +42,8 @@ const (
 	KindMining = "economy.mining.v1"
 	// KindCrime identifies a weighted, virtual NekoCoin crime reward.
 	KindCrime = "economy.crime.v1"
+	// KindRob identifies a guild-scoped, idempotent wallet robbery attempt.
+	KindRob = "economy.rob.v1"
 	// KindSlots identifies the compiled, wager-backed slots operation.
 	KindSlots = "economy.slots.v1"
 	// KindOpenCrates identifies an atomic inventory crate-opening operation.
@@ -131,6 +133,8 @@ type Definition struct {
 	ResponseVariants       []PersonaResponseVariant `json:"response_variants,omitempty"`
 	RewardOutcomes         []RewardOutcome          `json:"reward_outcomes,omitempty"`
 	MaxBet                 int64                    `json:"max_bet,omitempty"`
+	RobSuccessBPS          uint16                   `json:"rob_success_bps,omitempty"`
+	RobMaxAmount           int64                    `json:"rob_max_amount,omitempty"`
 	SlotSymbols            []economy.SlotSymbol     `json:"slot_symbols,omitempty"`
 	CrateID                string                   `json:"crate_id,omitempty"`
 	CrateName              string                   `json:"crate_name,omitempty"`
@@ -291,6 +295,7 @@ type Result struct {
 	Daily                *economy.DailyResult          `json:"daily,omitempty"`
 	Balance              *int64                        `json:"balance,omitempty"`
 	Transfer             *economy.TransferResult       `json:"transfer,omitempty"`
+	Rob                  *economy.RobResult            `json:"rob,omitempty"`
 	Bank                 *economy.BankResult           `json:"bank,omitempty"`
 	Reward               *economy.RewardResult         `json:"reward,omitempty"`
 	Slots                *economy.SlotsResult          `json:"slots,omitempty"`
@@ -403,6 +408,9 @@ func ValidateDefinition(definition Definition) error {
 	if definition.Kind != KindOpenCrates && (definition.CrateID != "" || definition.CrateName != "" || len(definition.CrateOutcomes) != 0) {
 		return ErrInvalid
 	}
+	if definition.Kind != KindRob && (definition.RobSuccessBPS != 0 || definition.RobMaxAmount != 0) {
+		return ErrInvalid
+	}
 	switch definition.Kind {
 	case KindDaily:
 		if definition.DailyReward <= 0 || definition.RewardAmount != 0 || len(definition.Products) != 0 || definition.CooldownMS < 1 ||
@@ -433,6 +441,13 @@ func ValidateDefinition(definition Definition) error {
 			if totalWeight > 65_535 {
 				return ErrInvalid
 			}
+		}
+	case KindRob:
+		if definition.DailyReward != 0 || definition.RewardAmount != 0 || len(definition.Products) != 0 ||
+			len(definition.RewardOutcomes) != 0 || definition.CooldownMS < 1 ||
+			definition.CooldownMS > int64((365*24*time.Hour)/time.Millisecond) ||
+			definition.RobSuccessBPS == 0 || definition.RobSuccessBPS > 10_000 || definition.RobMaxAmount <= 0 {
+			return ErrInvalid
 		}
 	case KindSlots:
 		if definition.DailyReward != 0 || definition.RewardAmount != 0 || len(definition.Products) != 0 || len(definition.RewardOutcomes) != 0 ||
@@ -1460,6 +1475,19 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		result.DefinitionVersion = transfer.DefinitionVersion
 		result.Duplicate, result.Transfer = transfer.Duplicate, &transfer
+	case KindRob:
+		if !entityID.MatchString(invocation.RecipientID) || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
+			return Result{}, ErrInvalid
+		}
+		rob, err := economyEngine.RobAttempt(invocation.GuildID, invocation.UserID, invocation.RecipientID,
+			invocation.IdempotencyKey, economy.RobConfig{Cooldown: time.Duration(definition.CooldownMS) * time.Millisecond,
+				SuccessChanceBPS: definition.RobSuccessBPS, MaxAmount: definition.RobMaxAmount,
+				DefinitionVersion: definition.Version})
+		if err != nil {
+			return Result{}, err
+		}
+		result.DefinitionVersion = rob.DefinitionVersion
+		result.Duplicate, result.Rob = rob.Duplicate, &rob
 	case KindBank:
 		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.PurchaseReference != "" ||
 			(invocation.BankAction != "deposit" && invocation.BankAction != "withdraw") ||

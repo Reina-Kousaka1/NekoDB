@@ -953,6 +953,13 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				SenderBalance: result.Transfer.SenderBalance, RecipientBalance: result.Transfer.RecipientBalance,
 				TransferredAt: result.Transfer.TransferredAt, DefinitionVersion: result.Transfer.DefinitionVersion}
 		}
+		if result.Rob != nil {
+			item := result.Rob
+			response.CommandResult.Rob = &v1.RobResult{GuildID: item.GuildID, ActorID: item.ActorID,
+				TargetID: item.TargetID, Succeeded: item.Succeeded, Amount: item.Amount,
+				ActorBalance: item.ActorBalance, TargetBalance: item.TargetBalance,
+				AttemptedAt: item.AttemptedAt, DefinitionVersion: item.DefinitionVersion}
+		}
 		if result.Bank != nil {
 			response.CommandResult.Bank = &v1.BankResult{Action: result.Bank.Action, GuildID: result.Bank.GuildID,
 				UserID: result.Bank.UserID, Amount: result.Bank.Amount, WalletBalance: result.Bank.WalletBalance,

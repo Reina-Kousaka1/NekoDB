@@ -130,6 +130,15 @@ updated. These activities have independent cooldowns. `economy.crime.v1` is a
 virtual, configured random reward: it does not target or debit another member
 and has no penalty outcome. It has no real-money conversion.
 
+The `economy.rob.v1` command kind accepts a guild member as `recipient_id`.
+Its stored definition sets `cooldown_ms`, `rob_success_bps` (1..10,000), and
+`rob_max_amount`. NekoDB chooses the result with `crypto/rand` and atomically
+records the attempt and cooldown. A successful attempt transfers at most the
+target's current wallet balance and configured cap; a failed attempt changes
+no wallet balance. Either result is durable and idempotent. Only successful
+transfers append the paired wallet-ledger entries. Robbery is a fictional
+NekoCoin mechanic, has no real-world value, and cannot create negative balances.
+
 Sorted-set operations derive their persistent identity from the authenticated
 application certificate, authorized namespace, guild ID, and set key. Clients
 cannot select another application's storage scope. `sorted-set-read` supports
