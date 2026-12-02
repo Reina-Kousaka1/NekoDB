@@ -63,6 +63,7 @@ type Request struct {
 	CompanyName             string                  `json:"company_name,omitempty"`
 	PropertyAction          string                  `json:"property_action,omitempty"`
 	MiningRigAction         string                  `json:"mining_rig_action,omitempty"`
+	PrestigeAction          string                  `json:"prestige_action,omitempty"`
 	Amount                  int64                   `json:"amount,omitempty"`
 	ExpectedCounter         *int64                  `json:"expected_counter,omitempty"`
 	ExpectedCounterExists   *bool                   `json:"expected_counter_exists,omitempty"`
@@ -461,6 +462,7 @@ type CommandResult struct {
 	Company              *CompanyResult         `json:"company,omitempty"`
 	Property             *PropertyResult        `json:"property,omitempty"`
 	MiningRig            *MiningRigResult       `json:"mining_rig,omitempty"`
+	Prestige             *PrestigeResult        `json:"prestige,omitempty"`
 	Wardrobe             []WardrobeItem         `json:"wardrobe"`
 	WardrobeChange       *WardrobeResult        `json:"wardrobe_change,omitempty"`
 	WardrobePresets      []WardrobePreset       `json:"wardrobe_presets"`
@@ -544,6 +546,17 @@ type MiningRigResult struct {
 	PurchasedAt       time.Time `json:"purchased_at"`
 	LastMinedAt       time.Time `json:"last_mined_at,omitempty"`
 	DefinitionVersion uint64    `json:"definition_version,omitempty"`
+}
+
+// PrestigeResult describes a guild-scoped XP reset after a level threshold.
+type PrestigeResult struct {
+	GuildID            string    `json:"guild_id"`
+	UserID             string    `json:"user_id"`
+	PreviousExperience int64     `json:"previous_experience"`
+	PreviousLevel      uint64    `json:"previous_level"`
+	Prestige           uint64    `json:"prestige"`
+	ClaimedAt          time.Time `json:"claimed_at"`
+	DefinitionVersion  uint64    `json:"definition_version"`
 }
 
 // RobResult is the durable result of one guild-scoped robbery attempt.
@@ -913,6 +926,7 @@ type ProfileResult struct {
 	DailyStreak    uint64    `json:"daily_streak"`
 	Experience     int64     `json:"experience"`
 	Level          uint64    `json:"level"`
+	Prestige       uint64    `json:"prestige"`
 	LastDailyClaim time.Time `json:"last_daily_claim,omitempty"`
 }
 
@@ -1142,7 +1156,7 @@ func ValidateRequest(req Request) error {
 		len(req.ItemID) > 32 || len(req.ListingID) > maxIDBytes || len(req.MarketplaceCursor) > maxIDBytes || len(req.MarketplaceAction) > 16 ||
 		len(req.StockAction) > 16 || len(req.LoanAction) > 8 || len(req.BountyAction) > 8 || len(req.BountyID) > 16 ||
 		len(req.BountyDescription) > 1024 || req.Quantity < 0 || len(req.UpgradeAction) > 8 ||
-		len(req.CompanyAction) > 16 || len(req.CompanyName) > 256 || len(req.PropertyAction) > 16 || len(req.MiningRigAction) > 16 ||
+		len(req.CompanyAction) > 16 || len(req.CompanyName) > 256 || len(req.PropertyAction) > 16 || len(req.MiningRigAction) > 16 || len(req.PrestigeAction) > 16 ||
 		len(req.Slot) > 16 || len(req.PresetAction) > 8 || len(req.PresetName) > 24 || len(req.DataTypeAction) > 16 ||
 		len(req.Member) > 192 || len(req.BankAction) > 8 ||
 		req.Limit < 0 || req.Limit > maxLimit ||
@@ -1168,6 +1182,9 @@ func ValidateRequest(req Request) error {
 		return ErrInvalidFrame
 	}
 	if req.MiningRigAction != "" && req.Operation != "command-execute" {
+		return ErrInvalidFrame
+	}
+	if req.PrestigeAction != "" && req.Operation != "command-execute" {
 		return ErrInvalidFrame
 	}
 	if (req.CompanyAction != "" || req.CompanyName != "" || req.PropertyAction != "") && req.Operation != "command-execute" {

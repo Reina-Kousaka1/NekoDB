@@ -1239,6 +1239,51 @@ func TestConfiguredExperienceCommandAwardsIdempotentlyAndReportsProfile(t *testi
 	}
 }
 
+func TestPrestigeCommandResetsGuildXPOnceWithoutChangingCareerOrWallet(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "prestige-command.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.PutDefinition("nekotori", "economy", Definition{Name: "prestige", Version: 1,
+		Kind: KindPrestige, Enabled: true, PrestigeRequiredLevel: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.PutDefinition("nekotori", "economy", Definition{Name: "experience", Version: 1,
+		Kind: KindExperience, Enabled: true, RewardAmount: 100, CooldownMS: 60_000}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.PutDefinition("nekotori", "economy", Definition{Name: "profile", Version: 1,
+		Kind: KindProfile, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	base := Invocation{ApplicationID: "nekotori", Namespace: "economy", GuildID: "guild", UserID: "member"}
+	if _, err := engine.Execute(Invocation{ApplicationID: base.ApplicationID, Namespace: base.Namespace,
+		Name: "experience", GuildID: base.GuildID, UserID: base.UserID, IdempotencyKey: "xp"}); err != nil {
+		t.Fatal(err)
+	}
+	base.Name, base.PrestigeAction, base.IdempotencyKey = "prestige", "claim", "claim-1"
+	first, err := engine.Execute(base)
+	if err != nil || first.Prestige == nil || first.Prestige.Prestige != 1 || first.Prestige.PreviousLevel != 2 {
+		t.Fatalf("prestige result=%+v err=%v", first, err)
+	}
+	replay, err := engine.Execute(base)
+	if err != nil || !replay.Duplicate || replay.Prestige == nil || replay.Prestige.Prestige != 1 {
+		t.Fatalf("prestige replay=%+v err=%v", replay, err)
+	}
+	profile, err := engine.Execute(Invocation{ApplicationID: base.ApplicationID, Namespace: base.Namespace,
+		Name: "profile", GuildID: base.GuildID, UserID: base.UserID})
+	if err != nil || profile.Profile == nil || profile.Profile.Experience != 0 || profile.Profile.Prestige != 1 || profile.Profile.Balance != 0 {
+		t.Fatalf("post-prestige profile=%+v err=%v", profile, err)
+	}
+	wrongGuild, err := engine.Execute(Invocation{ApplicationID: base.ApplicationID, Namespace: base.Namespace,
+		Name: "prestige", GuildID: "guild-2", UserID: base.UserID, PrestigeAction: "claim", IdempotencyKey: "claim-2"})
+	if !errors.Is(err, economy.ErrPrestigeLevel) || wrongGuild.Prestige != nil {
+		t.Fatalf("wrong-guild prestige=%+v err=%v", wrongGuild, err)
+	}
+}
+
 func TestConfiguredCareerCommandIsGuildScopedAtomicAndIdempotent(t *testing.T) {
 	store := openCommandStore(t, filepath.Join(t.TempDir(), "career-command.wal"))
 	defer store.Close()

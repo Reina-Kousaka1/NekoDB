@@ -579,6 +579,7 @@ func run(args []string, out io.Writer) error {
 		dailyReward := flags.Int64("daily-reward", 0, "daily reward amount")
 		rewardAmount := flags.Int64("reward-amount", 0, "weekly or work reward amount")
 		cooldownMS := flags.Int64("cooldown-ms", 0, "rolling reward cooldown in milliseconds")
+		prestigeRequiredLevel := flags.Uint64("prestige-required-level", 0, "minimum level required for a guild-scoped prestige claim")
 		productsFile := flags.String("products-file", "", "strict purchase, marketplace, or wardrobe definition JSON (maximum 8 KiB)")
 		transformationsFile := flags.String("transformations-file", "", "strict cosmetic transformation variants JSON (maximum 8 KiB)")
 		responsesFile := flags.String("responses-file", "", "strict persona response variants JSON (maximum 8 KiB)")
@@ -613,7 +614,7 @@ func run(args []string, out io.Writer) error {
 		}
 		definition := command.Definition{Name: *name, Version: *version, Kind: *kind, Enabled: *enabled,
 			DailyReward: *dailyReward, RewardAmount: *rewardAmount, CooldownMS: *cooldownMS, Products: products,
-			Transformations: transformations, ResponseVariants: responses}
+			Transformations: transformations, ResponseVariants: responses, PrestigeRequiredLevel: *prestigeRequiredLevel}
 		duplicate, registerErr := engine.PutDefinition(*applicationID, *namespace, definition)
 		closeErr := store.Close()
 		if registerErr != nil || closeErr != nil {

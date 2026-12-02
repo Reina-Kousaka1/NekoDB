@@ -52,6 +52,10 @@ market with bounded UTC-day price changes, guild-specific quotes, atomic buys
 and sells, share positions, wallet ledger entries, and durable idempotency.
 It is a fictional simulation, not real securities or cryptocurrency; details
 are in [`docs/network-protocol-v1.md`](docs/network-protocol-v1.md).
+The `economy.prestige.v1` command can reset guild-scoped profile XP after a
+configured level threshold. It increments a durable prestige count atomically
+with the reset and idempotency receipt; career progress and NekoCoins are not
+changed.
 It can also serve bounded, weighted persona response pools from versioned
 definitions, allowing copy updates without recompiling clients.
 Operators can register a strict JSON response pool with

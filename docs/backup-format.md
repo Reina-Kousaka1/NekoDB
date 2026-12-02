@@ -30,8 +30,8 @@ requires a higher version. Only the compiled `economy.daily.v1`,
 `economy.weekly.v1`, `economy.work.v1`, `economy.profile.v1`,
 `economy.balance.v1`, `economy.transfer.v1`, `economy.purchase.v1`,
 `economy.inventory.v1`, `economy.refund.v1`, `economy.experience.v1`,
-`economy.bank.v1`, `boutique.wardrobe.v1`, `persona.transformation.v1`, and
-`persona.response.v1` kinds are accepted. Purchase catalogs and wardrobe
+`economy.bank.v1`, `boutique.wardrobe.v1`, `persona.transformation.v1`,
+`persona.response.v1`, and `economy.prestige.v1` kinds are accepted. Purchase catalogs and wardrobe
 item/slot allowlists are supplied as strict JSON through `--products-file`;
 transformation variants use `--transformations-file`, and persona response
 variants use `--responses-file`. These inputs are limited to 8 KiB and reject
@@ -56,6 +56,10 @@ nekodb-admin command --store ./data/nekodb.wal --application nekotori-local \
 
 nekodb-admin command --store ./data/nekodb.wal --application nekotori-local \
   --namespace nekotori --name bank --version 1 --kind economy.bank.v1
+
+nekodb-admin command --store ./data/nekodb.wal --application nekotori-local \
+  --namespace nekotori --name prestige --version 1 --kind economy.prestige.v1 \
+  --prestige-required-level 10 --enabled=false
 ```
 
 For coordinated setup, prepare the same definitions as one strict JSON array and

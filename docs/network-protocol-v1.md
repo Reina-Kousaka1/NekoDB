@@ -363,6 +363,15 @@ cooldown is rejected. Levels start at 1 and follow
 `100 * current_level²` XP. Profiles read XP and level consistently with the
 wallet and daily streak.
 
+The `economy.prestige.v1` definition configures `prestige_required_level`
+(2 through 1,000,000). `command-execute` uses `prestige_action: "claim"` and
+requires an idempotency key. A claim is accepted only when the member's global
+guild XP reaches the configured level, then atomically resets that XP to zero,
+increments the guild-scoped prestige count, and writes history plus a durable
+receipt. A replay returns the original result. It never credits NekoCoins or
+changes the separate career-progress records. The existing XP-award cooldown
+timestamp remains in place across a prestige reset.
+
 An `economy.purchase.v1` definition also serves a read-only catalog view when
 executed without an item ID or idempotency key. The returned products are
 sorted by stable item ID and come from the exact versioned definition used to

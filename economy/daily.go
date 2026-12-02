@@ -33,6 +33,7 @@ var (
 	ErrItemEquipped     = errors.New("economy item is equipped")
 	ErrLoanOutstanding  = errors.New("economy loan already outstanding")
 	ErrLoanNoDebt       = errors.New("economy loan debt is unavailable")
+	ErrPrestigeLevel    = errors.New("economy prestige level requirement is not met")
 )
 
 const maxCooldown = 365 * 24 * time.Hour
@@ -156,7 +157,27 @@ type Profile struct {
 	DailyStreak    uint64    `json:"daily_streak"`
 	Experience     int64     `json:"experience"`
 	Level          uint64    `json:"level"`
+	Prestige       uint64    `json:"prestige"`
 	LastDailyClaim time.Time `json:"last_daily_claim,omitempty"`
+}
+
+// PrestigeResult is the durable result of resetting guild-scoped XP after
+// reaching a configured level. Prestige never changes NekoCoins.
+type PrestigeResult struct {
+	GuildID            string    `json:"guild_id"`
+	UserID             string    `json:"user_id"`
+	PreviousExperience int64     `json:"previous_experience"`
+	PreviousLevel      uint64    `json:"previous_level"`
+	Prestige           uint64    `json:"prestige"`
+	ClaimedAt          time.Time `json:"claimed_at"`
+	DefinitionVersion  uint64    `json:"definition_version"`
+	Duplicate          bool      `json:"-"`
+}
+
+// PrestigeConfig sets the minimum level required for a prestige claim.
+type PrestigeConfig struct {
+	RequiredLevel     uint64
+	DefinitionVersion uint64
 }
 
 // ExperienceResult records one committed guild-scoped experience award.
@@ -273,6 +294,7 @@ type account struct {
 	LastDailyMS      int64  `json:"last_daily_ms"`
 	DailyStreak      uint64 `json:"daily_streak"`
 	Experience       int64  `json:"experience,omitempty"`
+	Prestige         uint64 `json:"prestige,omitempty"`
 	LastExperienceMS int64  `json:"last_experience_ms,omitempty"`
 }
 
@@ -319,6 +341,11 @@ type refundedPurchase struct {
 type persistedExperience struct {
 	Fingerprint string           `json:"fingerprint"`
 	Result      ExperienceResult `json:"result"`
+}
+
+type persistedPrestige struct {
+	Fingerprint string         `json:"fingerprint"`
+	Result      PrestigeResult `json:"result"`
 }
 
 type inventoryRecord struct {
@@ -736,6 +763,89 @@ func ExperienceLevel(total int64) uint64 {
 	return low + 1
 }
 
+// ClaimPrestige resets a member's guild-scoped XP after they reach the
+// configured level. The XP reset, prestige count, history, and idempotency
+// receipt are committed atomically. Career progress and NekoCoins are stored
+// separately and are not changed.
+func (e *Engine) ClaimPrestige(guildID, userID, requestID string, config PrestigeConfig) (PrestigeResult, error) {
+	if e == nil || e.store == nil || !safeID.MatchString(guildID) || !safeID.MatchString(userID) ||
+		!safeID.MatchString(requestID) || config.RequiredLevel < 2 || config.RequiredLevel > 1_000_000 ||
+		config.DefinitionVersion == 0 {
+		return PrestigeResult{}, ErrInvalidRequest
+	}
+	threshold := int64(100 * (config.RequiredLevel - 1) * (config.RequiredLevel - 1))
+	txID := "prestige:" + hashID(e.scope+"\x00"+guildID+"\x00"+userID+"\x00"+requestID)
+	fingerprint := requestFingerprintScoped(e.scope, guildID, userID,
+		fmt.Sprintf("prestige:v1:%d:%d", config.RequiredLevel, config.DefinitionVersion))
+	accountKey := e.key("account:" + guildID + ":" + userID)
+	receiptKey := e.key("prestige-receipt:" + hashID(txID))
+	historyKey := e.key("prestige-history:" + hashID(txID))
+	now := e.now().UTC().Truncate(time.Millisecond)
+	if now.UnixMilli() <= 0 {
+		return PrestigeResult{}, ErrInvalidRequest
+	}
+	var result PrestigeResult
+	receipt, err := e.store.Transact(txID, fingerprint, func(tx storage.ReadTx) ([]storage.Mutation, error) {
+		var current account
+		if encoded, ok := tx.Get(accountKey); ok {
+			if json.Unmarshal(encoded, &current) != nil || invalidAccount(current) {
+				return nil, storage.ErrCorrupt
+			}
+		}
+		level := ExperienceLevel(current.Experience)
+		if level < config.RequiredLevel || current.Experience < threshold {
+			return nil, ErrPrestigeLevel
+		}
+		if current.Prestige == math.MaxUint64 {
+			return nil, ErrOverflow
+		}
+		result = PrestigeResult{GuildID: guildID, UserID: userID, PreviousExperience: current.Experience,
+			PreviousLevel: level, Prestige: current.Prestige + 1, ClaimedAt: now,
+			DefinitionVersion: config.DefinitionVersion}
+		current.Experience = 0
+		current.Prestige = result.Prestige
+		accountBytes, marshalErr := json.Marshal(current)
+		if marshalErr != nil {
+			return nil, storage.ErrCorrupt
+		}
+		receiptBytes, marshalErr := json.Marshal(persistedPrestige{Fingerprint: fingerprint, Result: result})
+		if marshalErr != nil {
+			return nil, storage.ErrCorrupt
+		}
+		historyBytes, marshalErr := json.Marshal(result)
+		if marshalErr != nil {
+			return nil, storage.ErrCorrupt
+		}
+		return []storage.Mutation{{Key: accountKey, Value: accountBytes},
+			{Key: receiptKey, Value: receiptBytes}, {Key: historyKey, Value: historyBytes}}, nil
+	})
+	if errors.Is(err, storage.ErrIdempotencyConflict) {
+		return PrestigeResult{}, ErrIdempotency
+	}
+	if errors.Is(err, ErrPrestigeLevel) {
+		return PrestigeResult{}, ErrPrestigeLevel
+	}
+	if err != nil {
+		return PrestigeResult{}, err
+	}
+	if receipt.Duplicate {
+		encoded, ok, readErr := e.store.Get(receiptKey)
+		if readErr != nil {
+			return PrestigeResult{}, readErr
+		}
+		if !ok {
+			return PrestigeResult{}, storage.ErrCorrupt
+		}
+		var prior persistedPrestige
+		if json.Unmarshal(encoded, &prior) != nil || prior.Fingerprint != fingerprint {
+			return PrestigeResult{}, storage.ErrCorrupt
+		}
+		prior.Result.Duplicate = true
+		return prior.Result, nil
+	}
+	return result, nil
+}
+
 // Balance returns the guild-scoped current balance.
 func (e *Engine) Balance(guildID, userID string) (int64, error) {
 	if e == nil || e.store == nil || !safeID.MatchString(guildID) || !safeID.MatchString(userID) {
@@ -774,6 +884,7 @@ func (e *Engine) GetProfile(guildID, userID string) (Profile, error) {
 		profile.DailyStreak = current.DailyStreak
 		profile.Experience = current.Experience
 		profile.Level = ExperienceLevel(current.Experience)
+		profile.Prestige = current.Prestige
 		if current.LastDailyMS > 0 {
 			profile.LastDailyClaim = time.UnixMilli(current.LastDailyMS).UTC()
 		}
@@ -1566,8 +1677,7 @@ func invalidAccount(value account) bool {
 	return value.Balance < 0 || value.BankBalance < 0 || value.LoanBalance < 0 || value.LastDailyMS < 0 || value.Experience < 0 || value.LastExperienceMS < 0 ||
 		(value.LastDailyMS == 0 && value.DailyStreak != 0) ||
 		(value.LastDailyMS > 0 && value.DailyStreak == 0) ||
-		(value.LastExperienceMS == 0 && value.Experience > 0) ||
-		(value.LastExperienceMS > 0 && value.Experience == 0)
+		(value.LastExperienceMS == 0 && value.Experience > 0)
 }
 
 // MoveBank atomically deposits from the wallet or withdraws from the bank.

@@ -80,6 +80,8 @@ const (
 	KindProperty = "economy.property.v1"
 	// KindMiningRig identifies a guild-scoped virtual mining simulator.
 	KindMiningRig = "economy.mining-rig.v1"
+	// KindPrestige identifies a guild-scoped, idempotent XP-reset operation.
+	KindPrestige = "economy.prestige.v1"
 	// KindModerationCase identifies an immutable guild-scoped case record.
 	KindModerationCase = "moderation.case.v1"
 	// KindRefund identifies an idempotent reversal of a user's own purchase.
@@ -168,6 +170,7 @@ type Definition struct {
 	MiningRigPowerCost     int64                     `json:"mining_rig_power_cost,omitempty"`
 	MiningRigAssetID       string                    `json:"mining_rig_asset_id,omitempty"`
 	MiningRigUnits         int64                     `json:"mining_rig_units,omitempty"`
+	PrestigeRequiredLevel  uint64                    `json:"prestige_required_level,omitempty"`
 	StockAssets            []economy.StockDefinition `json:"stock_assets,omitempty"`
 	SlotSymbols            []economy.SlotSymbol      `json:"slot_symbols,omitempty"`
 	CrateID                string                    `json:"crate_id,omitempty"`
@@ -288,6 +291,7 @@ type Invocation struct {
 	CompanyName             string
 	PropertyAction          string
 	MiningRigAction         string
+	PrestigeAction          string
 	Quantity                int64
 	Slot                    string
 	PresetAction            string
@@ -348,6 +352,7 @@ type Result struct {
 	Company              *economy.CompanyResult        `json:"company,omitempty"`
 	Property             *economy.PropertyResult       `json:"property,omitempty"`
 	MiningRig            *economy.MiningRigResult      `json:"mining_rig,omitempty"`
+	Prestige             *economy.PrestigeResult       `json:"prestige,omitempty"`
 	Reward               *economy.RewardResult         `json:"reward,omitempty"`
 	Slots                *economy.SlotsResult          `json:"slots,omitempty"`
 	CrateOpen            *economy.OpenCratesResult     `json:"crate_open,omitempty"`
@@ -487,6 +492,9 @@ func ValidateDefinition(definition Definition) error {
 		definition.MiningRigAssetID != "" || definition.MiningRigUnits != 0) {
 		return ErrInvalid
 	}
+	if definition.Kind != KindPrestige && definition.PrestigeRequiredLevel != 0 {
+		return ErrInvalid
+	}
 	switch definition.Kind {
 	case KindDaily:
 		if definition.DailyReward <= 0 || definition.RewardAmount != 0 || len(definition.Products) != 0 || definition.CooldownMS < 1 ||
@@ -570,6 +578,11 @@ func ValidateDefinition(definition Definition) error {
 			len(definition.Products) != 0 || definition.MiningRigPurchaseCost <= 0 || definition.MiningRigPurchaseCost > 1_000_000_000 ||
 			definition.MiningRigPowerCost <= 0 || definition.MiningRigPowerCost > 1_000_000_000 ||
 			!productID.MatchString(definition.MiningRigAssetID) || definition.MiningRigUnits <= 0 || definition.MiningRigUnits > 1_000_000_000 {
+			return ErrInvalid
+		}
+	case KindPrestige:
+		if definition.Name != "prestige" || definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 ||
+			len(definition.Products) != 0 || definition.PrestigeRequiredLevel < 2 || definition.PrestigeRequiredLevel > 1_000_000 {
 			return ErrInvalid
 		}
 	case KindSlots:
@@ -1159,6 +1172,9 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindMiningRig && invocation.MiningRigAction != "" {
+		return Result{}, ErrInvalid
+	}
+	if definition.Kind != KindPrestige && invocation.PrestigeAction != "" {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindPersonaResponse && (invocation.ResponseContext != "" || invocation.ResponseLocale != "" || invocation.SelectionKey != "") {
@@ -1784,6 +1800,20 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		result.DefinitionVersion = definition.Version
 		result.Duplicate, result.MiningRig = item.Duplicate, &item
+	case KindPrestige:
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.BankAction != "" ||
+			invocation.PurchaseReference != "" || invocation.UpgradeAction != "" || invocation.StockAction != "" ||
+			invocation.LoanAction != "" || invocation.BountyAction != "" || invocation.BountyID != "" ||
+			invocation.BountyDescription != "" || invocation.PrestigeAction != "claim" || invocation.IdempotencyKey == "" {
+			return Result{}, ErrInvalid
+		}
+		prestige, prestigeErr := economyEngine.ClaimPrestige(invocation.GuildID, invocation.UserID, invocation.IdempotencyKey,
+			economy.PrestigeConfig{RequiredLevel: definition.PrestigeRequiredLevel, DefinitionVersion: definition.Version})
+		if prestigeErr != nil {
+			return Result{}, prestigeErr
+		}
+		result.DefinitionVersion = definition.Version
+		result.Duplicate, result.Prestige = prestige.Duplicate, &prestige
 	case KindModerationCase:
 		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
 			return Result{}, ErrInvalid

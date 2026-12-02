@@ -995,6 +995,73 @@ func TestExperienceLevelUsesStableThresholds(t *testing.T) {
 	}
 }
 
+func TestPrestigeClaimIsAtomicIdempotentAndGuildScoped(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "prestige.wal")
+	store, engine := openTestEngine(t, path, &now)
+	defer func() {
+		_ = store.Close()
+	}()
+	config := PrestigeConfig{RequiredLevel: 2, DefinitionVersion: 1}
+	if _, err := engine.ClaimPrestige("guild", "user", "too-early", config); !errors.Is(err, ErrPrestigeLevel) {
+		t.Fatalf("claim below threshold err=%v", err)
+	}
+	if _, err := engine.AwardExperience("guild", "user", "xp", RewardConfig{Amount: 100, Cooldown: time.Minute, DefinitionVersion: 1}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := engine.ClaimPrestige("guild", "user", "claim", config)
+	if err != nil || first.Duplicate || first.PreviousLevel != 2 || first.PreviousExperience != 100 || first.Prestige != 1 {
+		t.Fatalf("first claim=%+v err=%v", first, err)
+	}
+	replay, err := engine.ClaimPrestige("guild", "user", "claim", config)
+	if err != nil || !replay.Duplicate || replay.Prestige != 1 || replay.PreviousExperience != 100 {
+		t.Fatalf("replay=%+v err=%v", replay, err)
+	}
+	profile, err := engine.GetProfile("guild", "user")
+	if err != nil || profile.Experience != 0 || profile.Level != 1 || profile.Prestige != 1 {
+		t.Fatalf("profile after prestige=%+v err=%v", profile, err)
+	}
+	otherGuild, err := engine.GetProfile("other-guild", "user")
+	if err != nil || otherGuild.Prestige != 0 {
+		t.Fatalf("other guild profile=%+v err=%v", otherGuild, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, engine = openTestEngine(t, path, &now)
+	profile, err = engine.GetProfile("guild", "user")
+	if err != nil || profile.Prestige != 1 || profile.Experience != 0 {
+		t.Fatalf("reopened profile=%+v err=%v", profile, err)
+	}
+}
+
+func TestConcurrentPrestigeReplayDoesNotIncrementTwice(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "concurrent-prestige.wal"), &now)
+	defer store.Close()
+	if _, err := engine.AwardExperience("guild", "user", "xp", RewardConfig{Amount: 100, Cooldown: time.Minute, DefinitionVersion: 1}); err != nil {
+		t.Fatal(err)
+	}
+	const callers = 16
+	var wg sync.WaitGroup
+	var success atomic.Int64
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			result, err := engine.ClaimPrestige("guild", "user", "same-claim", PrestigeConfig{RequiredLevel: 2, DefinitionVersion: 1})
+			if err == nil && result.Prestige == 1 {
+				success.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	profile, err := engine.GetProfile("guild", "user")
+	if err != nil || profile.Prestige != 1 || profile.Experience != 0 || success.Load() != callers {
+		t.Fatalf("profile=%+v successful callers=%d err=%v", profile, success.Load(), err)
+	}
+}
+
 func TestConcurrentExperienceRetryCommitsOnce(t *testing.T) {
 	now := time.Date(2026, 11, 28, 13, 0, 0, 0, time.UTC)
 	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "experience-concurrent.wal"), &now)

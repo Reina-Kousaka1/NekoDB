@@ -424,6 +424,24 @@ func TestMiningRigCommandFieldsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestPrestigeCommandRequestIsBoundedToCommandExecution(t *testing.T) {
+	request := Request{Version: Version, RequestID: "prestige-request", Operation: "command-execute", Command: "prestige",
+		Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678",
+		PrestigeAction: "claim", IdempotencyKey: "prestige-claim-1"}
+	var frame bytes.Buffer
+	if err := WriteRequest(&frame, request); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadRequest(&frame)
+	if err != nil || decoded.PrestigeAction != "claim" {
+		t.Fatalf("prestige request=%+v err=%v", decoded, err)
+	}
+	request.Operation = "health"
+	if err := ValidateRequest(request); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("prestige fields on non-command operation err=%v", err)
+	}
+}
+
 func TestMarketplaceRequestAndResponseRoundTripAndBounds(t *testing.T) {
 	request := Request{Version: Version, RequestID: "market-buy", Operation: "command-execute", Command: "market",
 		Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678",
