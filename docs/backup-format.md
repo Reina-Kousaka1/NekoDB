@@ -116,7 +116,7 @@ and the purchase receipt stores the exact charged price.
 Omit `stock_limit` or set it to zero for unlimited stock; positive limits are
 guild-scoped and capped at 1,000,000,000. Stock counters and purchase receipts
 are stored in the encrypted WAL and included in standalone backups. Names are
-restricted plain text and prices are positive integer Royal Ribbons. Register
+restricted plain text and prices are positive integer NekoCoins. Register
 an `economy.inventory.v1` definition separately to enable inventory reads.
 Experience definitions award fixed integer XP and require a cooldown of at
 least 60,000 milliseconds. The Neko-Tori local throttle is one minute; choose

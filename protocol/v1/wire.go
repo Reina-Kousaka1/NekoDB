@@ -44,6 +44,7 @@ type Request struct {
 	ListingID               string                  `json:"listing_id,omitempty"`
 	MarketplaceCursor       string                  `json:"marketplace_cursor,omitempty"`
 	MarketplaceAction       string                  `json:"marketplace_action,omitempty"`
+	StockAction             string                  `json:"stock_action,omitempty"`
 	Quantity                int64                   `json:"quantity,omitempty"`
 	Slot                    string                  `json:"slot,omitempty"`
 	PresetAction            string                  `json:"preset_action,omitempty"`
@@ -160,6 +161,8 @@ type EconomyLedgerEntry struct {
 	WalletBalance  int64     `json:"wallet_balance"`
 	BankBalance    int64     `json:"bank_balance"`
 	CounterpartyID string    `json:"counterparty_id,omitempty"`
+	AssetID        string    `json:"asset_id,omitempty"`
+	Shares         int64     `json:"shares,omitempty"`
 	ActorID        string    `json:"actor_id,omitempty"`
 	Reason         string    `json:"reason,omitempty"`
 	Reference      string    `json:"reference"`
@@ -183,11 +186,14 @@ type CommandDefinition struct {
 	RewardAmount           int64                    `json:"reward_amount,omitempty"`
 	CooldownMS             int64                    `json:"cooldown_ms,omitempty"`
 	MaxBet                 int64                    `json:"max_bet,omitempty"`
+	RobSuccessBPS          uint16                   `json:"rob_success_bps,omitempty"`
+	RobMaxAmount           int64                    `json:"rob_max_amount,omitempty"`
 	SlotSymbols            []SlotSymbol             `json:"slot_symbols,omitempty"`
 	CrateID                string                   `json:"crate_id,omitempty"`
 	CrateName              string                   `json:"crate_name,omitempty"`
 	CrateOutcomes          []CrateOutcome           `json:"crate_outcomes,omitempty"`
 	Products               []CatalogProduct         `json:"products,omitempty"`
+	StockAssets            []StockDefinition        `json:"stock_assets,omitempty"`
 	Rotation               *CatalogRotation         `json:"rotation,omitempty"`
 	CalendarCommand        string                   `json:"calendar_command,omitempty"`
 	Calendar               *FashionCalendar         `json:"calendar,omitempty"`
@@ -213,6 +219,16 @@ type CrateOutcome struct {
 	Name   string `json:"name"`
 	Count  int64  `json:"count"`
 	Weight uint16 `json:"weight"`
+}
+
+// StockDefinition configures one bounded virtual NekoCoin market asset.
+type StockDefinition struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	InitialPrice    int64  `json:"initial_price"`
+	MinimumPrice    int64  `json:"minimum_price"`
+	MaximumPrice    int64  `json:"maximum_price"`
+	MaxDailyMoveBPS int64  `json:"max_daily_move_bps"`
 }
 
 // CatalogRotation selects a stable, weighted subset of a purchase catalog for
@@ -391,6 +407,7 @@ type CommandResult struct {
 	Balance              *int64                 `json:"balance,omitempty"`
 	Transfer             *TransferResult        `json:"transfer,omitempty"`
 	Rob                  *RobResult             `json:"rob,omitempty"`
+	StockMarket          *StockMarketResult     `json:"stock_market,omitempty"`
 	Reward               *RewardResult          `json:"reward,omitempty"`
 	Slots                *SlotsResult           `json:"slots,omitempty"`
 	CrateOpen            *CrateOpenResult       `json:"crate_open,omitempty"`
@@ -438,6 +455,38 @@ type RobResult struct {
 	TargetBalance     int64     `json:"target_balance"`
 	AttemptedAt       time.Time `json:"attempted_at"`
 	DefinitionVersion uint64    `json:"definition_version"`
+}
+
+// StockMarketResult is the bounded output of one virtual market operation.
+type StockMarketResult struct {
+	Action            string          `json:"action"`
+	GuildID           string          `json:"guild_id"`
+	UserID            string          `json:"user_id"`
+	AssetID           string          `json:"asset_id,omitempty"`
+	Shares            int64           `json:"shares,omitempty"`
+	UnitPrice         int64           `json:"unit_price,omitempty"`
+	Total             int64           `json:"total,omitempty"`
+	Balance           int64           `json:"balance,omitempty"`
+	Position          int64           `json:"position,omitempty"`
+	Quotes            []StockQuote    `json:"quotes,omitempty"`
+	Portfolio         []StockPosition `json:"portfolio,omitempty"`
+	TransactedAt      time.Time       `json:"transacted_at"`
+	DefinitionVersion uint64          `json:"definition_version,omitempty"`
+}
+
+type StockQuote struct {
+	AssetID string    `json:"asset_id"`
+	Name    string    `json:"name"`
+	Price   int64     `json:"price"`
+	AsOf    time.Time `json:"as_of"`
+	Change  int64     `json:"change"`
+	GuildID string    `json:"guild_id"`
+}
+
+type StockPosition struct {
+	AssetID string `json:"asset_id"`
+	Name    string `json:"name"`
+	Shares  int64  `json:"shares"`
 }
 
 // SlotsResult is the committed result of one configured, guild-scoped spin.
@@ -955,7 +1004,8 @@ func ValidateRequest(req Request) error {
 		req.Operation == "" || len(req.Operation) > 32 || len(req.Command) > 32 || len(req.ResponseContext) > 32 || len(req.ResponseLocale) > 35 || len(req.TargetApplicationID) > maxNameBytes || len(req.Namespace) > maxNameBytes ||
 		len(req.Key) > maxKeyBytes || len(req.GuildID) > maxNameBytes || len(req.UserID) > maxNameBytes || len(req.ActorID) > maxNameBytes ||
 		len(req.RecipientID) > maxNameBytes ||
-		len(req.ItemID) > 32 || len(req.ListingID) > maxIDBytes || len(req.MarketplaceCursor) > maxIDBytes || len(req.MarketplaceAction) > 16 || req.Quantity < 0 ||
+		len(req.ItemID) > 32 || len(req.ListingID) > maxIDBytes || len(req.MarketplaceCursor) > maxIDBytes || len(req.MarketplaceAction) > 16 ||
+		len(req.StockAction) > 16 || req.Quantity < 0 ||
 		len(req.Slot) > 16 || len(req.PresetAction) > 8 || len(req.PresetName) > 24 || len(req.DataTypeAction) > 16 ||
 		len(req.Member) > 192 || len(req.BankAction) > 8 ||
 		req.Limit < 0 || req.Limit > maxLimit ||
@@ -966,6 +1016,9 @@ func ValidateRequest(req Request) error {
 		len(req.TargetID) > maxNameBytes || len(req.Reason) > 512 || req.DurationMS < 0 ||
 		req.PurgeLimit < 0 || req.PurgeLimit > 100 ||
 		len(req.Value) > maxValueBytes || len(req.IdempotencyKey) > maxIDBytes {
+		return ErrInvalidFrame
+	}
+	if req.StockAction != "" && req.Operation != "command-execute" {
 		return ErrInvalidFrame
 	}
 	if req.ModmailDelivery != nil {

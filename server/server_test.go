@@ -285,6 +285,11 @@ func TestMarketplaceFieldsAreRejectedOutsideCommandExecution(t *testing.T) {
 	if response.OK || response.Code != "INVALID_REQUEST" {
 		t.Fatalf("health accepted marketplace payload: %+v", response)
 	}
+	response = s.handle("nekotori", Principal{Role: RoleApplication, Operations: []string{"health"}},
+		v1.Request{Version: v1.Version, RequestID: "health-stock-fields", Operation: "health", StockAction: "quote"})
+	if response.OK || response.Code != "INVALID_REQUEST" {
+		t.Fatalf("health accepted stock-market payload: %+v", response)
+	}
 }
 
 func TestAutoModProtocolIsGuildScopedOptInAndAudited(t *testing.T) {
@@ -486,6 +491,11 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	transferDefinition := v1.CommandDefinition{Name: "pay", Version: 1, Kind: "economy.transfer.v1", Enabled: true}
 	weeklyDefinition := v1.CommandDefinition{Name: "weekly", Version: 1, Kind: "economy.weekly.v1", Enabled: true,
 		RewardAmount: 500, CooldownMS: int64(7 * 24 * time.Hour / time.Millisecond)}
+	robDefinition := v1.CommandDefinition{Name: "rob", Version: 1, Kind: "economy.rob.v1", Enabled: true,
+		CooldownMS: int64(time.Hour / time.Millisecond), RobSuccessBPS: 10_000, RobMaxAmount: 25}
+	stockDefinition := v1.CommandDefinition{Name: "stocks", Version: 1, Kind: "economy.stockmarket.v1", Enabled: true,
+		StockAssets: []v1.StockDefinition{{ID: "moon", Name: "Moonlight Co.", InitialPrice: 100,
+			MinimumPrice: 50, MaximumPrice: 200, MaxDailyMoveBPS: 0}}}
 	workDefinition := v1.CommandDefinition{Name: "work", Version: 1, Kind: "economy.work.v1", Enabled: true,
 		RewardAmount: 25, CooldownMS: int64(time.Hour / time.Millisecond)}
 	slotsDefinition := v1.CommandDefinition{Name: "slots", Version: 1, Kind: "economy.slots.v1", Enabled: true,
@@ -663,16 +673,59 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", transferDefinition); err != nil {
 		t.Fatal(err)
 	}
-	for _, definition := range []v1.CommandDefinition{weeklyDefinition, workDefinition, experienceDefinition, slotsDefinition} {
+	for _, definition := range []v1.CommandDefinition{weeklyDefinition, workDefinition, experienceDefinition, slotsDefinition, robDefinition, stockDefinition} {
 		if _, err := admin.RegisterCommand(ctx, "nekotori", "test", definition); err != nil {
 			t.Fatalf("register %s: %v", definition.Name, err)
 		}
+	}
+	if _, err := db.ExecuteCommand(ctx, "test", "daily", "guild-command", "stock-user", "", 0,
+		"stock-user-fund", "stock-user-fund"); err != nil {
+		t.Fatalf("fund stock integration user: %v", err)
 	}
 	commandDaily, err := db.ExecuteCommand(ctx, "test", "daily", "guild-command", "user-command", "", 0,
 		"command-daily-1", "command-daily-1")
 	if err != nil || commandDaily.DefinitionVersion != 1 || commandDaily.Daily == nil ||
 		commandDaily.Daily.Reward != 150 || commandDaily.Daily.DefinitionVersion != 1 || commandDaily.Duplicate {
 		t.Fatalf("command daily=%+v err=%v", commandDaily, err)
+	}
+	marketQuote, err := db.ExecuteStockMarket(ctx, "test", "guild-command", "stock-user", "quote", "", 0,
+		"market-quote", "market-quote")
+	if err != nil || marketQuote.StockMarket == nil || len(marketQuote.StockMarket.Quotes) != 1 ||
+		marketQuote.StockMarket.Quotes[0].Price != 100 || marketQuote.StockMarket.Quotes[0].GuildID != "guild-command" {
+		t.Fatalf("stock quote over mTLS=%+v err=%v", marketQuote, err)
+	}
+	marketBuy, err := db.ExecuteStockMarket(ctx, "test", "guild-command", "stock-user", "buy", "moon", 1,
+		"market-buy", "market-buy")
+	if err != nil || marketBuy.StockMarket == nil || marketBuy.StockMarket.Balance != 50 ||
+		marketBuy.StockMarket.Position != 1 || marketBuy.StockMarket.UnitPrice != 100 {
+		t.Fatalf("stock purchase over mTLS=%+v err=%v", marketBuy, err)
+	}
+	marketReplay, err := db.ExecuteStockMarket(ctx, "test", "guild-command", "stock-user", "buy", "moon", 1,
+		"market-buy-replay", "market-buy")
+	if err != nil || !marketReplay.Duplicate || marketReplay.StockMarket == nil || marketReplay.StockMarket.Balance != 50 {
+		t.Fatalf("stock purchase replay over mTLS=%+v err=%v", marketReplay, err)
+	}
+	marketSell, err := db.ExecuteStockMarket(ctx, "test", "guild-command", "stock-user", "sell", "moon", 1,
+		"market-sell", "market-sell")
+	if err != nil || marketSell.StockMarket == nil || marketSell.StockMarket.Balance != 150 || marketSell.StockMarket.Position != 0 {
+		t.Fatalf("stock sale over mTLS=%+v err=%v", marketSell, err)
+	}
+	marketOtherGuild, err := db.ExecuteStockMarket(ctx, "test", "other-guild", "stock-user", "portfolio", "", 0,
+		"market-portfolio-other-guild", "market-portfolio-other-guild")
+	if err != nil || marketOtherGuild.StockMarket == nil || len(marketOtherGuild.StockMarket.Portfolio) != 0 {
+		t.Fatalf("stock portfolio crossed guild boundary: %+v err=%v", marketOtherGuild, err)
+	}
+	for _, userID := range []string{"rob-actor", "rob-target"} {
+		if _, err := db.ExecuteCommand(ctx, "test", "daily", "guild-rob", userID, "", 0,
+			"rob-fund-"+userID, "rob-fund-"+userID); err != nil {
+			t.Fatalf("fund robbery integration user %s: %v", userID, err)
+		}
+	}
+	robResult, err := db.ExecuteCommand(ctx, "test", "rob", "guild-rob", "rob-actor", "rob-target", 0,
+		"rob-protocol-1", "rob-protocol-1")
+	if err != nil || robResult.Rob == nil || !robResult.Rob.Succeeded || robResult.Rob.Amount != 25 ||
+		robResult.Rob.ActorBalance != 175 || robResult.Rob.TargetBalance != 125 {
+		t.Fatalf("rob command definition and result over mTLS=%+v err=%v", robResult, err)
 	}
 	updatedDaily := dailyDefinition
 	updatedDaily.Version, updatedDaily.DailyReward = 2, 200

@@ -38,6 +38,7 @@ var applicationIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$
 var capabilityOperationPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
 var marketplaceListingPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var marketplaceCursorPattern = regexp.MustCompile(`^[0-9]{1,13}:[a-f0-9]{64}$`)
+var stockAssetPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
 var (
 	ErrTLSIdentityChanged = errors.New("NekoDB client TLS identity changed during connection setup; retry with the same idempotency key")
@@ -1165,6 +1166,77 @@ func (c *Client) ExecuteMarketplace(ctx context.Context, namespace, guildID, use
 		}
 	}
 	return result, nil
+}
+
+// ExecuteStockMarket performs one idempotent virtual-market quote, portfolio
+// read, purchase, or sale through the typed NekoDB command engine.
+func (c *Client) ExecuteStockMarket(ctx context.Context, namespace, guildID, userID, action, assetID string,
+	shares int64, requestID, idempotencyKey string) (v1.CommandResult, error) {
+	if c == nil || !applicationIDPattern.MatchString(namespace) || !validEconomyID(guildID) || !validEconomyID(userID) ||
+		requestID == "" || len(requestID) > 128 || idempotencyKey == "" || len(idempotencyKey) > 128 {
+		return v1.CommandResult{}, v1.ErrInvalidFrame
+	}
+	switch action {
+	case "quote", "portfolio":
+		if assetID != "" || shares != 0 {
+			return v1.CommandResult{}, v1.ErrInvalidFrame
+		}
+	case "buy", "sell":
+		if !stockAssetPattern.MatchString(assetID) || shares < 1 || shares > 1_000_000_000 {
+			return v1.CommandResult{}, v1.ErrInvalidFrame
+		}
+	default:
+		return v1.CommandResult{}, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "command-execute",
+		Command: "stocks", Namespace: namespace, GuildID: guildID, UserID: userID, StockAction: action,
+		ItemID: assetID, Quantity: shares, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.CommandResult{}, err
+	}
+	if !response.OK || response.CommandResult == nil || response.CommandResult.Name != "stocks" ||
+		response.CommandResult.Kind != "economy.stockmarket.v1" || response.CommandResult.StockMarket == nil {
+		return v1.CommandResult{}, fmt.Errorf("NekoDB stock market request was rejected: %s", response.Code)
+	}
+	result := response.CommandResult
+	market := result.StockMarket
+	if market.Action != action || market.GuildID != guildID || market.UserID != userID || market.TransactedAt.IsZero() ||
+		market.DefinitionVersion == 0 || len(market.Quotes) > 16 || len(market.Portfolio) > 16 {
+		return v1.CommandResult{}, v1.ErrInvalidFrame
+	}
+	for i, quote := range market.Quotes {
+		if !stockAssetPattern.MatchString(quote.AssetID) || quote.Name == "" || len(quote.Name) > 64 || quote.Price < 1 ||
+			quote.GuildID != guildID || quote.AsOf.IsZero() || (i > 0 && market.Quotes[i-1].AssetID >= quote.AssetID) {
+			return v1.CommandResult{}, v1.ErrInvalidFrame
+		}
+	}
+	for i, position := range market.Portfolio {
+		if !stockAssetPattern.MatchString(position.AssetID) || position.Name == "" || len(position.Name) > 64 ||
+			position.Shares < 1 || position.Shares > 1_000_000_000 ||
+			(i > 0 && market.Portfolio[i-1].AssetID >= position.AssetID) {
+			return v1.CommandResult{}, v1.ErrInvalidFrame
+		}
+	}
+	if action == "buy" || action == "sell" {
+		if market.AssetID != assetID || market.Shares != shares || market.UnitPrice < 1 || market.Total < 1 ||
+			market.Balance < 0 || market.Position < 0 || market.Position > 1_000_000_000 ||
+			shares > math.MaxInt64/market.UnitPrice || market.Total != shares*market.UnitPrice {
+			return v1.CommandResult{}, v1.ErrInvalidFrame
+		}
+		foundQuote := false
+		for _, quote := range market.Quotes {
+			if quote.AssetID == assetID && quote.Price == market.UnitPrice {
+				foundQuote = true
+				break
+			}
+		}
+		if !foundQuote {
+			return v1.CommandResult{}, v1.ErrInvalidFrame
+		}
+	} else if market.AssetID != "" || market.Shares != 0 || market.UnitPrice != 0 || market.Total != 0 || market.Position != 0 {
+		return v1.CommandResult{}, v1.ErrInvalidFrame
+	}
+	return *result, nil
 }
 
 func validMarketListing(listing v1.MarketListing, guildID string) bool {

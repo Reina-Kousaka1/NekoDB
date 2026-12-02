@@ -206,6 +206,8 @@ type LedgerEntry struct {
 	WalletBalance  int64     `json:"wallet_balance"`
 	BankBalance    int64     `json:"bank_balance"`
 	CounterpartyID string    `json:"counterparty_id,omitempty"`
+	AssetID        string    `json:"asset_id,omitempty"`
+	Shares         int64     `json:"shares,omitempty"`
 	ActorID        string    `json:"actor_id,omitempty"`
 	Reason         string    `json:"reason,omitempty"`
 	Reference      string    `json:"reference"`
@@ -292,6 +294,7 @@ func ledgerKey(prefix string, sequence uint64) string {
 func validLedgerKind(kind string) bool {
 	switch kind {
 	case "daily", "reward", "career", "purchase", "refund", "transfer", "robbery", "bank", "slots", "adjustment",
+		"stock-buy", "stock-sell",
 		"market-list", "market-cancel", "market-buy", "market-sale":
 		return true
 	default:
@@ -300,6 +303,13 @@ func validLedgerKind(kind string) bool {
 }
 
 func validLedgerDetails(entry LedgerEntry) bool {
+	if entry.Kind == "stock-buy" || entry.Kind == "stock-sell" {
+		return stockAssetID.MatchString(entry.AssetID) && entry.Shares > 0 && entry.Shares <= maxMarketShareCount &&
+			entry.ActorID == "" && entry.Reason == ""
+	}
+	if entry.AssetID != "" || entry.Shares != 0 {
+		return false
+	}
 	if entry.Kind == "adjustment" {
 		return safeID.MatchString(entry.ActorID) && entry.Reason != "" && len(entry.Reason) <= 256 &&
 			utf8.ValidString(entry.Reason) && strings.TrimSpace(entry.Reason) == entry.Reason &&

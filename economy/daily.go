@@ -314,10 +314,11 @@ type catalogStockRecord struct {
 // currently requires a single process to own its WAL path; do not open the same
 // database from another process.
 type Engine struct {
-	store  *storage.Store
-	config DailyConfig
-	now    func() time.Time
-	scope  string
+	store      *storage.Store
+	config     DailyConfig
+	now        func() time.Time
+	scope      string
+	marketDraw func(maxInclusive int64) (int64, error)
 }
 
 func New(store *storage.Store, config DailyConfig) (*Engine, error) {
@@ -352,7 +353,7 @@ func newEngine(store *storage.Store, config DailyConfig, scope string) (*Engine,
 	if store == nil || config.Reward <= 0 || config.Cooldown.Milliseconds() < 1 || config.Cooldown > maxCooldown {
 		return nil, ErrInvalidRequest
 	}
-	return &Engine{store: store, config: config, now: time.Now, scope: scope}, nil
+	return &Engine{store: store, config: config, now: time.Now, scope: scope, marketDraw: secureMarketDraw}, nil
 }
 
 // ClaimDaily atomically credits a daily reward, updates the balance/streak,

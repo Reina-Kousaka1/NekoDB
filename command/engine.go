@@ -48,6 +48,8 @@ const (
 	KindSlots = "economy.slots.v1"
 	// KindOpenCrates identifies an atomic inventory crate-opening operation.
 	KindOpenCrates = "economy.opencrates.v1"
+	// KindStockMarket identifies the guild-scoped virtual stock market.
+	KindStockMarket = "economy.stockmarket.v1"
 	// KindBalance identifies the compiled balance-read operation.
 	KindBalance = "economy.balance.v1"
 	// KindProfile identifies the compiled guild-scoped economy profile read.
@@ -118,32 +120,33 @@ var nailColor = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
 // Definition describes a supported business operation without executable code.
 // Version must increase whenever a stored definition changes.
 type Definition struct {
-	Name                   string                   `json:"name"`
-	Version                uint64                   `json:"version"`
-	Kind                   string                   `json:"kind"`
-	Enabled                bool                     `json:"enabled"`
-	DailyReward            int64                    `json:"daily_reward,omitempty"`
-	RewardAmount           int64                    `json:"reward_amount,omitempty"`
-	CooldownMS             int64                    `json:"cooldown_ms,omitempty"`
-	Products               []Product                `json:"products,omitempty"`
-	Rotation               *CatalogRotation         `json:"rotation,omitempty"`
-	CalendarCommand        string                   `json:"calendar_command,omitempty"`
-	Calendar               *FashionCalendar         `json:"calendar,omitempty"`
-	Transformations        []TransformationVariant  `json:"transformations,omitempty"`
-	ResponseVariants       []PersonaResponseVariant `json:"response_variants,omitempty"`
-	RewardOutcomes         []RewardOutcome          `json:"reward_outcomes,omitempty"`
-	MaxBet                 int64                    `json:"max_bet,omitempty"`
-	RobSuccessBPS          uint16                   `json:"rob_success_bps,omitempty"`
-	RobMaxAmount           int64                    `json:"rob_max_amount,omitempty"`
-	SlotSymbols            []economy.SlotSymbol     `json:"slot_symbols,omitempty"`
-	CrateID                string                   `json:"crate_id,omitempty"`
-	CrateName              string                   `json:"crate_name,omitempty"`
-	CrateOutcomes          []economy.CrateOutcome   `json:"crate_outcomes,omitempty"`
-	CareerSwitchCooldownMS int64                    `json:"career_switch_cooldown_ms,omitempty"`
-	Careers                []CareerTrack            `json:"careers,omitempty"`
-	TranscriptRetentionMS  int64                    `json:"transcript_retention_ms,omitempty"`
-	DeliveryRetentionMS    int64                    `json:"delivery_retention_ms,omitempty"`
-	SocialCooldownMS       int64                    `json:"social_cooldown_ms,omitempty"`
+	Name                   string                    `json:"name"`
+	Version                uint64                    `json:"version"`
+	Kind                   string                    `json:"kind"`
+	Enabled                bool                      `json:"enabled"`
+	DailyReward            int64                     `json:"daily_reward,omitempty"`
+	RewardAmount           int64                     `json:"reward_amount,omitempty"`
+	CooldownMS             int64                     `json:"cooldown_ms,omitempty"`
+	Products               []Product                 `json:"products,omitempty"`
+	Rotation               *CatalogRotation          `json:"rotation,omitempty"`
+	CalendarCommand        string                    `json:"calendar_command,omitempty"`
+	Calendar               *FashionCalendar          `json:"calendar,omitempty"`
+	Transformations        []TransformationVariant   `json:"transformations,omitempty"`
+	ResponseVariants       []PersonaResponseVariant  `json:"response_variants,omitempty"`
+	RewardOutcomes         []RewardOutcome           `json:"reward_outcomes,omitempty"`
+	MaxBet                 int64                     `json:"max_bet,omitempty"`
+	RobSuccessBPS          uint16                    `json:"rob_success_bps,omitempty"`
+	RobMaxAmount           int64                     `json:"rob_max_amount,omitempty"`
+	StockAssets            []economy.StockDefinition `json:"stock_assets,omitempty"`
+	SlotSymbols            []economy.SlotSymbol      `json:"slot_symbols,omitempty"`
+	CrateID                string                    `json:"crate_id,omitempty"`
+	CrateName              string                    `json:"crate_name,omitempty"`
+	CrateOutcomes          []economy.CrateOutcome    `json:"crate_outcomes,omitempty"`
+	CareerSwitchCooldownMS int64                     `json:"career_switch_cooldown_ms,omitempty"`
+	Careers                []CareerTrack             `json:"careers,omitempty"`
+	TranscriptRetentionMS  int64                     `json:"transcript_retention_ms,omitempty"`
+	DeliveryRetentionMS    int64                     `json:"delivery_retention_ms,omitempty"`
+	SocialCooldownMS       int64                     `json:"social_cooldown_ms,omitempty"`
 }
 
 // CareerTrack is a data-only member career with bounded practice actions.
@@ -248,6 +251,7 @@ type Invocation struct {
 	ListingID               string
 	MarketplaceCursor       string
 	MarketplaceAction       string
+	StockAction             string
 	Quantity                int64
 	Slot                    string
 	PresetAction            string
@@ -296,6 +300,7 @@ type Result struct {
 	Balance              *int64                        `json:"balance,omitempty"`
 	Transfer             *economy.TransferResult       `json:"transfer,omitempty"`
 	Rob                  *economy.RobResult            `json:"rob,omitempty"`
+	StockMarket          *economy.StockResult          `json:"stock_market,omitempty"`
 	Bank                 *economy.BankResult           `json:"bank,omitempty"`
 	Reward               *economy.RewardResult         `json:"reward,omitempty"`
 	Slots                *economy.SlotsResult          `json:"slots,omitempty"`
@@ -411,6 +416,9 @@ func ValidateDefinition(definition Definition) error {
 	if definition.Kind != KindRob && (definition.RobSuccessBPS != 0 || definition.RobMaxAmount != 0) {
 		return ErrInvalid
 	}
+	if definition.Kind != KindStockMarket && len(definition.StockAssets) != 0 {
+		return ErrInvalid
+	}
 	switch definition.Kind {
 	case KindDaily:
 		if definition.DailyReward <= 0 || definition.RewardAmount != 0 || len(definition.Products) != 0 || definition.CooldownMS < 1 ||
@@ -447,6 +455,13 @@ func ValidateDefinition(definition Definition) error {
 			len(definition.RewardOutcomes) != 0 || definition.CooldownMS < 1 ||
 			definition.CooldownMS > int64((365*24*time.Hour)/time.Millisecond) ||
 			definition.RobSuccessBPS == 0 || definition.RobSuccessBPS > 10_000 || definition.RobMaxAmount <= 0 {
+			return ErrInvalid
+		}
+	case KindStockMarket:
+		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 ||
+			definition.MaxBet != 0 || len(definition.SlotSymbols) != 0 || len(definition.RewardOutcomes) != 0 ||
+			definition.RobSuccessBPS != 0 || definition.RobMaxAmount != 0 || len(definition.Products) != 0 ||
+			!economy.ValidateStockDefinitions(definition.StockAssets) {
 			return ErrInvalid
 		}
 	case KindSlots:
@@ -1011,6 +1026,9 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 	if definition.Kind != KindCareer && (invocation.CareerAction != "" || invocation.CareerCode != "" || invocation.CareerActivity != "") {
 		return Result{}, ErrInvalid
 	}
+	if definition.Kind != KindStockMarket && invocation.StockAction != "" {
+		return Result{}, ErrInvalid
+	}
 	if definition.Kind != KindPersonaResponse && (invocation.ResponseContext != "" || invocation.ResponseLocale != "" || invocation.SelectionKey != "") {
 		return Result{}, ErrInvalid
 	}
@@ -1033,11 +1051,11 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 	if definition.Kind != KindBank && invocation.BankAction != "" {
 		return Result{}, ErrInvalid
 	}
-	if definition.Kind != KindMarketplace && definition.Kind != KindOpenCrates && (invocation.MarketplaceAction != "" || invocation.ListingID != "" ||
+	if definition.Kind != KindMarketplace && definition.Kind != KindOpenCrates && definition.Kind != KindStockMarket && (invocation.MarketplaceAction != "" || invocation.ListingID != "" ||
 		invocation.MarketplaceCursor != "" || invocation.Quantity != 0) {
 		return Result{}, ErrInvalid
 	}
-	if definition.Kind != KindOpenCrates && definition.Kind != KindMarketplace && invocation.Quantity != 0 {
+	if definition.Kind != KindOpenCrates && definition.Kind != KindMarketplace && definition.Kind != KindStockMarket && invocation.Quantity != 0 {
 		return Result{}, ErrInvalid
 	}
 	result := Result{Name: definition.Name, DefinitionVersion: definition.Version, Kind: definition.Kind}
@@ -1488,6 +1506,17 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		result.DefinitionVersion = rob.DefinitionVersion
 		result.Duplicate, result.Rob = rob.Duplicate, &rob
+	case KindStockMarket:
+		if invocation.RecipientID != "" || invocation.PurchaseReference != "" || invocation.BankAction != "" ||
+			invocation.Amount != 0 || invocation.IdempotencyKey == "" {
+			return Result{}, ErrInvalid
+		}
+		stock, err := economyEngine.StockMarket(invocation.GuildID, invocation.UserID, invocation.StockAction,
+			invocation.ItemID, invocation.Quantity, definition.StockAssets, invocation.IdempotencyKey, definition.Version)
+		if err != nil {
+			return Result{}, err
+		}
+		result.Duplicate, result.StockMarket = stock.Duplicate, &stock
 	case KindBank:
 		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.PurchaseReference != "" ||
 			(invocation.BankAction != "deposit" && invocation.BankAction != "withdraw") ||

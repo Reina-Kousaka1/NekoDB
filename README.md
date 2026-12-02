@@ -45,8 +45,13 @@ reads, guild-scoped wardrobe reads and equipped-slot changes, saved outfit
 presets, nail-catalog metadata, read-only Fashion Calendar selection, collection-gated
 catalog availability, and one-time purchase refunds.
 The `economy.marketplace.v1` command adds guild-scoped player listings with
-item escrow, atomic Royal Ribbons settlement, durable idempotency, and seller
+item escrow, atomic NekoCoin settlement, durable idempotency, and seller
 cancellation; see [`docs/marketplace.md`](docs/marketplace.md).
+The `economy.stockmarket.v1` command adds a separate virtual NekoCoin share
+market with bounded UTC-day price changes, guild-specific quotes, atomic buys
+and sells, share positions, wallet ledger entries, and durable idempotency.
+It is a fictional simulation, not real securities or cryptocurrency; details
+are in [`docs/network-protocol-v1.md`](docs/network-protocol-v1.md).
 It can also serve bounded, weighted persona response pools from versioned
 definitions, allowing copy updates without recompiling clients.
 Operators can register a strict JSON response pool with
@@ -58,7 +63,7 @@ An explicit admin identity registers allowlisted definitions; application identi
 execute them only with `command-execute`. A transfer commits both wallets, history, the
 idempotency result, and the rule version in one WAL transaction.
 The explicitly granted `economy-history` operation provides bounded,
-newest-first wallet-specific Royal Ribbons history; new financial changes and
+newest-first wallet-specific NekoCoin history; new financial changes and
 their ledger entries commit atomically. Historical activity from before the
 ledger was introduced is not backfilled.
 The separately granted `economy-reconcile` operation verifies a complete,

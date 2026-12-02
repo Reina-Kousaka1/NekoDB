@@ -524,7 +524,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		response.Code, response.Message = "FORBIDDEN", "operation is not authorized"
 		return response
 	}
-	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.RelationshipAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
+	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.StockAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.RelationshipAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
 		req.ModmailMessageID != "" || req.ModmailDirection != "" || req.ModmailContent != "" || req.ModmailGeneration != 0 || req.ModmailCursor != "" || req.ModerationPhase != "" ||
 		req.ModmailDelivery != nil || req.ModmailClaimID != "" || req.ModmailChannelID != "" || req.ModmailChannelMessageID != "" ||
 		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0 ||
@@ -767,7 +767,8 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		duplicate, err := s.commands.PutDefinition(req.TargetApplicationID, req.Namespace, command.Definition{
 			Name: definition.Name, Version: definition.Version, Kind: definition.Kind, Enabled: definition.Enabled,
 			DailyReward: definition.DailyReward, RewardAmount: definition.RewardAmount, CooldownMS: definition.CooldownMS,
-			MaxBet: definition.MaxBet, SlotSymbols: commandSlotSymbols(definition.SlotSymbols),
+			MaxBet: definition.MaxBet, RobSuccessBPS: definition.RobSuccessBPS, RobMaxAmount: definition.RobMaxAmount,
+			SlotSymbols: commandSlotSymbols(definition.SlotSymbols), StockAssets: commandStockAssets(definition.StockAssets),
 			CrateID: definition.CrateID, CrateName: definition.CrateName, CrateOutcomes: commandCrateOutcomes(definition.CrateOutcomes),
 			Products: commandProducts(definition.Products), Rotation: commandRotation(definition.Rotation),
 			CalendarCommand: definition.CalendarCommand, Calendar: commandCalendar(definition.Calendar),
@@ -797,8 +798,8 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		result, err := s.commands.Execute(command.Invocation{ApplicationID: appID, Namespace: req.Namespace,
 			Name: req.Command, GuildID: req.GuildID, UserID: req.UserID, RecipientID: req.RecipientID, ItemID: req.ItemID,
 			ListingID: req.ListingID, MarketplaceCursor: req.MarketplaceCursor, MarketplaceAction: req.MarketplaceAction,
-			Quantity: req.Quantity,
-			Slot:     req.Slot, PresetAction: req.PresetAction, PresetName: req.PresetName, TransformationAction: req.TransformationAction,
+			StockAction: req.StockAction, Quantity: req.Quantity,
+			Slot: req.Slot, PresetAction: req.PresetAction, PresetName: req.PresetName, TransformationAction: req.TransformationAction,
 			SocialAction: req.SocialAction, RelationshipAction: req.RelationshipAction,
 			CareerAction: req.CareerAction, CareerCode: req.CareerCode, CareerActivity: req.CareerActivity,
 			PurchaseReference: req.PurchaseReference,
@@ -848,6 +849,8 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				response.Code, response.Message = "MARKET_QUANTITY_UNAVAILABLE", "the requested listing quantity is unavailable"
 			case errors.Is(err, economy.ErrMarketFull):
 				response.Code, response.Message = "MARKET_LIMIT_REACHED", "this server's marketplace listing limit has been reached"
+			case errors.Is(err, economy.ErrMarketInsufficientShares):
+				response.Code, response.Message = "INSUFFICIENT_SHARES", "share balance is insufficient"
 			case errors.Is(err, economy.ErrWardrobePresetNotFound):
 				response.Code, response.Message = "PRESET_NOT_FOUND", "wardrobe preset is not available for this user"
 			case errors.Is(err, economy.ErrWardrobePresetLimit):
@@ -959,6 +962,9 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				TargetID: item.TargetID, Succeeded: item.Succeeded, Amount: item.Amount,
 				ActorBalance: item.ActorBalance, TargetBalance: item.TargetBalance,
 				AttemptedAt: item.AttemptedAt, DefinitionVersion: item.DefinitionVersion}
+		}
+		if result.StockMarket != nil {
+			response.CommandResult.StockMarket = stockMarketToProtocol(result.StockMarket)
 		}
 		if result.Bank != nil {
 			response.CommandResult.Bank = &v1.BankResult{Action: result.Bank.Action, GuildID: result.Bank.GuildID,
@@ -1153,7 +1159,8 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		for i, entry := range entries {
 			page.Entries[i] = v1.EconomyLedgerEntry{Sequence: entry.Sequence, ID: entry.ID, GuildID: entry.GuildID,
 				UserID: entry.UserID, Kind: entry.Kind, WalletDelta: entry.WalletDelta, BankDelta: entry.BankDelta,
-				WalletBalance: entry.WalletBalance, BankBalance: entry.BankBalance, CounterpartyID: entry.CounterpartyID, ActorID: entry.ActorID, Reason: entry.Reason,
+				WalletBalance: entry.WalletBalance, BankBalance: entry.BankBalance, CounterpartyID: entry.CounterpartyID,
+				AssetID: entry.AssetID, Shares: entry.Shares, ActorID: entry.ActorID, Reason: entry.Reason,
 				Reference: entry.Reference, OccurredAt: entry.OccurredAt}
 		}
 		response.OK, response.EconomyHistory = true, page
@@ -1989,7 +1996,7 @@ func validEconomyTransferRequest(req v1.Request) bool {
 
 func validCommandRegistration(req v1.Request) bool {
 	return appIDPattern.MatchString(req.TargetApplicationID) && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) &&
-		req.ResponseLocale == "" && req.TransformationAction == "" && req.SocialAction == "" && req.RelationshipAction == "" && req.CareerAction == "" && req.CareerCode == "" && req.CareerActivity == "" &&
+		req.ResponseLocale == "" && req.TransformationAction == "" && req.SocialAction == "" && req.RelationshipAction == "" && req.CareerAction == "" && req.CareerCode == "" && req.CareerActivity == "" && req.StockAction == "" &&
 		req.ItemID == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && req.Key == "" && req.GuildID == "" && req.UserID == "" && req.RecipientID == "" && req.Amount == 0 &&
 		req.ModerationAction == "" && req.TargetID == "" && req.Reason == "" && req.DurationMS == 0 && req.PurgeLimit == 0 &&
 		req.ModerationPhase == "" && req.ModerationOutcome == "" && req.ModmailDelivery == nil && req.ModmailClaimID == "" &&
@@ -2009,6 +2016,7 @@ func validCommandExecution(req v1.Request) bool {
 	validRelationshipAction := req.RelationshipAction == "" || req.RelationshipAction == "get" || req.RelationshipAction == "propose" ||
 		req.RelationshipAction == "accept" || req.RelationshipAction == "decline" || req.RelationshipAction == "cancel" || req.RelationshipAction == "divorce"
 	return req.TargetApplicationID == "" && (req.ItemID == "" || productIDPattern.MatchString(req.ItemID)) && len(req.Slot) <= 16 && len(req.PresetAction) <= 8 && len(req.PresetName) <= 24 && len(req.TransformationAction) <= 8 && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) && req.Key == "" && len(req.Value) == 0 &&
+		(req.StockAction == "" || req.StockAction == "quote" || req.StockAction == "portfolio" || req.StockAction == "buy" || req.StockAction == "sell") &&
 		len(req.PurchaseReference) <= 64 && len(req.ResponseContext) <= 32 && len(req.ResponseLocale) <= 35 &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
 		validModerationPhase && validModerationOutcome && validModerationCaseNumber && len(req.BankAction) <= 8 && len(req.ModerationAction) <= 32 && len(req.TargetID) <= 64 &&
@@ -2155,6 +2163,42 @@ func commandProducts(products []v1.CatalogProduct) []command.Product {
 		result[i] = command.Product{ID: product.ID, Name: product.Name, Price: product.Price, Pricing: pricing, StockLimit: product.StockLimit,
 			CollectionID: product.CollectionID, Slot: product.Slot, Category: product.Category, NailDesign: product.NailDesign,
 			PreviewURL: product.PreviewURL, RotationWeight: product.RotationWeight}
+	}
+	return result
+}
+
+func commandStockAssets(assets []v1.StockDefinition) []economy.StockDefinition {
+	if assets == nil {
+		return nil
+	}
+	result := make([]economy.StockDefinition, len(assets))
+	for i, asset := range assets {
+		result[i] = economy.StockDefinition{ID: asset.ID, Name: asset.Name, InitialPrice: asset.InitialPrice,
+			MinimumPrice: asset.MinimumPrice, MaximumPrice: asset.MaximumPrice, MaxDailyMoveBPS: asset.MaxDailyMoveBPS}
+	}
+	return result
+}
+
+func stockMarketToProtocol(value *economy.StockResult) *v1.StockMarketResult {
+	if value == nil {
+		return nil
+	}
+	result := &v1.StockMarketResult{Action: value.Action, GuildID: value.GuildID, UserID: value.UserID,
+		AssetID: value.AssetID, Shares: value.Shares, UnitPrice: value.UnitPrice, Total: value.Total,
+		Balance: value.Balance, Position: value.Position, TransactedAt: value.TransactedAt,
+		DefinitionVersion: value.DefinitionVersion}
+	if value.Quotes != nil {
+		result.Quotes = make([]v1.StockQuote, len(value.Quotes))
+		for i, quote := range value.Quotes {
+			result.Quotes[i] = v1.StockQuote{AssetID: quote.AssetID, Name: quote.Name, Price: quote.Price,
+				AsOf: quote.AsOf, Change: quote.Change, GuildID: quote.GuildID}
+		}
+	}
+	if value.Portfolio != nil {
+		result.Portfolio = make([]v1.StockPosition, len(value.Portfolio))
+		for i, position := range value.Portfolio {
+			result.Portfolio[i] = v1.StockPosition{AssetID: position.AssetID, Name: position.Name, Shares: position.Shares}
+		}
 	}
 	return result
 }

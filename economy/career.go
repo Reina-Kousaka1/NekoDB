@@ -358,7 +358,7 @@ func (e *Engine) SelectCareer(guildID, userID, careerCode, requestID string, con
 	return e.finishCareerResult(receipt, receiptKey, fingerprint, guildID, userID, result, err)
 }
 
-// PracticeCareer atomically awards career experience and Royal Ribbons.
+// PracticeCareer atomically awards career experience and the configured virtual currency.
 func (e *Engine) PracticeCareer(guildID, userID, actionCode, requestID string, config CareerConfig) (CareerResult, error) {
 	if e == nil || e.store == nil || !safeID.MatchString(guildID) || !safeID.MatchString(userID) ||
 		!safeID.MatchString(actionCode) || !safeID.MatchString(requestID) || ValidateCareerConfig(config) != nil {

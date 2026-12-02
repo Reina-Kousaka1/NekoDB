@@ -2,7 +2,7 @@
 
 NekoDB's `economy.marketplace.v1` command provides a bounded player-to-player
 marketplace inside one application namespace and Discord guild. It exchanges
-configured inventory items for Royal Ribbons; there is no real-money or
+configured inventory items for NekoCoins; there is no real-money or
 external-payment path.
 
 ## Command definition

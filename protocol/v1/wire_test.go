@@ -55,6 +55,37 @@ func TestRequestFrameRoundTripAndStrictVersioning(t *testing.T) {
 	}
 }
 
+func TestStockMarketRequestAndResponseRoundTrip(t *testing.T) {
+	request := Request{Version: Version, RequestID: "stock-buy", Operation: "command-execute", Command: "stocks",
+		Namespace: "nekotori", GuildID: "guild-1", UserID: "user-1", StockAction: "buy", ItemID: "moon",
+		Quantity: 3, IdempotencyKey: "stock-buy-key"}
+	var requestFrame bytes.Buffer
+	if err := WriteRequest(&requestFrame, request); err != nil {
+		t.Fatal(err)
+	}
+	decodedRequest, err := ReadRequest(&requestFrame)
+	if err != nil || decodedRequest.StockAction != "buy" || decodedRequest.ItemID != "moon" || decodedRequest.Quantity != 3 {
+		t.Fatalf("stock request=%+v err=%v", decodedRequest, err)
+	}
+	response := Response{Version: Version, RequestID: request.RequestID, OK: true, CommandResult: &CommandResult{
+		Name: "stocks", Kind: "economy.stockmarket.v1", StockMarket: &StockMarketResult{Action: "buy", GuildID: "guild-1",
+			UserID: "user-1", AssetID: "moon", Shares: 3, UnitPrice: 10, Total: 30, Balance: 70, Position: 3,
+			TransactedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), DefinitionVersion: 1}}}
+	var responseFrame bytes.Buffer
+	if err := WriteResponse(&responseFrame, response); err != nil {
+		t.Fatal(err)
+	}
+	decodedResponse, err := ReadResponse(&responseFrame)
+	if err != nil || decodedResponse.CommandResult == nil || decodedResponse.CommandResult.StockMarket == nil ||
+		decodedResponse.CommandResult.StockMarket.Total != 30 || decodedResponse.CommandResult.StockMarket.Position != 3 {
+		t.Fatalf("stock response=%+v err=%v", decodedResponse, err)
+	}
+	request.Operation = "health"
+	if err := ValidateRequest(request); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("non-command operation accepted stock action: %v", err)
+	}
+}
+
 func TestPersonaResponseLocaleRoundTripAndBounds(t *testing.T) {
 	request := Request{Version: Version, RequestID: "persona-locale", Operation: "command-execute", Command: "persona-mention",
 		Namespace: "nekotori", GuildID: "guild-1", UserID: "user-1", ResponseContext: "mention", ResponseLocale: "de-CH"}
@@ -393,7 +424,8 @@ func TestEconomyHistoryRequestAndResponseRoundTripAndBounds(t *testing.T) {
 	response := Response{Version: Version, RequestID: request.RequestID, OK: true,
 		EconomyHistory: &EconomyHistoryPage{Entries: []EconomyLedgerEntry{{Sequence: 3,
 			ID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", GuildID: request.GuildID,
-			UserID: request.UserID, Kind: "purchase", WalletDelta: -25, WalletBalance: 75, Reference: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			UserID: request.UserID, Kind: "stock-buy", WalletDelta: -25, WalletBalance: 75, AssetID: "moon", Shares: 2,
+			Reference:  "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 			OccurredAt: time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)}}, NextCursor: "page-cursor", More: true}}
 	var responseFrame bytes.Buffer
 	if err := WriteResponse(&responseFrame, response); err != nil {
@@ -401,7 +433,8 @@ func TestEconomyHistoryRequestAndResponseRoundTripAndBounds(t *testing.T) {
 	}
 	decodedResponse, err := ReadResponse(&responseFrame)
 	if err != nil || decodedResponse.EconomyHistory == nil || len(decodedResponse.EconomyHistory.Entries) != 1 ||
-		decodedResponse.EconomyHistory.Entries[0].WalletDelta != -25 || decodedResponse.EconomyHistory.NextCursor != "page-cursor" {
+		decodedResponse.EconomyHistory.Entries[0].WalletDelta != -25 || decodedResponse.EconomyHistory.Entries[0].AssetID != "moon" ||
+		decodedResponse.EconomyHistory.Entries[0].Shares != 2 || decodedResponse.EconomyHistory.NextCursor != "page-cursor" {
 		t.Fatalf("decoded response=%+v err=%v", decodedResponse, err)
 	}
 

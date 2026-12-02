@@ -139,6 +139,24 @@ no wallet balance. Either result is durable and idempotent. Only successful
 transfers append the paired wallet-ledger entries. Robbery is a fictional
 NekoCoin mechanic, has no real-world value, and cannot create negative balances.
 
+The `economy.stockmarket.v1` command kind provides a guild-isolated virtual
+share market. Administrators configure 1–16 assets with a stable ID, display
+name, initial/minimum/maximum NekoCoin price, and maximum daily movement from
+0 through 2,000 basis points. The first quote creates the asset at its configured
+initial price without a same-day movement. On later UTC dates, the first quote
+or trade moves the previous stored price by a uniformly selected integer amount
+in the configured positive or negative range, then clamps the result to the
+configured bounds. Prices use integer arithmetic; a missed UTC day is not
+replayed or compounded later. Market ticks, idempotency receipts, and any trade commit in
+one storage transaction. `quote` and `portfolio` return guild-scoped views;
+`buy` and `sell` accept 1 through 1,000,000,000 shares. Trades atomically update
+the wallet, share position, ledger, and replay receipt. Wallet-history entries
+include the virtual asset ID and share count alongside each NekoCoin delta.
+Retrying the same action
+returns its original quote or trade, while reusing the key with a different
+action or payload is rejected. This is a fictional simulation using NekoCoins;
+it does not represent securities, real cryptocurrency, dividends, or cash.
+
 Sorted-set operations derive their persistent identity from the authenticated
 application certificate, authorized namespace, guild ID, and set key. Clients
 cannot select another application's storage scope. `sorted-set-read` supports
@@ -706,7 +724,7 @@ contract.
 
 The `economy.career.v1` command defines at most three guild-scoped career
 tracks, with at most eight practice actions per track. Each action configures
-positive career XP, a non-negative Royal Ribbons reward, and an independent
+positive career XP, a non-negative NekoCoin reward, and an independent
 cooldown of 1 minute to 365 days. Selection switching has a separate bounded
 cooldown. Career XP uses the documented level formula from global XP, but
 career totals remain separate from global profile XP. A practice operation
