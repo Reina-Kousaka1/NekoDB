@@ -27,6 +27,50 @@ type PropertyConfig struct {
 	DefinitionVersion uint64
 }
 
+// PropertyAssetDefinition describes one configured, virtual property type.
+// Each member may own one of each configured type in a guild.
+type PropertyAssetDefinition struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	PurchaseCost int64  `json:"purchase_cost"`
+	DailyIncome  int64  `json:"daily_income"`
+}
+
+// PropertyPortfolioConfig is a bounded server-provisioned catalog. Income is
+// fixed, collected at most once per 24 hours per asset, and never catches up.
+type PropertyPortfolioConfig struct {
+	DefinitionVersion uint64                    `json:"definition_version"`
+	Assets            []PropertyAssetDefinition `json:"assets"`
+}
+
+// PropertyAssetState reports one configured virtual property type and whether
+// the member owns it.
+type PropertyAssetState struct {
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	PurchaseCost     int64     `json:"purchase_cost"`
+	DailyIncome      int64     `json:"daily_income"`
+	Owned            bool      `json:"owned"`
+	PurchasedAt      time.Time `json:"purchased_at,omitempty"`
+	LastCollectedAt  time.Time `json:"last_collected_at,omitempty"`
+	NextCollectionAt time.Time `json:"next_collection_at,omitempty"`
+}
+
+// PropertyPortfolioResult is the result of one guild-scoped property catalog
+// operation. Mutations remain atomic with wallet, ledger, history, and receipt.
+type PropertyPortfolioResult struct {
+	Action            string               `json:"action"`
+	GuildID           string               `json:"guild_id"`
+	OwnerID           string               `json:"owner_id"`
+	PropertyID        string               `json:"property_id,omitempty"`
+	PurchaseCost      int64                `json:"purchase_cost,omitempty"`
+	Income            int64                `json:"income,omitempty"`
+	Balance           int64                `json:"balance"`
+	DefinitionVersion uint64               `json:"definition_version"`
+	Assets            []PropertyAssetState `json:"assets"`
+	Duplicate         bool                 `json:"-"`
+}
+
 // PropertyResult is the durable result of a guild-scoped property operation.
 type PropertyResult struct {
 	Action            string    `json:"action"`
@@ -45,6 +89,8 @@ type PropertyResult struct {
 type propertyRecord struct {
 	PurchasedAt     time.Time `json:"purchased_at"`
 	LastCollectedAt time.Time `json:"last_collected_at,omitempty"`
+	PurchaseCost    int64     `json:"purchase_cost,omitempty"`
+	DailyIncome     int64     `json:"daily_income,omitempty"`
 }
 
 type persistedProperty struct {

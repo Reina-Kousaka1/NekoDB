@@ -225,15 +225,25 @@ records a `company-upgrade` ledger entry. Company data, wallet changes, ledger
 entries, history, and idempotency receipts are committed atomically. These are
 virtual role-play amounts, not real businesses or investments.
 
-The `economy.property.v1` command kind uses a positive configured NekoCoin
-purchase cost and fixed daily income, each bounded at 1,000,000,000. Each guild
-member can own one virtual property in that guild. `property_action` is
-`status`, `buy`, or `collect`. A purchase records its timestamp and debits the
-wallet atomically. Income collection is available immediately after purchase,
-then once per 24 hours; missed periods do not accumulate. Property state,
-wallet changes, ledger entries, history, and idempotency receipts commit in one
-transaction. The property is a game asset only; it has no real-world title,
-cash value, or transfer path.
+The `economy.property.v1` command kind supports the original fixed property
+fields and an optional bounded `property_assets` catalog (up to 16 types).
+Each catalog entry has a stable lowercase ID, display name, purchase cost, and
+fixed daily NekoCoin income, with each amount bounded at 1,000,000,000. When
+both the old fixed fields and the catalog are configured, requests without a
+`property_id` keep using the original single-property record. The request's
+`property_id` selects a catalog item. `property_action` `catalog` lists all
+catalog types; `status` with a `property_id` inspects one; `buy` and `collect`
+require a `property_id`. A member can own one of each
+catalog type per guild. Purchases record their timestamps and debit the wallet
+atomically. Each owned type's first income collection is available
+immediately, then once per 24 hours; missed periods do not accumulate.
+Property state, wallet changes, ledger entries, history, and idempotency
+receipts commit in one transaction. Catalog records use separate versioned
+keys; old single-property records are preserved and are not implicitly
+migrated into the catalog. A catalog update does not reprice owned assets:
+their purchase price and daily income are retained in the durable asset record.
+These are game assets only; they have no
+real-world title, cash value, or transfer path.
 
 Sorted-set operations derive their persistent identity from the authenticated
 application certificate, authorized namespace, guild ID, and set key. Clients

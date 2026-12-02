@@ -526,7 +526,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		response.Code, response.Message = "FORBIDDEN", "operation is not authorized"
 		return response
 	}
-	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.LoanAction != "" || req.BountyAction != "" || req.BountyID != "" || req.BountyDescription != "" || req.GiveawayAction != "" || req.GiveawayID != "" || req.GiveawayTitle != "" || req.UpgradeAction != "" || req.CompanyAction != "" || req.CompanyName != "" || req.PropertyAction != "" || req.MiningRigAction != "" || req.PrestigeAction != "" || req.AchievementAction != "" || req.AchievementID != "" || req.ReminderAction != "" || req.ReminderID != "" || req.ReminderText != "" || req.ReminderDueAt != nil || req.ReminderClaimID != "" || req.ReminderLimit != 0 || req.StockAction != "" || req.CryptoAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.RelationshipAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
+	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.LoanAction != "" || req.BountyAction != "" || req.BountyID != "" || req.BountyDescription != "" || req.GiveawayAction != "" || req.GiveawayID != "" || req.GiveawayTitle != "" || req.UpgradeAction != "" || req.CompanyAction != "" || req.CompanyName != "" || req.PropertyAction != "" || req.PropertyID != "" || req.MiningRigAction != "" || req.PrestigeAction != "" || req.AchievementAction != "" || req.AchievementID != "" || req.ReminderAction != "" || req.ReminderID != "" || req.ReminderText != "" || req.ReminderDueAt != nil || req.ReminderClaimID != "" || req.ReminderLimit != 0 || req.StockAction != "" || req.CryptoAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.RelationshipAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
 		req.ModmailMessageID != "" || req.ModmailDirection != "" || req.ModmailContent != "" || req.ModmailGeneration != 0 || req.ModmailCursor != "" || req.ModerationPhase != "" ||
 		req.ModmailDelivery != nil || req.ModmailClaimID != "" || req.ModmailChannelID != "" || req.ModmailChannelMessageID != "" ||
 		req.SuggestionAction != "" || req.SuggestionMessageID != "" || req.SuggestionDelivery != nil || req.SuggestionClaimID != "" || req.SuggestionDiscordMessageID != "" ||
@@ -779,6 +779,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			CompanyUpgradeBaseCost: definition.CompanyUpgradeBaseCost, CompanyUpgradeCostStep: definition.CompanyUpgradeCostStep,
 			CompanyRevenuePerLevel: definition.CompanyRevenuePerLevel, CompanyMaxLevel: definition.CompanyMaxLevel,
 			PropertyPurchaseCost: definition.PropertyPurchaseCost, PropertyDailyIncome: definition.PropertyDailyIncome,
+			PropertyAssets:        commandPropertyAssets(definition.PropertyAssets),
 			MiningRigPurchaseCost: definition.MiningRigPurchaseCost, MiningRigPowerCost: definition.MiningRigPowerCost,
 			MiningRigAssetID: definition.MiningRigAssetID, MiningRigUnits: definition.MiningRigUnits,
 			Achievements: commandAchievementDefinitions(definition.Achievements),
@@ -830,7 +831,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			PurchaseReference: req.PurchaseReference,
 			BankAction:        req.BankAction, LoanAction: req.LoanAction, BountyAction: req.BountyAction,
 			GiveawayAction: req.GiveawayAction, GiveawayID: req.GiveawayID, GiveawayTitle: req.GiveawayTitle,
-			UpgradeAction: req.UpgradeAction, CompanyAction: req.CompanyAction, CompanyName: req.CompanyName, PropertyAction: req.PropertyAction,
+			UpgradeAction: req.UpgradeAction, CompanyAction: req.CompanyAction, CompanyName: req.CompanyName, PropertyAction: req.PropertyAction, PropertyID: req.PropertyID,
 			MiningRigAction: req.MiningRigAction,
 			PrestigeAction:  req.PrestigeAction, AchievementAction: req.AchievementAction, AchievementID: req.AchievementID,
 			ReminderAction: req.ReminderAction, ReminderID: req.ReminderID, ReminderText: req.ReminderText,
@@ -1144,6 +1145,18 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			response.CommandResult.Property = &v1.PropertyResult{Action: item.Action, GuildID: item.GuildID, OwnerID: item.OwnerID,
 				PurchaseCost: item.PurchaseCost, Income: item.Income, Balance: item.Balance, PurchasedAt: item.PurchasedAt,
 				LastCollectedAt: item.LastCollectedAt, NextCollectionAt: item.NextCollectionAt, DefinitionVersion: item.DefinitionVersion}
+		}
+		if result.PropertyPortfolio != nil {
+			item := result.PropertyPortfolio
+			portfolio := &v1.PropertyPortfolioResult{Action: item.Action, GuildID: item.GuildID, OwnerID: item.OwnerID,
+				PropertyID: item.PropertyID, PurchaseCost: item.PurchaseCost, Income: item.Income, Balance: item.Balance,
+				DefinitionVersion: item.DefinitionVersion, Assets: make([]v1.PropertyAssetState, 0, len(item.Assets))}
+			for _, asset := range item.Assets {
+				portfolio.Assets = append(portfolio.Assets, v1.PropertyAssetState{ID: asset.ID, Name: asset.Name,
+					PurchaseCost: asset.PurchaseCost, DailyIncome: asset.DailyIncome, Owned: asset.Owned,
+					PurchasedAt: asset.PurchasedAt, LastCollectedAt: asset.LastCollectedAt, NextCollectionAt: asset.NextCollectionAt})
+			}
+			response.CommandResult.PropertyPortfolio = portfolio
 		}
 		if result.MiningRig != nil {
 			item := result.MiningRig
@@ -2247,7 +2260,8 @@ func validCommandExecution(req v1.Request) bool {
 		len(req.GiveawayID) <= 16 && len(req.GiveawayTitle) <= 160 &&
 		(req.UpgradeAction == "" || req.UpgradeAction == "status" || req.UpgradeAction == "buy") &&
 		(req.CompanyAction == "" || req.CompanyAction == "status" || req.CompanyAction == "found" || req.CompanyAction == "rename" || req.CompanyAction == "collect" || req.CompanyAction == "upgrade") &&
-		len(req.CompanyName) <= 256 && (req.PropertyAction == "" || req.PropertyAction == "status" || req.PropertyAction == "buy" || req.PropertyAction == "collect") &&
+		len(req.CompanyName) <= 256 && len(req.PropertyID) <= 32 && (req.PropertyID == "" || productIDPattern.MatchString(req.PropertyID)) &&
+		(req.PropertyAction == "" || req.PropertyAction == "status" || req.PropertyAction == "catalog" || req.PropertyAction == "buy" || req.PropertyAction == "collect") &&
 		(req.MiningRigAction == "" || req.MiningRigAction == "status" || req.MiningRigAction == "build" || req.MiningRigAction == "power" || req.MiningRigAction == "collect") &&
 		(req.PrestigeAction == "" || req.PrestigeAction == "claim") &&
 		(req.AchievementAction == "" || req.AchievementAction == "list" || req.AchievementAction == "claim") &&
@@ -2462,6 +2476,18 @@ func commandCryptoAssets(assets []v1.CryptoDefinition) []economy.CryptoDefinitio
 	result := make([]economy.CryptoDefinition, len(assets))
 	for i, asset := range assets {
 		result[i] = economy.CryptoDefinition{ID: asset.ID, Name: asset.Name, PriceNekoCoins: asset.PriceNekoCoins}
+	}
+	return result
+}
+
+func commandPropertyAssets(assets []v1.PropertyAssetDefinition) []economy.PropertyAssetDefinition {
+	if len(assets) == 0 {
+		return nil
+	}
+	result := make([]economy.PropertyAssetDefinition, 0, len(assets))
+	for _, asset := range assets {
+		result = append(result, economy.PropertyAssetDefinition{ID: asset.ID, Name: asset.Name,
+			PurchaseCost: asset.PurchaseCost, DailyIncome: asset.DailyIncome})
 	}
 	return result
 }

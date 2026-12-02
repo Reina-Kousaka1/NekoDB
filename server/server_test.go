@@ -823,6 +823,35 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		propertyIncome.CommandResult.Property.Income != 5 || propertyIncome.CommandResult.Property.Balance != 37 {
 		t.Fatalf("property income over mTLS response=%+v err=%v", propertyIncome, err)
 	}
+	propertyPortfolioDefinition := v1.CommandDefinition{Name: "immobilie", Version: 2, Kind: "economy.property.v1", Enabled: true,
+		PropertyAssets: []v1.PropertyAssetDefinition{
+			{ID: "cottage", Name: "Moon Cottage", PurchaseCost: 10, DailyIncome: 3},
+			{ID: "manor", Name: "Rose Manor", PurchaseCost: 20, DailyIncome: 6},
+		}}
+	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", propertyPortfolioDefinition); err != nil {
+		t.Fatalf("register property portfolio: %v", err)
+	}
+	propertyPortfolioStatus, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "property-portfolio-status-1", Operation: "command-execute",
+		Command: "immobilie", Namespace: "test", GuildID: "upgrade-guild", UserID: "upgrade-user", PropertyAction: "status"})
+	if err != nil || !propertyPortfolioStatus.OK || propertyPortfolioStatus.CommandResult == nil || propertyPortfolioStatus.CommandResult.PropertyPortfolio == nil ||
+		len(propertyPortfolioStatus.CommandResult.PropertyPortfolio.Assets) != 2 {
+		t.Fatalf("property portfolio status over mTLS response=%+v err=%v", propertyPortfolioStatus, err)
+	}
+	propertyPortfolioBuy, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "property-portfolio-buy-1", Operation: "command-execute",
+		Command: "immobilie", Namespace: "test", GuildID: "upgrade-guild", UserID: "upgrade-user",
+		PropertyAction: "buy", PropertyID: "cottage", IdempotencyKey: "property-portfolio-cottage-buy"})
+	if err != nil || !propertyPortfolioBuy.OK || propertyPortfolioBuy.CommandResult == nil || propertyPortfolioBuy.CommandResult.PropertyPortfolio == nil ||
+		propertyPortfolioBuy.CommandResult.PropertyPortfolio.Balance != 27 || len(propertyPortfolioBuy.CommandResult.PropertyPortfolio.Assets) != 1 ||
+		!propertyPortfolioBuy.CommandResult.PropertyPortfolio.Assets[0].Owned {
+		t.Fatalf("property portfolio buy over mTLS response=%+v err=%v", propertyPortfolioBuy, err)
+	}
+	propertyPortfolioCollect, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "property-portfolio-collect-1", Operation: "command-execute",
+		Command: "immobilie", Namespace: "test", GuildID: "upgrade-guild", UserID: "upgrade-user",
+		PropertyAction: "collect", PropertyID: "cottage", IdempotencyKey: "property-portfolio-cottage-collect"})
+	if err != nil || !propertyPortfolioCollect.OK || propertyPortfolioCollect.CommandResult == nil || propertyPortfolioCollect.CommandResult.PropertyPortfolio == nil ||
+		propertyPortfolioCollect.CommandResult.PropertyPortfolio.Income != 3 || propertyPortfolioCollect.CommandResult.PropertyPortfolio.Balance != 30 {
+		t.Fatalf("property portfolio collect over mTLS response=%+v err=%v", propertyPortfolioCollect, err)
+	}
 	if _, err := db.ExecuteCommand(ctx, "test", "daily", "guild-command", "stock-user", "", 0,
 		"stock-user-fund", "stock-user-fund"); err != nil {
 		t.Fatalf("fund stock integration user: %v", err)

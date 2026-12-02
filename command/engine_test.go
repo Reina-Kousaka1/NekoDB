@@ -2102,6 +2102,63 @@ func TestPropertyCommandUsesAtomicGuildScopedLedger(t *testing.T) {
 	}
 }
 
+func TestPropertyPortfolioCommandUsesConfiguredAssetsAndAtomicLedger(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "property-portfolio-command.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition := Definition{Name: "immobilie", Version: 2, Kind: KindProperty, Enabled: true,
+		PropertyPurchaseCost: 100, PropertyDailyIncome: 15,
+		PropertyAssets: []economy.PropertyAssetDefinition{
+			{ID: "cottage", Name: "Moon Cottage", PurchaseCost: 100, DailyIncome: 15},
+			{ID: "manor", Name: "Rose Manor", PurchaseCost: 250, DailyIncome: 40},
+		}}
+	if _, err := engine.PutDefinition("nekotori", "nekotori", definition); err != nil {
+		t.Fatal(err)
+	}
+	wallet, err := economy.NewScoped(store, economy.DailyConfig{Reward: 1, Cooldown: time.Hour}, "nekotori\x00nekotori")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wallet.AdjustWallet("guild-a", "member", "admin", 500, "synthetic property portfolio funds", "property-portfolio-command-fund"); err != nil {
+		t.Fatal(err)
+	}
+	invoke := func(action, assetID, key string) (Result, error) {
+		return engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "nekotori", Name: "immobilie",
+			GuildID: "guild-a", UserID: "member", PropertyAction: action, PropertyID: assetID, IdempotencyKey: key})
+	}
+	catalog, err := invoke("catalog", "", "")
+	if err != nil || catalog.PropertyPortfolio == nil || len(catalog.PropertyPortfolio.Assets) != 2 {
+		t.Fatalf("portfolio catalog=%+v err=%v", catalog.PropertyPortfolio, err)
+	}
+	legacyBuy, err := invoke("buy", "", "legacy-property-buy")
+	if err != nil || legacyBuy.Property == nil || legacyBuy.Property.Balance != 400 {
+		t.Fatalf("legacy property buy after portfolio upgrade=%+v err=%v", legacyBuy.Property, err)
+	}
+	status, err := invoke("status", "", "")
+	if err != nil || status.Property == nil || status.Property.PurchasedAt.IsZero() {
+		t.Fatalf("legacy property status after portfolio upgrade=%+v err=%v", status.Property, err)
+	}
+	bought, err := invoke("buy", "cottage", "portfolio-buy-cottage")
+	if err != nil || bought.PropertyPortfolio == nil || bought.PropertyPortfolio.Balance != 300 ||
+		!bought.PropertyPortfolio.Assets[0].Owned || bought.PropertyPortfolio.PurchaseCost != 100 {
+		t.Fatalf("portfolio buy=%+v err=%v", bought.PropertyPortfolio, err)
+	}
+	replay, err := invoke("buy", "cottage", "portfolio-buy-cottage")
+	if err != nil || !replay.Duplicate || replay.PropertyPortfolio == nil || replay.PropertyPortfolio.Balance != 300 {
+		t.Fatalf("portfolio replay=%+v err=%v", replay.PropertyPortfolio, err)
+	}
+	legacyIncome, err := invoke("collect", "", "legacy-property-collect")
+	if err != nil || legacyIncome.Property == nil || legacyIncome.Property.Income != 15 || legacyIncome.Property.Balance != 315 {
+		t.Fatalf("legacy property collect after portfolio upgrade=%+v err=%v", legacyIncome.Property, err)
+	}
+	if audit, err := wallet.ReconcileWallet("guild-a", "member"); err != nil || !audit.Consistent || audit.WalletBalance != 315 {
+		t.Fatalf("portfolio command ledger=%+v err=%v", audit, err)
+	}
+}
+
 func TestMiningRigCommandSeparatesVirtualAssetFromWallet(t *testing.T) {
 	store := openCommandStore(t, filepath.Join(t.TempDir(), "rig-command.wal"))
 	defer store.Close()

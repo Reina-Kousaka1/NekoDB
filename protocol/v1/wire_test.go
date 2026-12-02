@@ -494,13 +494,13 @@ func TestCompanyCommandFieldsRoundTrip(t *testing.T) {
 func TestPropertyCommandFieldsRoundTrip(t *testing.T) {
 	request := Request{Version: Version, RequestID: "property-request", Operation: "command-execute", Command: "immobilie",
 		Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678",
-		PropertyAction: "buy", IdempotencyKey: "property-buy-1"}
+		PropertyAction: "buy", PropertyID: "cottage", IdempotencyKey: "property-buy-1"}
 	var frame bytes.Buffer
 	if err := WriteRequest(&frame, request); err != nil {
 		t.Fatal(err)
 	}
 	decoded, err := ReadRequest(&frame)
-	if err != nil || decoded.PropertyAction != "buy" {
+	if err != nil || decoded.PropertyAction != "buy" || decoded.PropertyID != "cottage" {
 		t.Fatalf("property request=%+v err=%v", decoded, err)
 	}
 	response := Response{Version: Version, RequestID: request.RequestID, OK: true, CommandResult: &CommandResult{
@@ -519,6 +519,31 @@ func TestPropertyCommandFieldsRoundTrip(t *testing.T) {
 	request.Operation = "health"
 	if err := ValidateRequest(request); !errors.Is(err, ErrInvalidFrame) {
 		t.Fatalf("property fields on non-command operation err=%v", err)
+	}
+	portfolioRequest := Request{Version: Version, RequestID: "property-portfolio-request", Operation: "command-execute", Command: "immobilie",
+		Namespace: "nekotori", GuildID: request.GuildID, UserID: request.UserID, PropertyAction: "buy", PropertyID: "cottage",
+		IdempotencyKey: "property-portfolio-buy-1"}
+	frame.Reset()
+	if err := WriteRequest(&frame, portfolioRequest); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err = ReadRequest(&frame)
+	if err != nil || decoded.PropertyID != "cottage" {
+		t.Fatalf("portfolio property request=%+v err=%v", decoded, err)
+	}
+	portfolioResponse := Response{Version: Version, RequestID: portfolioRequest.RequestID, OK: true, CommandResult: &CommandResult{
+		Name: "immobilie", Kind: "economy.property.v1", PropertyPortfolio: &PropertyPortfolioResult{Action: "buy", GuildID: request.GuildID,
+			OwnerID: request.UserID, PropertyID: "cottage", PurchaseCost: 200, Balance: 800, DefinitionVersion: 2,
+			Assets: []PropertyAssetState{{ID: "cottage", Name: "Moon Cottage", PurchaseCost: 200, DailyIncome: 25, Owned: true,
+				PurchasedAt: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)}}}}}
+	frame.Reset()
+	if err := WriteResponse(&frame, portfolioResponse); err != nil {
+		t.Fatal(err)
+	}
+	decodedResponse, err = ReadResponse(&frame)
+	if err != nil || decodedResponse.CommandResult == nil || decodedResponse.CommandResult.PropertyPortfolio == nil ||
+		len(decodedResponse.CommandResult.PropertyPortfolio.Assets) != 1 || !decodedResponse.CommandResult.PropertyPortfolio.Assets[0].Owned {
+		t.Fatalf("property portfolio response=%+v err=%v", decodedResponse.CommandResult, err)
 	}
 }
 

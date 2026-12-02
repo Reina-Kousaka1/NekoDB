@@ -66,6 +66,7 @@ type Request struct {
 	CompanyAction              string                     `json:"company_action,omitempty"`
 	CompanyName                string                     `json:"company_name,omitempty"`
 	PropertyAction             string                     `json:"property_action,omitempty"`
+	PropertyID                 string                     `json:"property_id,omitempty"`
 	MiningRigAction            string                     `json:"mining_rig_action,omitempty"`
 	PrestigeAction             string                     `json:"prestige_action,omitempty"`
 	AchievementAction          string                     `json:"achievement_action,omitempty"`
@@ -217,53 +218,54 @@ type AchievementDefinition struct {
 }
 
 type CommandDefinition struct {
-	Name                   string                   `json:"name"`
-	Version                uint64                   `json:"version"`
-	Kind                   string                   `json:"kind"`
-	Enabled                bool                     `json:"enabled"`
-	DailyReward            int64                    `json:"daily_reward,omitempty"`
-	RewardAmount           int64                    `json:"reward_amount,omitempty"`
-	CooldownMS             int64                    `json:"cooldown_ms,omitempty"`
-	MaxBet                 int64                    `json:"max_bet,omitempty"`
-	RobSuccessBPS          uint16                   `json:"rob_success_bps,omitempty"`
-	RobMaxAmount           int64                    `json:"rob_max_amount,omitempty"`
-	LoanLimit              int64                    `json:"loan_limit,omitempty"`
-	LoanInterestBPS        uint16                   `json:"loan_interest_bps,omitempty"`
-	BountyMaxReward        int64                    `json:"bounty_max_reward,omitempty"`
-	GiveawayMaxReward      int64                    `json:"giveaway_max_reward,omitempty"`
-	UpgradeBaseCost        int64                    `json:"upgrade_base_cost,omitempty"`
-	UpgradeCostStep        int64                    `json:"upgrade_cost_step,omitempty"`
-	UpgradeMaxLevel        uint16                   `json:"upgrade_max_level,omitempty"`
-	UpgradeBonusBPS        uint16                   `json:"upgrade_bonus_bps,omitempty"`
-	CompanyFoundingCost    int64                    `json:"company_founding_cost,omitempty"`
-	CompanyDailyRevenue    int64                    `json:"company_daily_revenue,omitempty"`
-	CompanyUpgradeBaseCost int64                    `json:"company_upgrade_base_cost,omitempty"`
-	CompanyUpgradeCostStep int64                    `json:"company_upgrade_cost_step,omitempty"`
-	CompanyRevenuePerLevel int64                    `json:"company_revenue_per_level,omitempty"`
-	CompanyMaxLevel        uint16                   `json:"company_max_level,omitempty"`
-	PropertyPurchaseCost   int64                    `json:"property_purchase_cost,omitempty"`
-	PropertyDailyIncome    int64                    `json:"property_daily_income,omitempty"`
-	MiningRigPurchaseCost  int64                    `json:"mining_rig_purchase_cost,omitempty"`
-	MiningRigPowerCost     int64                    `json:"mining_rig_power_cost,omitempty"`
-	MiningRigAssetID       string                   `json:"mining_rig_asset_id,omitempty"`
-	MiningRigUnits         int64                    `json:"mining_rig_units,omitempty"`
-	SlotSymbols            []SlotSymbol             `json:"slot_symbols,omitempty"`
-	CrateID                string                   `json:"crate_id,omitempty"`
-	CrateName              string                   `json:"crate_name,omitempty"`
-	CrateOutcomes          []CrateOutcome           `json:"crate_outcomes,omitempty"`
-	Products               []CatalogProduct         `json:"products,omitempty"`
-	StockAssets            []StockDefinition        `json:"stock_assets,omitempty"`
-	CryptoAssets           []CryptoDefinition       `json:"crypto_assets,omitempty"`
-	Rotation               *CatalogRotation         `json:"rotation,omitempty"`
-	CalendarCommand        string                   `json:"calendar_command,omitempty"`
-	Calendar               *FashionCalendar         `json:"calendar,omitempty"`
-	Transformations        []TransformationVariant  `json:"transformations,omitempty"`
-	ResponseVariants       []PersonaResponseVariant `json:"response_variants,omitempty"`
-	TranscriptRetentionMS  int64                    `json:"transcript_retention_ms,omitempty"`
-	SocialCooldownMS       int64                    `json:"social_cooldown_ms,omitempty"`
-	CareerSwitchCooldownMS int64                    `json:"career_switch_cooldown_ms,omitempty"`
-	Careers                []CareerTrack            `json:"careers,omitempty"`
-	Achievements           []AchievementDefinition  `json:"achievements,omitempty"`
+	Name                   string                    `json:"name"`
+	Version                uint64                    `json:"version"`
+	Kind                   string                    `json:"kind"`
+	Enabled                bool                      `json:"enabled"`
+	DailyReward            int64                     `json:"daily_reward,omitempty"`
+	RewardAmount           int64                     `json:"reward_amount,omitempty"`
+	CooldownMS             int64                     `json:"cooldown_ms,omitempty"`
+	MaxBet                 int64                     `json:"max_bet,omitempty"`
+	RobSuccessBPS          uint16                    `json:"rob_success_bps,omitempty"`
+	RobMaxAmount           int64                     `json:"rob_max_amount,omitempty"`
+	LoanLimit              int64                     `json:"loan_limit,omitempty"`
+	LoanInterestBPS        uint16                    `json:"loan_interest_bps,omitempty"`
+	BountyMaxReward        int64                     `json:"bounty_max_reward,omitempty"`
+	GiveawayMaxReward      int64                     `json:"giveaway_max_reward,omitempty"`
+	UpgradeBaseCost        int64                     `json:"upgrade_base_cost,omitempty"`
+	UpgradeCostStep        int64                     `json:"upgrade_cost_step,omitempty"`
+	UpgradeMaxLevel        uint16                    `json:"upgrade_max_level,omitempty"`
+	UpgradeBonusBPS        uint16                    `json:"upgrade_bonus_bps,omitempty"`
+	CompanyFoundingCost    int64                     `json:"company_founding_cost,omitempty"`
+	CompanyDailyRevenue    int64                     `json:"company_daily_revenue,omitempty"`
+	CompanyUpgradeBaseCost int64                     `json:"company_upgrade_base_cost,omitempty"`
+	CompanyUpgradeCostStep int64                     `json:"company_upgrade_cost_step,omitempty"`
+	CompanyRevenuePerLevel int64                     `json:"company_revenue_per_level,omitempty"`
+	CompanyMaxLevel        uint16                    `json:"company_max_level,omitempty"`
+	PropertyPurchaseCost   int64                     `json:"property_purchase_cost,omitempty"`
+	PropertyDailyIncome    int64                     `json:"property_daily_income,omitempty"`
+	PropertyAssets         []PropertyAssetDefinition `json:"property_assets,omitempty"`
+	MiningRigPurchaseCost  int64                     `json:"mining_rig_purchase_cost,omitempty"`
+	MiningRigPowerCost     int64                     `json:"mining_rig_power_cost,omitempty"`
+	MiningRigAssetID       string                    `json:"mining_rig_asset_id,omitempty"`
+	MiningRigUnits         int64                     `json:"mining_rig_units,omitempty"`
+	SlotSymbols            []SlotSymbol              `json:"slot_symbols,omitempty"`
+	CrateID                string                    `json:"crate_id,omitempty"`
+	CrateName              string                    `json:"crate_name,omitempty"`
+	CrateOutcomes          []CrateOutcome            `json:"crate_outcomes,omitempty"`
+	Products               []CatalogProduct          `json:"products,omitempty"`
+	StockAssets            []StockDefinition         `json:"stock_assets,omitempty"`
+	CryptoAssets           []CryptoDefinition        `json:"crypto_assets,omitempty"`
+	Rotation               *CatalogRotation          `json:"rotation,omitempty"`
+	CalendarCommand        string                    `json:"calendar_command,omitempty"`
+	Calendar               *FashionCalendar          `json:"calendar,omitempty"`
+	Transformations        []TransformationVariant   `json:"transformations,omitempty"`
+	ResponseVariants       []PersonaResponseVariant  `json:"response_variants,omitempty"`
+	TranscriptRetentionMS  int64                     `json:"transcript_retention_ms,omitempty"`
+	SocialCooldownMS       int64                     `json:"social_cooldown_ms,omitempty"`
+	CareerSwitchCooldownMS int64                     `json:"career_switch_cooldown_ms,omitempty"`
+	Careers                []CareerTrack             `json:"careers,omitempty"`
+	Achievements           []AchievementDefinition   `json:"achievements,omitempty"`
 }
 
 // SlotSymbol defines a weighted slot reel symbol and its gross three-match payout.
@@ -502,6 +504,7 @@ type CommandResult struct {
 	Upgrade              *UpgradeResult           `json:"upgrade,omitempty"`
 	Company              *CompanyResult           `json:"company,omitempty"`
 	Property             *PropertyResult          `json:"property,omitempty"`
+	PropertyPortfolio    *PropertyPortfolioResult `json:"property_portfolio,omitempty"`
 	MiningRig            *MiningRigResult         `json:"mining_rig,omitempty"`
 	Prestige             *PrestigeResult          `json:"prestige,omitempty"`
 	Achievements         *AchievementsResult      `json:"achievements,omitempty"`
@@ -592,6 +595,40 @@ type PropertyResult struct {
 	LastCollectedAt   time.Time `json:"last_collected_at,omitempty"`
 	NextCollectionAt  time.Time `json:"next_collection_at"`
 	DefinitionVersion uint64    `json:"definition_version,omitempty"`
+}
+
+// PropertyAssetDefinition configures one operator-managed virtual property type.
+type PropertyAssetDefinition struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	PurchaseCost int64  `json:"purchase_cost"`
+	DailyIncome  int64  `json:"daily_income"`
+}
+
+// PropertyAssetState reports ownership and the fixed income schedule for one
+// configured virtual property type.
+type PropertyAssetState struct {
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	PurchaseCost     int64     `json:"purchase_cost"`
+	DailyIncome      int64     `json:"daily_income"`
+	Owned            bool      `json:"owned"`
+	PurchasedAt      time.Time `json:"purchased_at,omitempty"`
+	LastCollectedAt  time.Time `json:"last_collected_at,omitempty"`
+	NextCollectionAt time.Time `json:"next_collection_at,omitempty"`
+}
+
+// PropertyPortfolioResult is the bounded output of a property catalog action.
+type PropertyPortfolioResult struct {
+	Action            string               `json:"action"`
+	GuildID           string               `json:"guild_id"`
+	OwnerID           string               `json:"owner_id"`
+	PropertyID        string               `json:"property_id,omitempty"`
+	PurchaseCost      int64                `json:"purchase_cost,omitempty"`
+	Income            int64                `json:"income,omitempty"`
+	Balance           int64                `json:"balance"`
+	DefinitionVersion uint64               `json:"definition_version"`
+	Assets            []PropertyAssetState `json:"assets"`
 }
 
 // MiningRigResult reports a non-convertible, guild-scoped virtual mining operation.
@@ -1346,7 +1383,7 @@ func ValidateRequest(req Request) error {
 		len(req.StockAction) > 16 || len(req.CryptoAction) > 16 || len(req.LoanAction) > 8 || len(req.BountyAction) > 8 || len(req.BountyID) > 16 ||
 		len(req.GiveawayAction) > 8 || len(req.GiveawayID) > 16 || len(req.GiveawayTitle) > 160 ||
 		len(req.BountyDescription) > 1024 || req.Quantity < 0 || len(req.UpgradeAction) > 8 ||
-		len(req.CompanyAction) > 16 || len(req.CompanyName) > 256 || len(req.PropertyAction) > 16 || len(req.MiningRigAction) > 16 || len(req.PrestigeAction) > 16 ||
+		len(req.CompanyAction) > 16 || len(req.CompanyName) > 256 || len(req.PropertyAction) > 16 || len(req.PropertyID) > 32 || len(req.MiningRigAction) > 16 || len(req.PrestigeAction) > 16 ||
 		len(req.AchievementAction) > 8 || len(req.AchievementID) > 32 ||
 		len(req.ReminderAction) > 16 || len(req.ReminderID) > maxIDBytes || len(req.ReminderText) > 500 || len(req.ReminderClaimID) > 64 || req.ReminderLimit < 0 || req.ReminderLimit > 64 ||
 		len(req.Slot) > 16 || len(req.PresetAction) > 8 || len(req.PresetName) > 24 || len(req.DataTypeAction) > 16 ||
@@ -1393,6 +1430,9 @@ func ValidateRequest(req Request) error {
 		return ErrInvalidFrame
 	}
 	if req.ReminderDueAt != nil && req.ReminderDueAt.IsZero() {
+		return ErrInvalidFrame
+	}
+	if req.PropertyID != "" && req.Operation != "command-execute" {
 		return ErrInvalidFrame
 	}
 	if (req.CompanyAction != "" || req.CompanyName != "" || req.PropertyAction != "") && req.Operation != "command-execute" {
