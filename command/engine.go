@@ -25,6 +25,7 @@ import (
 	"github.com/Reina-Kousaka1/NekoDB/modmail"
 	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 	"github.com/Reina-Kousaka1/NekoDB/relationship"
+	"github.com/Reina-Kousaka1/NekoDB/reminder"
 	"github.com/Reina-Kousaka1/NekoDB/social"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
@@ -101,6 +102,8 @@ const (
 	// KindModmailOutbox stores private Modmail delivery payloads in the encrypted
 	// store until delivery is resolved or the bounded retention period expires.
 	KindModmailOutbox = "modmail.delivery.v1"
+	// KindReminder stores durable guild-scoped scheduled member messages.
+	KindReminder = "utility.reminder.v1"
 	// KindSocial provides consent-gated, guild-scoped social interactions.
 	KindSocial = "social.interaction.v1"
 	// KindRelationship manages a mutually confirmed guild-scoped relationship.
@@ -323,6 +326,12 @@ type Invocation struct {
 	ModmailChannelID        string
 	ModmailChannelMessageID string
 	TranscriptLimit         int
+	ReminderAction          string
+	ReminderID              string
+	ReminderText            string
+	ReminderDueAt           time.Time
+	ReminderClaimID         string
+	ReminderLimit           int
 	ResponseContext         string
 	ResponseLocale          string
 	SelectionKey            string
@@ -386,6 +395,9 @@ type Result struct {
 	PersonaResponse      string                        `json:"persona_response,omitempty"`
 	CareerProfile        *economy.CareerProfile        `json:"career_profile,omitempty"`
 	Career               *economy.CareerResult         `json:"career,omitempty"`
+	Reminder             *reminder.Item                `json:"reminder,omitempty"`
+	Reminders            []reminder.Item               `json:"reminders,omitempty"`
+	ReminderAffected     int                           `json:"reminder_affected,omitempty"`
 }
 
 // Engine stores command definitions and delegates execution only to its
@@ -812,6 +824,12 @@ func ValidateDefinition(definition Definition) error {
 				definition.DeliveryRetentionMS > int64(modmail.MaxOutboxRetention/time.Millisecond))) {
 			return ErrInvalid
 		}
+	case KindReminder:
+		if definition.CalendarCommand != "" || definition.Calendar != nil || definition.DailyReward != 0 || definition.RewardAmount != 0 ||
+			definition.CooldownMS != 0 || len(definition.Products) != 0 || len(definition.Transformations) != 0 ||
+			definition.TranscriptRetentionMS != 0 || definition.DeliveryRetentionMS != 0 {
+			return ErrInvalid
+		}
 	default:
 		return ErrInvalid
 	}
@@ -1191,6 +1209,15 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 	}
 	if definition.Kind != KindModmailOutbox && (invocation.ModmailDelivery != nil || invocation.ModmailClaimID != "" ||
 		invocation.ModmailChannelID != "" || invocation.ModmailChannelMessageID != "") {
+		return Result{}, ErrInvalid
+	}
+	if definition.Kind != KindReminder && (invocation.ReminderAction != "" || invocation.ReminderID != "" || invocation.ReminderText != "" ||
+		!invocation.ReminderDueAt.IsZero() || invocation.ReminderClaimID != "" || invocation.ReminderLimit != 0) {
+		return Result{}, ErrInvalid
+	}
+	if definition.Kind == KindReminder && (invocation.ReminderAction != "" && invocation.ReminderAction != "create" && invocation.ReminderAction != "list" &&
+		invocation.ReminderAction != "cancel" && invocation.ReminderAction != "claim" && invocation.ReminderAction != "delivered" &&
+		invocation.ReminderAction != "unknown" && invocation.ReminderAction != "release" && invocation.ReminderAction != "recover" && invocation.ReminderAction != "prune") {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindRefund && invocation.PurchaseReference != "" {
@@ -2035,6 +2062,97 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 				return Result{}, err
 			}
 			result.ModmailAffected = affected
+		default:
+			return Result{}, ErrInvalid
+		}
+	case KindReminder:
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.ModmailAction != "" ||
+			invocation.ModmailMessageID != "" || invocation.ModmailDirection != "" || invocation.ModmailContent != "" || invocation.ModmailGeneration != 0 ||
+			invocation.ModmailCursor != "" || invocation.ModmailDelivery != nil || invocation.ModmailClaimID != "" || invocation.ModmailChannelID != "" ||
+			invocation.ModmailChannelMessageID != "" || invocation.ResponseContext != "" || invocation.ResponseLocale != "" || invocation.SelectionKey != "" ||
+			invocation.SocialAction != "" || invocation.RelationshipAction != "" || invocation.CareerAction != "" || invocation.CareerCode != "" || invocation.CareerActivity != "" {
+			return Result{}, ErrInvalid
+		}
+		queue, err := reminder.New(e.store, invocation.ApplicationID+"\x00"+invocation.Namespace, e.now)
+		if err != nil {
+			return Result{}, err
+		}
+		switch invocation.ReminderAction {
+		case "create":
+			if invocation.ReminderID == "" || invocation.ReminderText == "" || invocation.ReminderDueAt.IsZero() || invocation.ReminderClaimID != "" ||
+				invocation.ReminderLimit != 0 || invocation.IdempotencyKey != "" {
+				return Result{}, ErrInvalid
+			}
+			duplicate, createErr := queue.Create(invocation.GuildID, invocation.UserID, invocation.ReminderID,
+				invocation.ReminderText, invocation.ReminderDueAt)
+			if createErr != nil {
+				return Result{}, createErr
+			}
+			result.Duplicate = duplicate
+		case "list":
+			if invocation.ReminderID != "" || invocation.ReminderText != "" || !invocation.ReminderDueAt.IsZero() || invocation.ReminderClaimID != "" ||
+				invocation.ReminderLimit < 1 || invocation.ReminderLimit > 20 || invocation.IdempotencyKey != "" {
+				return Result{}, ErrInvalid
+			}
+			items, listErr := queue.List(invocation.GuildID, invocation.UserID, invocation.ReminderLimit)
+			if listErr != nil {
+				return Result{}, listErr
+			}
+			result.Reminders = items
+		case "cancel":
+			if invocation.ReminderID == "" || invocation.ReminderText != "" || !invocation.ReminderDueAt.IsZero() || invocation.ReminderClaimID != "" ||
+				invocation.ReminderLimit != 0 || !identifier.MatchString(invocation.IdempotencyKey) {
+				return Result{}, ErrInvalid
+			}
+			changed, cancelErr := queue.Cancel(invocation.GuildID, invocation.UserID, invocation.ReminderID, invocation.IdempotencyKey)
+			if cancelErr != nil {
+				return Result{}, cancelErr
+			}
+			result.Duplicate = !changed
+		case "claim":
+			if invocation.ReminderID != "" || invocation.ReminderText != "" || !invocation.ReminderDueAt.IsZero() || invocation.ReminderClaimID == "" ||
+				invocation.ReminderLimit != 0 || invocation.IdempotencyKey != "" {
+				return Result{}, ErrInvalid
+			}
+			item, found, claimErr := queue.ClaimDue(invocation.ReminderClaimID)
+			if claimErr != nil {
+				return Result{}, claimErr
+			}
+			if found {
+				result.Reminder = &item
+			}
+		case "delivered", "unknown", "release":
+			if invocation.ReminderID == "" || invocation.ReminderText != "" || !invocation.ReminderDueAt.IsZero() || invocation.ReminderClaimID == "" ||
+				invocation.ReminderLimit != 0 || invocation.IdempotencyKey != "" {
+				return Result{}, ErrInvalid
+			}
+			var finishErr error
+			switch invocation.ReminderAction {
+			case "delivered":
+				finishErr = queue.Complete(invocation.GuildID, invocation.UserID, invocation.ReminderID, invocation.ReminderClaimID, e.now())
+			case "unknown":
+				finishErr = queue.MarkUnknown(invocation.GuildID, invocation.UserID, invocation.ReminderID, invocation.ReminderClaimID)
+			case "release":
+				finishErr = queue.Release(invocation.GuildID, invocation.UserID, invocation.ReminderID, invocation.ReminderClaimID)
+			}
+			if finishErr != nil {
+				return Result{}, finishErr
+			}
+		case "recover", "prune":
+			if invocation.ReminderID != "" || invocation.ReminderText != "" || !invocation.ReminderDueAt.IsZero() || invocation.ReminderClaimID != "" ||
+				invocation.ReminderLimit < 1 || invocation.ReminderLimit > 64 || !identifier.MatchString(invocation.IdempotencyKey) {
+				return Result{}, ErrInvalid
+			}
+			var affected int
+			if invocation.ReminderAction == "recover" {
+				affected, err = queue.RecoverExpiredClaims(invocation.IdempotencyKey, invocation.ReminderLimit)
+			} else {
+				affected, err = queue.PruneExpired(invocation.IdempotencyKey, invocation.ReminderLimit)
+			}
+			if err != nil {
+				return Result{}, err
+			}
+			result.ReminderAffected = affected
 		default:
 			return Result{}, ErrInvalid
 		}

@@ -64,6 +64,12 @@ type Request struct {
 	PropertyAction          string                  `json:"property_action,omitempty"`
 	MiningRigAction         string                  `json:"mining_rig_action,omitempty"`
 	PrestigeAction          string                  `json:"prestige_action,omitempty"`
+	ReminderAction          string                  `json:"reminder_action,omitempty"`
+	ReminderID              string                  `json:"reminder_id,omitempty"`
+	ReminderText            string                  `json:"reminder_text,omitempty"`
+	ReminderDueAt           *time.Time              `json:"reminder_due_at,omitempty"`
+	ReminderClaimID         string                  `json:"reminder_claim_id,omitempty"`
+	ReminderLimit           int                     `json:"reminder_limit,omitempty"`
 	Amount                  int64                   `json:"amount,omitempty"`
 	ExpectedCounter         *int64                  `json:"expected_counter,omitempty"`
 	ExpectedCounterExists   *bool                   `json:"expected_counter_exists,omitempty"`
@@ -480,7 +486,26 @@ type CommandResult struct {
 	Relationship         *RelationshipResult    `json:"relationship,omitempty"`
 	CareerProfile        *CareerProfile         `json:"career_profile,omitempty"`
 	Career               *CareerResult          `json:"career,omitempty"`
+	Reminder             *ReminderItem          `json:"reminder,omitempty"`
+	Reminders            []ReminderItem         `json:"reminders,omitempty"`
+	ReminderAffected     int                    `json:"reminder_affected,omitempty"`
 	PersonaResponse      string                 `json:"persona_response,omitempty"`
+}
+
+// ReminderItem is a bounded, durable scheduled message owned by a guild member.
+type ReminderItem struct {
+	GuildID       string    `json:"guild_id"`
+	UserID        string    `json:"user_id"`
+	ID            string    `json:"id"`
+	Text          string    `json:"text,omitempty"`
+	PayloadDigest string    `json:"payload_digest"`
+	DueAt         time.Time `json:"due_at"`
+	CreatedAt     time.Time `json:"created_at"`
+	ExpiresAt     time.Time `json:"expires_at"`
+	State         string    `json:"state"`
+	ClaimID       string    `json:"claim_id,omitempty"`
+	ClaimUntil    time.Time `json:"claim_until,omitempty"`
+	DeliveredAt   time.Time `json:"delivered_at,omitempty"`
 }
 
 // UpgradeResult is the bounded result of viewing or buying a work-upgrade level.
@@ -1137,7 +1162,7 @@ type Receipt struct {
 
 func ValidateRequest(req Request) error {
 	maxLimit := 20
-	if req.Operation == "command-execute" && (req.Command == "modmail-transcript" || req.Command == "modmail-outbox") {
+	if req.Operation == "command-execute" && (req.Command == "modmail-transcript" || req.Command == "modmail-outbox" || req.Command == "reminder") {
 		maxLimit = 32
 		if req.Command == "modmail-outbox" {
 			maxLimit = 64
@@ -1157,6 +1182,7 @@ func ValidateRequest(req Request) error {
 		len(req.StockAction) > 16 || len(req.LoanAction) > 8 || len(req.BountyAction) > 8 || len(req.BountyID) > 16 ||
 		len(req.BountyDescription) > 1024 || req.Quantity < 0 || len(req.UpgradeAction) > 8 ||
 		len(req.CompanyAction) > 16 || len(req.CompanyName) > 256 || len(req.PropertyAction) > 16 || len(req.MiningRigAction) > 16 || len(req.PrestigeAction) > 16 ||
+		len(req.ReminderAction) > 16 || len(req.ReminderID) > maxIDBytes || len(req.ReminderText) > 500 || len(req.ReminderClaimID) > 64 || req.ReminderLimit < 0 || req.ReminderLimit > 64 ||
 		len(req.Slot) > 16 || len(req.PresetAction) > 8 || len(req.PresetName) > 24 || len(req.DataTypeAction) > 16 ||
 		len(req.Member) > 192 || len(req.BankAction) > 8 ||
 		req.Limit < 0 || req.Limit > maxLimit ||
@@ -1185,6 +1211,12 @@ func ValidateRequest(req Request) error {
 		return ErrInvalidFrame
 	}
 	if req.PrestigeAction != "" && req.Operation != "command-execute" {
+		return ErrInvalidFrame
+	}
+	if (req.ReminderAction != "" || req.ReminderID != "" || req.ReminderText != "" || req.ReminderDueAt != nil || req.ReminderClaimID != "" || req.ReminderLimit != 0) && req.Operation != "command-execute" {
+		return ErrInvalidFrame
+	}
+	if req.ReminderDueAt != nil && req.ReminderDueAt.IsZero() {
 		return ErrInvalidFrame
 	}
 	if (req.CompanyAction != "" || req.CompanyName != "" || req.PropertyAction != "") && req.Operation != "command-execute" {

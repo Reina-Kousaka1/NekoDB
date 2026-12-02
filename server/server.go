@@ -32,6 +32,7 @@ import (
 	"github.com/Reina-Kousaka1/NekoDB/modmail"
 	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 	"github.com/Reina-Kousaka1/NekoDB/relationship"
+	"github.com/Reina-Kousaka1/NekoDB/reminder"
 	"github.com/Reina-Kousaka1/NekoDB/social"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
@@ -524,7 +525,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		response.Code, response.Message = "FORBIDDEN", "operation is not authorized"
 		return response
 	}
-	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.LoanAction != "" || req.BountyAction != "" || req.BountyID != "" || req.BountyDescription != "" || req.UpgradeAction != "" || req.CompanyAction != "" || req.CompanyName != "" || req.PropertyAction != "" || req.MiningRigAction != "" || req.PrestigeAction != "" || req.StockAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.RelationshipAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
+	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.LoanAction != "" || req.BountyAction != "" || req.BountyID != "" || req.BountyDescription != "" || req.UpgradeAction != "" || req.CompanyAction != "" || req.CompanyName != "" || req.PropertyAction != "" || req.MiningRigAction != "" || req.PrestigeAction != "" || req.ReminderAction != "" || req.ReminderID != "" || req.ReminderText != "" || req.ReminderDueAt != nil || req.ReminderClaimID != "" || req.ReminderLimit != 0 || req.StockAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.RelationshipAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
 		req.ModmailMessageID != "" || req.ModmailDirection != "" || req.ModmailContent != "" || req.ModmailGeneration != 0 || req.ModmailCursor != "" || req.ModerationPhase != "" ||
 		req.ModmailDelivery != nil || req.ModmailClaimID != "" || req.ModmailChannelID != "" || req.ModmailChannelMessageID != "" ||
 		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0 ||
@@ -805,6 +806,10 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			response.Code, response.Message = "INVALID_REQUEST", "command invocation is invalid"
 			return response
 		}
+		var reminderDueAt time.Time
+		if req.ReminderDueAt != nil {
+			reminderDueAt = *req.ReminderDueAt
+		}
 		result, err := s.commands.Execute(command.Invocation{ApplicationID: appID, Namespace: req.Namespace,
 			Name: req.Command, GuildID: req.GuildID, UserID: req.UserID, RecipientID: req.RecipientID, ItemID: req.ItemID,
 			ListingID: req.ListingID, MarketplaceCursor: req.MarketplaceCursor, MarketplaceAction: req.MarketplaceAction,
@@ -817,7 +822,9 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			UpgradeAction: req.UpgradeAction, CompanyAction: req.CompanyAction, CompanyName: req.CompanyName, PropertyAction: req.PropertyAction,
 			MiningRigAction: req.MiningRigAction,
 			PrestigeAction:  req.PrestigeAction,
-			BountyID:        req.BountyID, BountyDescription: req.BountyDescription, Amount: req.Amount,
+			ReminderAction:  req.ReminderAction, ReminderID: req.ReminderID, ReminderText: req.ReminderText,
+			ReminderClaimID: req.ReminderClaimID, ReminderLimit: req.ReminderLimit, ReminderDueAt: reminderDueAt,
+			BountyID: req.BountyID, BountyDescription: req.BountyDescription, Amount: req.Amount,
 			ModerationAction: req.ModerationAction, ModerationPhase: req.ModerationPhase,
 			ModerationOutcome: req.ModerationOutcome, ModerationCaseNumber: req.ModerationCaseNumber, TargetID: req.TargetID,
 			Reason: req.Reason, DurationMS: req.DurationMS, PurgeLimit: req.PurgeLimit,
@@ -954,9 +961,15 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "Modmail source message conflicts with a recorded delivery"
 			case errors.Is(err, modmail.ErrOutboxFull):
 				response.Code, response.Message = "QUEUE_FULL", "Modmail delivery queue is full"
+			case errors.Is(err, reminder.ErrConflict):
+				response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "reminder identity conflicts with an existing request"
+			case errors.Is(err, reminder.ErrLimit):
+				response.Code, response.Message = "LIMIT_REACHED", "reminder limit reached"
+			case errors.Is(err, reminder.ErrClaim):
+				response.Code, response.Message = "CLAIM_INVALID", "reminder claim is no longer valid"
 			case errors.Is(err, storage.ErrOutcomeUnknown):
 				response.Code, response.Message = "COMMIT_UNKNOWN", "commit outcome is unknown; retry only with the same idempotency key"
-			case errors.Is(err, command.ErrInvalid), errors.Is(err, economy.ErrInvalidRequest), errors.Is(err, moderation.ErrInvalidRequest), errors.Is(err, modmail.ErrInvalidRequest), errors.Is(err, social.ErrInvalid), errors.Is(err, relationship.ErrInvalid):
+			case errors.Is(err, command.ErrInvalid), errors.Is(err, economy.ErrInvalidRequest), errors.Is(err, moderation.ErrInvalidRequest), errors.Is(err, modmail.ErrInvalidRequest), errors.Is(err, reminder.ErrInvalidRequest), errors.Is(err, social.ErrInvalid), errors.Is(err, relationship.ErrInvalid):
 				response.Code, response.Message = "INVALID_REQUEST", "command invocation is invalid"
 			default:
 				response.Code, response.Message = "UNAVAILABLE", "command execution is unavailable"
@@ -970,6 +983,13 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		if item := result.ModmailDelivery; item != nil {
 			response.CommandResult.ModmailDelivery = modmailDeliveryItemToProtocol(*item)
 		}
+		if item := result.Reminder; item != nil {
+			response.CommandResult.Reminder = reminderItemToProtocol(*item)
+		}
+		for _, item := range result.Reminders {
+			response.CommandResult.Reminders = append(response.CommandResult.Reminders, *reminderItemToProtocol(item))
+		}
+		response.CommandResult.ReminderAffected = result.ReminderAffected
 		if result.SocialConsent != nil {
 			response.CommandResult.SocialConsent = &v1.SocialConsentResult{GuildID: result.SocialConsent.GuildID,
 				UserID: result.SocialConsent.UserID, Enabled: result.SocialConsent.Enabled, Changed: result.SocialConsent.Changed,
@@ -2114,7 +2134,7 @@ func validEconomyTransferRequest(req v1.Request) bool {
 
 func validCommandRegistration(req v1.Request) bool {
 	return appIDPattern.MatchString(req.TargetApplicationID) && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) &&
-		req.MiningRigAction == "" && req.PrestigeAction == "" &&
+		req.MiningRigAction == "" && req.PrestigeAction == "" && req.ReminderAction == "" && req.ReminderID == "" && req.ReminderText == "" && req.ReminderDueAt == nil && req.ReminderClaimID == "" && req.ReminderLimit == 0 &&
 		req.ResponseLocale == "" && req.TransformationAction == "" && req.SocialAction == "" && req.RelationshipAction == "" && req.CareerAction == "" && req.CareerCode == "" && req.CareerActivity == "" && req.StockAction == "" &&
 		req.BountyAction == "" && req.BountyID == "" && req.BountyDescription == "" &&
 		req.ItemID == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && req.Key == "" && req.GuildID == "" && req.UserID == "" && req.RecipientID == "" && req.Amount == 0 &&
@@ -2152,6 +2172,7 @@ func validCommandExecution(req v1.Request) bool {
 		len(req.BountyAction) <= 8 && len(req.ModerationAction) <= 32 && len(req.TargetID) <= 64 &&
 		len(req.Reason) <= 512 && req.DurationMS >= 0 && req.DurationMS <= int64((28*24*time.Hour)/time.Millisecond) && req.PurgeLimit >= 0 && req.PurgeLimit <= 100 &&
 		validSocialAction && validRelationshipAction && len(req.CareerAction) <= 16 && len(req.CareerCode) <= 24 && len(req.CareerActivity) <= 24 &&
+		validReminderCommandFields(req) &&
 		(req.ModmailAction == "" || req.ModmailAction == "get" || req.ModmailAction == "receive" || req.ModmailAction == "assign" ||
 			req.ModmailAction == "release" || req.ModmailAction == "close" || req.ModmailAction == "reopen" || req.ModmailAction == "append" ||
 			req.ModmailAction == "read" || req.ModmailAction == "prune" || req.ModmailAction == "enqueue" || req.ModmailAction == "claim" ||
@@ -2160,6 +2181,21 @@ func validCommandExecution(req v1.Request) bool {
 		((req.ModerationPhase == "complete" || req.ModerationPhase == "reconcile") || req.ModerationOutcome == "") &&
 		(req.ModerationPhase != "reconcile" || ((req.ModerationOutcome == "succeeded" || req.ModerationOutcome == "failed") &&
 			req.ModerationAction == "" && req.TargetID == "" && req.DurationMS == 0 && req.PurgeLimit == 0 && req.Reason != ""))
+}
+
+func validReminderCommandFields(req v1.Request) bool {
+	if req.ReminderAction == "" {
+		return req.ReminderID == "" && req.ReminderText == "" && req.ReminderDueAt == nil && req.ReminderClaimID == "" && req.ReminderLimit == 0
+	}
+	if req.Command != "reminder" || (req.ReminderDueAt != nil && req.ReminderDueAt.IsZero()) {
+		return false
+	}
+	switch req.ReminderAction {
+	case "create", "list", "cancel", "claim", "delivered", "unknown", "release", "recover", "prune":
+		return true
+	default:
+		return false
+	}
 }
 
 func commandTransformations(values []v1.TransformationVariant) []command.TransformationVariant {
@@ -2267,6 +2303,12 @@ func modmailDeliveryItemToProtocol(value modmail.DeliveryItem) *v1.ModmailDelive
 		State: value.State, ContentDigest: value.ContentDigest, EnqueuedAt: value.EnqueuedAt, ExpiresAt: value.ExpiresAt,
 		ClaimID: value.ClaimID, ClaimUntil: value.ClaimUntil, ChannelID: value.ChannelID,
 		ChannelMessageID: value.ChannelMessageID, DeliveredAt: value.DeliveredAt}
+}
+
+func reminderItemToProtocol(value reminder.Item) *v1.ReminderItem {
+	return &v1.ReminderItem{GuildID: value.GuildID, UserID: value.UserID, ID: value.ID, Text: value.Text,
+		PayloadDigest: value.PayloadDigest, DueAt: value.DueAt, CreatedAt: value.CreatedAt, ExpiresAt: value.ExpiresAt,
+		State: value.State, ClaimID: value.ClaimID, ClaimUntil: value.ClaimUntil, DeliveredAt: value.DeliveredAt}
 }
 
 func commandPersonaResponseVariants(values []v1.PersonaResponseVariant) []command.PersonaResponseVariant {

@@ -351,7 +351,21 @@ func TestAutoModProtocolIsGuildScopedOptInAndAudited(t *testing.T) {
 
 func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	certs := makeCertificates(t, "nekotori")
-	store, err := storage.Open(filepath.Join(t.TempDir(), "store.wal"), make([]byte, 32))
+	root := t.TempDir()
+	key := make([]byte, 32)
+	initial, err := storage.Open(filepath.Join(root, "initial.wal"), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpointPath := filepath.Join(root, "store.wal")
+	if _, err := initial.CreateCheckpoint(checkpointPath, key); err != nil {
+		_ = initial.Close()
+		t.Fatal("create checkpoint-v3 test store:", err)
+	}
+	if err := initial.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := storage.Open(checkpointPath, key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -485,6 +499,28 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	}
 	if _, err := admin.RegisterCommand(ctx, "otherapp", "test", dailyDefinition); err == nil || !strings.Contains(err.Error(), "FORBIDDEN") {
 		t.Fatalf("admin registered an unlisted command target: %v", err)
+	}
+	reminderDefinition := v1.CommandDefinition{Name: "reminder", Version: 1, Kind: "utility.reminder.v1", Enabled: true}
+	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", reminderDefinition); err != nil {
+		t.Fatalf("admin reminder command registration: %v", err)
+	}
+	reminderDue := time.Now().UTC().Add(2 * time.Minute)
+	reminderCreate := v1.Request{Version: v1.Version, RequestID: "reminder-create-request", Operation: "command-execute",
+		Command: "reminder", Namespace: "test", GuildID: "guild-reminder", UserID: "member-reminder",
+		ReminderAction: "create", ReminderID: "reminder-create-id", ReminderText: "drink water", ReminderDueAt: &reminderDue}
+	createdReminder, err := db.Do(ctx, reminderCreate)
+	if err != nil || !createdReminder.OK || createdReminder.CommandResult == nil || createdReminder.CommandResult.Kind != "utility.reminder.v1" || createdReminder.CommandResult.Duplicate {
+		t.Fatalf("create reminder response=%+v err=%v", createdReminder, err)
+	}
+	reminderCreate.RequestID = "reminder-create-replay"
+	replayedReminder, err := db.Do(ctx, reminderCreate)
+	if err != nil || !replayedReminder.OK || replayedReminder.CommandResult == nil || !replayedReminder.CommandResult.Duplicate {
+		t.Fatalf("replay reminder response=%+v err=%v", replayedReminder, err)
+	}
+	listedReminder, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "reminder-list-request", Operation: "command-execute",
+		Command: "reminder", Namespace: "test", GuildID: "guild-reminder", UserID: "member-reminder", ReminderAction: "list", ReminderLimit: 20})
+	if err != nil || !listedReminder.OK || listedReminder.CommandResult == nil || len(listedReminder.CommandResult.Reminders) != 1 {
+		t.Fatalf("list reminder response=%+v err=%v", listedReminder, err)
 	}
 	balanceDefinition := v1.CommandDefinition{Name: "balance", Version: 1, Kind: "economy.balance.v1", Enabled: true}
 	profileDefinition := v1.CommandDefinition{Name: "profile", Version: 1, Kind: "economy.profile.v1", Enabled: true}

@@ -771,6 +771,43 @@ expose claimed payloads through public commands or logs. See
 [`modmail-delivery-outbox.md`](modmail-delivery-outbox.md) for the operational
 contract.
 
+## Scheduled reminders
+
+The separately registered `reminder` command uses kind
+`utility.reminder.v1`. It stores one guild-scoped reminder per Discord
+interaction identity and supports `create`, `list`, and owner-only `cancel`
+actions, plus worker-only `claim`, `delivered`, `unknown`, `release`, `recover`,
+and `prune` actions. The command is application and namespace scoped, and its
+storage key additionally includes the guild and member IDs.
+
+Creation accepts `reminder_id`, `reminder_text`, and an absolute UTC
+`reminder_due_at`. The caller must reuse the same ID and exact payload when
+resolving an uncertain request. A changed payload for the same ID is rejected.
+Text is limited to 500 UTF-8 bytes, due times must be at least one minute and
+no more than 365 days ahead, and each member is limited to 32 pending and 64
+retained reminders. Records and retry receipts expire after 30 days from the
+scheduled time. Creation, cancellation, claiming, completion, uncertainty, and
+release are persisted atomically. Bounded TTL receipts require a checkpoint-v3
+store; older storage formats fail closed until upgraded using the existing
+offline checkpoint process.
+
+Workers call `claim` with a fresh opaque `reminder_claim_id`. The lease lasts
+two minutes, and reusing that claim ID recovers the same active claim. After a
+successful Discord send, `delivered` records completion and erases the body.
+If the send outcome is ambiguous, `unknown` preserves the body for diagnosis
+but prevents automatic retry. `release` is permitted only when the caller can
+prove that no send occurred. Expired claims are converted to `unknown`; they
+are never automatically redelivered. This reduces duplicate messages but
+cannot guarantee exactly-once delivery across Discord and NekoDB. `prune` and
+`recover` operate in bounded pages. Do not expose worker actions or reminder
+bodies through public commands or logs.
+
+Responses use `command_result.reminder` for a single record,
+`command_result.reminders` for bounded owner history, and
+`command_result.reminder_affected` for maintenance counts. The command
+definition must be provisioned by a trusted operator; the application
+certificate needs `command-execute` but must not receive `command-register`.
+
 ## Career progression
 
 The `economy.career.v1` command defines at most three guild-scoped career

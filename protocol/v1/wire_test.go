@@ -552,6 +552,44 @@ func TestModmailOutboxFieldsRoundTripAndAreBounded(t *testing.T) {
 	}
 }
 
+func TestReminderCommandFieldsAndResultsRoundTripWithBounds(t *testing.T) {
+	due := time.Date(2026, 12, 2, 12, 5, 0, 0, time.UTC)
+	request := Request{Version: Version, RequestID: "reminder-1", Operation: "command-execute", Command: "reminder",
+		Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678",
+		ReminderAction: "create", ReminderID: "reminder-1", ReminderText: "drink water", ReminderDueAt: &due}
+	var frame bytes.Buffer
+	if err := WriteRequest(&frame, request); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadRequest(&frame)
+	if err != nil || decoded.ReminderAction != "create" || decoded.ReminderText != request.ReminderText ||
+		decoded.ReminderDueAt == nil || !decoded.ReminderDueAt.Equal(due) {
+		t.Fatalf("decoded reminder request=%+v err=%v", decoded, err)
+	}
+	request.ReminderText = string(bytes.Repeat([]byte("x"), 501))
+	if err := ValidateRequest(request); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("oversized reminder text error=%v", err)
+	}
+	request.ReminderText = "drink water"
+	request.Operation = "get"
+	if err := ValidateRequest(request); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("reminder command fields on generic operation error=%v", err)
+	}
+	item := ReminderItem{GuildID: request.GuildID, UserID: request.UserID, ID: "reminder-1", Text: "drink water",
+		PayloadDigest: strings.Repeat("a", 64), DueAt: due, CreatedAt: due.Add(-time.Hour), ExpiresAt: due.Add(30 * 24 * time.Hour), State: "pending"}
+	response := Response{Version: Version, RequestID: "reminder-response", OK: true, CommandResult: &CommandResult{
+		Name: "reminder", Kind: "utility.reminder.v1", Reminders: []ReminderItem{item}}}
+	var responseFrame bytes.Buffer
+	if err := WriteResponse(&responseFrame, response); err != nil {
+		t.Fatal(err)
+	}
+	decodedResponse, err := ReadResponse(&responseFrame)
+	if err != nil || decodedResponse.CommandResult == nil || len(decodedResponse.CommandResult.Reminders) != 1 ||
+		decodedResponse.CommandResult.Reminders[0].PayloadDigest != item.PayloadDigest {
+		t.Fatalf("decoded reminder response=%+v err=%v", decodedResponse, err)
+	}
+}
+
 func TestModerationHistoryRequestAndResponseRoundTripAndBounds(t *testing.T) {
 	request := Request{Version: Version, RequestID: "history-1", Operation: "moderation-history",
 		Namespace: "nekotori", GuildID: "guild-123", Limit: 20}
