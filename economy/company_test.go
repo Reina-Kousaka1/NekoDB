@@ -119,6 +119,50 @@ func TestConcurrentCompanyCollectionCreditsOnce(t *testing.T) {
 	}
 }
 
+func TestCompanyRenameIsAtomicIdempotentAndDurable(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "company-rename.wal")
+	store, engine := openTestEngine(t, path, &now)
+	config := CompanyConfig{FoundingCost: 10, DailyRevenue: 3, DefinitionVersion: 1}
+	if _, err := engine.AdjustWallet("guild", "owner", "operator", 10, "synthetic company rename funds", "rename-fund"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Company("found", "guild", "owner", "Moonlight Tea", "rename-found", config); err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := engine.Company("rename", "guild", "owner", "Midnight Tea Room", "rename-1", config)
+	if err != nil || renamed.Action != "rename" || renamed.Name != "Midnight Tea Room" || renamed.Balance != 0 {
+		t.Fatalf("rename=%+v err=%v", renamed, err)
+	}
+	replay, err := engine.Company("rename", "guild", "owner", "Midnight Tea Room", "rename-1", config)
+	if err != nil || !replay.Duplicate || replay.Name != renamed.Name || replay.Balance != renamed.Balance {
+		t.Fatalf("rename replay=%+v err=%v", replay, err)
+	}
+	if _, err := engine.Company("rename", "guild", "owner", "Different Name", "rename-1", config); !errors.Is(err, ErrIdempotency) {
+		t.Fatalf("changed payload with same rename key err=%v", err)
+	}
+	if _, err := engine.Company("rename", "guild", "owner", "Midnight Tea Room", "rename-2", config); !errors.Is(err, ErrCompanyName) {
+		t.Fatalf("unchanged rename err=%v", err)
+	}
+	entries, _, _, err := engine.LedgerPage("guild", "owner", "", 10)
+	if err != nil || len(entries) != 2 || entries[0].Kind != "company-found" {
+		t.Fatalf("non-financial rename unexpectedly changed wallet ledger: entries=%+v err=%v", entries, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, engine = openTestEngine(t, path, &now)
+	defer store.Close()
+	status, err := engine.Company("status", "guild", "owner", "", "", config)
+	if err != nil || status.Name != "Midnight Tea Room" || status.Balance != 0 {
+		t.Fatalf("reopened renamed company=%+v err=%v", status, err)
+	}
+	replay, err = engine.Company("rename", "guild", "owner", "Midnight Tea Room", "rename-1", config)
+	if err != nil || !replay.Duplicate || replay.Name != "Midnight Tea Room" {
+		t.Fatalf("durable rename replay=%+v err=%v", replay, err)
+	}
+}
+
 func TestCompanyRejectsInvalidConfigurationAndNames(t *testing.T) {
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "company-invalid.wal"), &now)

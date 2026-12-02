@@ -20,6 +20,7 @@ const (
 var (
 	ErrCompanyExists   = errors.New("guild member already owns a company")
 	ErrCompanyNotFound = errors.New("guild member has no company")
+	ErrCompanyName     = errors.New("company name is unchanged")
 	ErrCompanyCooldown = errors.New("company revenue is not ready to collect")
 	ErrCompanyMaxLevel = errors.New("company is already at its maximum level")
 )
@@ -69,14 +70,14 @@ type persistedCompany struct {
 	Result      CompanyResult `json:"result"`
 }
 
-// Company executes a guild-scoped status, founding, revenue collection, or
-// fixed-rate company upgrade. Payments, wallet changes, history and
+// Company executes a guild-scoped status, founding, rename, revenue collection,
+// or fixed-rate company upgrade. Payments, wallet changes, history and
 // idempotency are atomic.
 func (e *Engine) Company(action, guildID, ownerID, name, requestID string, config CompanyConfig) (CompanyResult, error) {
 	if e == nil || e.store == nil || !safeID.MatchString(guildID) || !safeID.MatchString(ownerID) ||
-		!validCompanyConfig(config) || (action != "status" && action != "found" && action != "collect" && action != "upgrade") ||
+		!validCompanyConfig(config) || (action != "status" && action != "found" && action != "rename" && action != "collect" && action != "upgrade") ||
 		(action == "status" && (requestID != "" || name != "")) ||
-		(action == "found" && (!safeID.MatchString(requestID) || !validCompanyName(name))) ||
+		((action == "found" || action == "rename") && (!safeID.MatchString(requestID) || !validCompanyName(name))) ||
 		((action == "collect" || action == "upgrade") && (!safeID.MatchString(requestID) || name != "")) {
 		return CompanyResult{}, ErrInvalidRequest
 	}
@@ -128,9 +129,10 @@ func (e *Engine) Company(action, guildID, ownerID, name, requestID string, confi
 			return nil, storage.ErrCorrupt
 		}
 		walletDelta, revenue := int64(0), int64(0)
-		kind := "company-found"
+		kind := ""
 		switch action {
 		case "found":
+			kind = "company-found"
 			if exists {
 				return nil, ErrCompanyExists
 			}
@@ -140,6 +142,15 @@ func (e *Engine) Company(action, guildID, ownerID, name, requestID string, confi
 			current.Balance -= config.FoundingCost
 			walletDelta = -config.FoundingCost
 			record = companyRecord{Name: strings.TrimSpace(name), FoundedAt: now, DailyRevenue: config.DailyRevenue}
+		case "rename":
+			if !exists {
+				return nil, ErrCompanyNotFound
+			}
+			newName := strings.TrimSpace(name)
+			if record.Name == newName {
+				return nil, ErrCompanyName
+			}
+			record.Name = newName
 		case "collect":
 			kind = "company-revenue"
 			if !exists {
@@ -207,15 +218,18 @@ func (e *Engine) Company(action, guildID, ownerID, name, requestID string, confi
 		if marshalErr != nil {
 			return nil, storage.ErrCorrupt
 		}
-		ledger, ledgerErr := e.ledgerMutations(tx, LedgerEntry{ID: hashID(txID), GuildID: guildID, UserID: ownerID,
-			Kind: kind, WalletDelta: walletDelta, WalletBalance: current.Balance, BankBalance: current.BankBalance,
-			Reference: hashID(txID), OccurredAt: now})
-		if ledgerErr != nil {
-			return nil, ledgerErr
-		}
 		mutations := []storage.Mutation{{Key: companyKey, Value: companyBytes}, {Key: accountKey, Value: accountBytes},
 			{Key: receiptKey, Value: receiptBytes}, {Key: historyKey, Value: historyBytes}}
-		return append(mutations, ledger...), nil
+		if kind != "" {
+			ledger, ledgerErr := e.ledgerMutations(tx, LedgerEntry{ID: hashID(txID), GuildID: guildID, UserID: ownerID,
+				Kind: kind, WalletDelta: walletDelta, WalletBalance: current.Balance, BankBalance: current.BankBalance,
+				Reference: hashID(txID), OccurredAt: now})
+			if ledgerErr != nil {
+				return nil, ledgerErr
+			}
+			mutations = append(mutations, ledger...)
+		}
+		return mutations, nil
 	})
 	if errors.Is(err, storage.ErrIdempotencyConflict) {
 		return CompanyResult{}, ErrIdempotency

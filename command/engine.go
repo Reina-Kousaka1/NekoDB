@@ -1858,10 +1858,10 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 			invocation.PurchaseReference != "" || invocation.UpgradeAction != "" || invocation.StockAction != "" ||
 			invocation.LoanAction != "" || invocation.BountyAction != "" || invocation.BountyID != "" || invocation.BountyDescription != "" ||
 			(invocation.CompanyAction == "status" && (invocation.IdempotencyKey != "" || invocation.CompanyName != "")) ||
-			(invocation.CompanyAction == "found" && (invocation.IdempotencyKey == "" || invocation.CompanyName == "")) ||
+			((invocation.CompanyAction == "found" || invocation.CompanyAction == "rename") && (invocation.IdempotencyKey == "" || invocation.CompanyName == "")) ||
 			(invocation.CompanyAction == "collect" && (invocation.IdempotencyKey == "" || invocation.CompanyName != "")) ||
 			(invocation.CompanyAction == "upgrade" && (invocation.IdempotencyKey == "" || invocation.CompanyName != "")) ||
-			(invocation.CompanyAction != "status" && invocation.CompanyAction != "found" && invocation.CompanyAction != "collect" && invocation.CompanyAction != "upgrade") {
+			(invocation.CompanyAction != "status" && invocation.CompanyAction != "found" && invocation.CompanyAction != "rename" && invocation.CompanyAction != "collect" && invocation.CompanyAction != "upgrade") {
 			return Result{}, ErrInvalid
 		}
 		company, err := economyEngine.Company(invocation.CompanyAction, invocation.GuildID, invocation.UserID,

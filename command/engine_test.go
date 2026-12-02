@@ -1923,6 +1923,14 @@ func TestCompanyCommandUsesAtomicGuildScopedLedger(t *testing.T) {
 	if err != nil || collected.Company == nil || collected.Company.Revenue != 30 || collected.Company.Balance != 60 {
 		t.Fatalf("company collection=%+v err=%v", collected.Company, err)
 	}
+	renamed, err := invoke("rename", "Moonlight Tea House", "company-rename-1")
+	if err != nil || renamed.Company == nil || renamed.Company.Name != "Moonlight Tea House" || renamed.Company.Balance != 60 {
+		t.Fatalf("company rename=%+v err=%v", renamed.Company, err)
+	}
+	renameReplay, err := invoke("rename", "Moonlight Tea House", "company-rename-1")
+	if err != nil || !renameReplay.Duplicate || renameReplay.Company == nil || renameReplay.Company.Name != "Moonlight Tea House" {
+		t.Fatalf("company rename replay=%+v err=%v", renameReplay.Company, err)
+	}
 	otherGuild, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "nekotori", Name: "firma",
 		GuildID: "guild-b", UserID: "member", CompanyAction: "status"})
 	if !errors.Is(err, economy.ErrCompanyNotFound) || otherGuild.Company != nil {

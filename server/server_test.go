@@ -791,6 +791,20 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		companyUpgradeReplay.CommandResult.Company == nil || companyUpgradeReplay.CommandResult.Company.Balance != 52 {
 		t.Fatalf("company upgrade replay over mTLS response=%+v err=%v", companyUpgradeReplay, err)
 	}
+	companyRename, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "company-rename-1", Operation: "command-execute",
+		Command: "firma", Namespace: "test", GuildID: "upgrade-guild", UserID: "upgrade-user",
+		CompanyAction: "rename", CompanyName: "Midnight Tea Room", IdempotencyKey: "company-rename-key"})
+	if err != nil || !companyRename.OK || companyRename.CommandResult == nil || companyRename.CommandResult.Company == nil ||
+		companyRename.CommandResult.Company.Name != "Midnight Tea Room" || companyRename.CommandResult.Company.Balance != 52 {
+		t.Fatalf("company rename over mTLS response=%+v err=%v", companyRename, err)
+	}
+	companyRenameReplay, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "company-rename-retry", Operation: "command-execute",
+		Command: "firma", Namespace: "test", GuildID: "upgrade-guild", UserID: "upgrade-user",
+		CompanyAction: "rename", CompanyName: "Midnight Tea Room", IdempotencyKey: "company-rename-key"})
+	if err != nil || !companyRenameReplay.OK || companyRenameReplay.CommandResult == nil || !companyRenameReplay.CommandResult.Duplicate ||
+		companyRenameReplay.CommandResult.Company == nil || companyRenameReplay.CommandResult.Company.Name != "Midnight Tea Room" {
+		t.Fatalf("company rename replay over mTLS response=%+v err=%v", companyRenameReplay, err)
+	}
 	propertyBuy, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "property-buy-1", Operation: "command-execute",
 		Command: "immobilie", Namespace: "test", GuildID: "upgrade-guild", UserID: "upgrade-user",
 		PropertyAction: "buy", IdempotencyKey: "property-buy-key"})

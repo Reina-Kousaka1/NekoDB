@@ -865,6 +865,8 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				response.Code, response.Message = "COMPANY_EXISTS", "guild member already owns a company"
 			case errors.Is(err, economy.ErrCompanyNotFound):
 				response.Code, response.Message = "COMPANY_NOT_FOUND", "guild member has no company"
+			case errors.Is(err, economy.ErrCompanyName):
+				response.Code, response.Message = "COMPANY_NAME_UNCHANGED", "new company name matches the current name"
 			case errors.Is(err, economy.ErrCompanyCooldown):
 				response.Code, response.Message = "COMPANY_COOLDOWN", "company revenue is not ready to collect"
 			case errors.Is(err, economy.ErrCompanyMaxLevel):
@@ -2206,7 +2208,7 @@ func validCommandExecution(req v1.Request) bool {
 		(req.GiveawayAction == "" || req.GiveawayAction == "list" || req.GiveawayAction == "status" || req.GiveawayAction == "create" || req.GiveawayAction == "enter" || req.GiveawayAction == "end" || req.GiveawayAction == "cancel") &&
 		len(req.GiveawayID) <= 16 && len(req.GiveawayTitle) <= 160 &&
 		(req.UpgradeAction == "" || req.UpgradeAction == "status" || req.UpgradeAction == "buy") &&
-		(req.CompanyAction == "" || req.CompanyAction == "status" || req.CompanyAction == "found" || req.CompanyAction == "collect" || req.CompanyAction == "upgrade") &&
+		(req.CompanyAction == "" || req.CompanyAction == "status" || req.CompanyAction == "found" || req.CompanyAction == "rename" || req.CompanyAction == "collect" || req.CompanyAction == "upgrade") &&
 		len(req.CompanyName) <= 256 && (req.PropertyAction == "" || req.PropertyAction == "status" || req.PropertyAction == "buy" || req.PropertyAction == "collect") &&
 		(req.MiningRigAction == "" || req.MiningRigAction == "status" || req.MiningRigAction == "build" || req.MiningRigAction == "power" || req.MiningRigAction == "collect") &&
 		(req.PrestigeAction == "" || req.PrestigeAction == "claim") &&
