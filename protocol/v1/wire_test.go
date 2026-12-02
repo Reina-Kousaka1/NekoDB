@@ -491,6 +491,54 @@ func TestCompanyCommandFieldsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestCompanyPortfolioProtocolRoundTrip(t *testing.T) {
+	definition := CommandDefinition{Name: "firma", Version: 2, Kind: "economy.company.v1", Enabled: true,
+		CompanyAssets: []CompanyAssetDefinition{{ID: "tea-shop", Name: "Tea Shop", FoundingCost: 100, DailyRevenue: 20,
+			UpgradeBaseCost: 30, UpgradeCostStep: 10, RevenuePerLevel: 5, MaxLevel: 2}}}
+	definitionBytes, err := json.Marshal(definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decodedDefinition CommandDefinition
+	decoder := json.NewDecoder(bytes.NewReader(definitionBytes))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&decodedDefinition); err != nil || len(decodedDefinition.CompanyAssets) != 1 ||
+		decodedDefinition.CompanyAssets[0].ID != "tea-shop" || decodedDefinition.CompanyAssets[0].UpgradeBaseCost != 30 {
+		t.Fatalf("company definition=%+v err=%v", decodedDefinition, err)
+	}
+	request := Request{Version: Version, RequestID: "company-portfolio-request", Operation: "command-execute", Command: "firma",
+		Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678",
+		CompanyAction: "found", CompanyID: "tea-shop", CompanyName: "Moonlight Tea", IdempotencyKey: "company-portfolio-found"}
+	var frame bytes.Buffer
+	if err := WriteRequest(&frame, request); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadRequest(&frame)
+	if err != nil || decoded.CompanyAction != "found" || decoded.CompanyID != "tea-shop" || decoded.CompanyName != "Moonlight Tea" {
+		t.Fatalf("company portfolio request=%+v err=%v", decoded, err)
+	}
+	portfolio := &CompanyPortfolioResult{Action: "found", GuildID: request.GuildID, OwnerID: request.UserID,
+		CompanyID: "tea-shop", CompanyName: "Moonlight Tea", FoundingCost: 100, Balance: 900, DefinitionVersion: 2,
+		Assets: []CompanyAssetState{{ID: "tea-shop", Name: "Tea Shop", CompanyName: "Moonlight Tea",
+			FoundingCost: 100, DailyRevenue: 20, Owned: true, FoundedAt: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)}}}
+	response := Response{Version: Version, RequestID: request.RequestID, OK: true, CommandResult: &CommandResult{
+		Name: "firma", Kind: "economy.company.v1", CompanyPortfolio: portfolio}}
+	frame.Reset()
+	if err := WriteResponse(&frame, response); err != nil {
+		t.Fatal(err)
+	}
+	decodedResponse, err := ReadResponse(&frame)
+	if err != nil || decodedResponse.CommandResult == nil || decodedResponse.CommandResult.CompanyPortfolio == nil ||
+		decodedResponse.CommandResult.CompanyPortfolio.Assets[0].ID != "tea-shop" ||
+		decodedResponse.CommandResult.CompanyPortfolio.Balance != 900 {
+		t.Fatalf("company portfolio response=%+v err=%v", decodedResponse.CommandResult, err)
+	}
+	request.Operation = "health"
+	if err := ValidateRequest(request); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("company portfolio fields on non-command operation err=%v", err)
+	}
+}
+
 func TestPropertyCommandFieldsRoundTrip(t *testing.T) {
 	request := Request{Version: Version, RequestID: "property-request", Operation: "command-execute", Command: "immobilie",
 		Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678",

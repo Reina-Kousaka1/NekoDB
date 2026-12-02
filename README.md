@@ -55,6 +55,11 @@ It is a fictional simulation, not real securities. The separate
 atomic NekoCoin trades; it has no external crypto connection. See
 [`docs/network-protocol-v1.md`](docs/network-protocol-v1.md) and
 [`docs/virtual-crypto.md`](docs/virtual-crypto.md).
+The `economy.company.v1` command supports bounded, guild-scoped portfolios of
+virtual businesses with atomic founding, rename, daily revenue collection,
+upgrades, and idempotent wallet-ledger updates. Existing single-company records
+remain compatible and are not auto-migrated. See
+[`docs/company-portfolios.md`](docs/company-portfolios.md).
 The `economy.prestige.v1` command can reset guild-scoped profile XP after a
 configured level threshold. It increments a durable prestige count atomically
 with the reset and idempotency receipt; career progress and NekoCoins are not

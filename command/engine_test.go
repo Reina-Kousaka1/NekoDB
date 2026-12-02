@@ -2058,6 +2058,58 @@ func TestCompanyCommandUsesAtomicGuildScopedLedger(t *testing.T) {
 	}
 }
 
+func TestCompanyPortfolioCommandRegistersAndIsolatesMultipleBusinesses(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "company-portfolio-command.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assets := []economy.CompanyAssetDefinition{
+		{ID: "tea-shop", Name: "Tea Shop", FoundingCost: 10, DailyRevenue: 4, UpgradeBaseCost: 3,
+			UpgradeCostStep: 2, RevenuePerLevel: 1, MaxLevel: 2},
+		{ID: "bakery", Name: "Bakery", FoundingCost: 15, DailyRevenue: 5},
+	}
+	if _, err := engine.PutDefinition("nekotori", "nekotori", Definition{Name: "firma", Version: 1,
+		Kind: KindCompany, Enabled: true, CompanyAssets: assets}); err != nil {
+		t.Fatal(err)
+	}
+	wallet, err := economy.NewScoped(store, economy.DailyConfig{Reward: 1, Cooldown: time.Hour}, "nekotori\x00nekotori")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wallet.AdjustWallet("guild-a", "member", "admin", 100, "synthetic company portfolio funds", "company-portfolio-seed"); err != nil {
+		t.Fatal(err)
+	}
+	invoke := func(guild, action, id, name, key string) (Result, error) {
+		return engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "nekotori", Name: "firma",
+			GuildID: guild, UserID: "member", CompanyAction: action, CompanyID: id, CompanyName: name, IdempotencyKey: key})
+	}
+	catalog, err := invoke("guild-a", "catalog", "", "", "")
+	if err != nil || catalog.CompanyPortfolio == nil || len(catalog.CompanyPortfolio.Assets) != 2 {
+		t.Fatalf("company catalog=%+v err=%v", catalog.CompanyPortfolio, err)
+	}
+	founded, err := invoke("guild-a", "found", "tea-shop", "Moonlight Tea", "company-portfolio-found")
+	if err != nil || founded.CompanyPortfolio == nil || founded.CompanyPortfolio.Balance != 90 ||
+		len(founded.CompanyPortfolio.Assets) != 1 || !founded.CompanyPortfolio.Assets[0].Owned {
+		t.Fatalf("company found=%+v err=%v", founded.CompanyPortfolio, err)
+	}
+	replay, err := invoke("guild-a", "found", "tea-shop", "Moonlight Tea", "company-portfolio-found")
+	if err != nil || !replay.Duplicate || replay.CompanyPortfolio == nil || replay.CompanyPortfolio.Balance != 90 {
+		t.Fatalf("company found replay=%+v err=%v", replay.CompanyPortfolio, err)
+	}
+	if _, err := invoke("guild-a", "found", "bakery", "Wonder Bakery", "company-portfolio-bakery"); err != nil {
+		t.Fatalf("second company=%v", err)
+	}
+	other, err := invoke("guild-b", "status", "", "", "")
+	if err != nil || other.CompanyPortfolio == nil || other.CompanyPortfolio.Assets[0].Owned || other.CompanyPortfolio.Assets[1].Owned {
+		t.Fatalf("guild-scoped company portfolio=%+v err=%v", other.CompanyPortfolio, err)
+	}
+	if _, err := invoke("guild-a", "found", "", "Invalid", "company-portfolio-invalid"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("missing company ID err=%v", err)
+	}
+}
+
 func TestPropertyCommandUsesAtomicGuildScopedLedger(t *testing.T) {
 	store := openCommandStore(t, filepath.Join(t.TempDir(), "property-command.wal"))
 	defer store.Close()

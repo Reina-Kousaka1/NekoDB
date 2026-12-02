@@ -219,6 +219,43 @@ func TestOfficialClientMTLSCommandIdempotencyPoolingAndIdentityReload(t *testing
 	if err != nil || loanStatus.Loan == nil || loanStatus.Loan.DebtBalance != 33 || loanStatus.Loan.WalletBalance != 30 {
 		t.Fatalf("durable loan status=%+v err=%v", loanStatus, err)
 	}
+	if _, err := admin.RegisterCommand(ctx, "nekotori", "nekotori", v1.CommandDefinition{Name: "firma", Version: 1,
+		Kind: "economy.company.v1", Enabled: true, CompanyAssets: []v1.CompanyAssetDefinition{
+			{ID: "tea-shop", Name: "Tea Shop", FoundingCost: 10, DailyRevenue: 4},
+			{ID: "bakery", Name: "Bakery", FoundingCost: 15, DailyRevenue: 5},
+		}}); err != nil {
+		t.Fatalf("register company portfolio: %v", err)
+	}
+	const companyUser = "666666666666666666"
+	if _, _, err := client.ClaimDaily(ctx, "nekotori", guildID, companyUser, "company-user-fund"); err != nil {
+		t.Fatalf("fund company portfolio user: %v", err)
+	}
+	companyCatalog, duplicate, err := client.ExecuteCompanyPortfolio(ctx, "nekotori", guildID, companyUser,
+		"catalog", "", "", "company-catalog-1", "")
+	if err != nil || duplicate || companyCatalog == nil || len(companyCatalog.Assets) != 2 {
+		t.Fatalf("company catalog=%+v duplicate=%t err=%v", companyCatalog, duplicate, err)
+	}
+	company, duplicate, err := client.ExecuteCompanyPortfolio(ctx, "nekotori", guildID, companyUser,
+		"found", "tea-shop", "Moonlight Tea", "company-found-1", "company-found-idem")
+	if err != nil || duplicate || company == nil || company.CompanyName != "Moonlight Tea" || company.Balance != 90 || len(company.Assets) != 1 {
+		t.Fatalf("company found=%+v duplicate=%t err=%v", company, duplicate, err)
+	}
+	companyReplay, duplicate, err := client.ExecuteCompanyPortfolio(ctx, "nekotori", guildID, companyUser,
+		"found", "tea-shop", "Moonlight Tea", "company-found-retry", "company-found-idem")
+	if err != nil || !duplicate || companyReplay == nil || companyReplay.Balance != 90 || !companyReplay.Assets[0].Owned {
+		t.Fatalf("company replay=%+v duplicate=%t err=%v", companyReplay, duplicate, err)
+	}
+	company, _, err = client.ExecuteCompanyPortfolio(ctx, "nekotori", guildID, companyUser,
+		"found", "bakery", "Wonder Bakery", "company-found-2", "company-found-idem-2")
+	if err != nil || company == nil || company.Balance != 75 {
+		t.Fatalf("second company=%+v err=%v", company, err)
+	}
+	companyPortfolioStatus, _, err := client.ExecuteCompanyPortfolio(ctx, "nekotori", guildID, companyUser,
+		"status", "", "", "company-status-1", "")
+	if err != nil || companyPortfolioStatus == nil || len(companyPortfolioStatus.Assets) != 2 ||
+		!companyPortfolioStatus.Assets[0].Owned || !companyPortfolioStatus.Assets[1].Owned || companyPortfolioStatus.Balance != 75 {
+		t.Fatalf("company portfolio status=%+v err=%v", companyPortfolioStatus, err)
+	}
 	senderBalance, err := client.Balance(ctx, "nekotori", guildID, senderID, "balance-sender")
 	if err != nil || senderBalance != 65 {
 		t.Fatalf("sender balance=%d err=%v", senderBalance, err)
@@ -239,8 +276,8 @@ func TestOfficialClientMTLSCommandIdempotencyPoolingAndIdentityReload(t *testing
 		"synthetic admin test", "adjust-app-denied", "adjust-app-denied"); err == nil {
 		t.Fatal("application principal performed an admin-only wallet adjustment")
 	}
-	if accepted := counted.accepted.Load(); accepted != 1 {
-		t.Fatalf("pooled application requests opened %d TLS connections, want one", accepted)
+	if accepted := counted.accepted.Load(); accepted != 2 {
+		t.Fatalf("pooled application and admin requests opened %d TLS connections, want one per identity", accepted)
 	}
 	if duplicate, err := admin.RegisterCommand(ctx, "nekotori", "nekotori", v1.CommandDefinition{
 		Name: "daily", Version: 1, Kind: command.KindDaily, Enabled: true,

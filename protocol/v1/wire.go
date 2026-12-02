@@ -65,6 +65,7 @@ type Request struct {
 	UpgradeAction              string                     `json:"upgrade_action,omitempty"`
 	CompanyAction              string                     `json:"company_action,omitempty"`
 	CompanyName                string                     `json:"company_name,omitempty"`
+	CompanyID                  string                     `json:"company_id,omitempty"`
 	PropertyAction             string                     `json:"property_action,omitempty"`
 	PropertyID                 string                     `json:"property_id,omitempty"`
 	MiningRigAction            string                     `json:"mining_rig_action,omitempty"`
@@ -242,6 +243,7 @@ type CommandDefinition struct {
 	CompanyUpgradeCostStep int64                     `json:"company_upgrade_cost_step,omitempty"`
 	CompanyRevenuePerLevel int64                     `json:"company_revenue_per_level,omitempty"`
 	CompanyMaxLevel        uint16                    `json:"company_max_level,omitempty"`
+	CompanyAssets          []CompanyAssetDefinition  `json:"company_assets,omitempty"`
 	PropertyPurchaseCost   int64                     `json:"property_purchase_cost,omitempty"`
 	PropertyDailyIncome    int64                     `json:"property_daily_income,omitempty"`
 	PropertyAssets         []PropertyAssetDefinition `json:"property_assets,omitempty"`
@@ -503,6 +505,7 @@ type CommandResult struct {
 	Giveaway             *GiveawayResult          `json:"giveaway,omitempty"`
 	Upgrade              *UpgradeResult           `json:"upgrade,omitempty"`
 	Company              *CompanyResult           `json:"company,omitempty"`
+	CompanyPortfolio     *CompanyPortfolioResult  `json:"company_portfolio,omitempty"`
 	Property             *PropertyResult          `json:"property,omitempty"`
 	PropertyPortfolio    *PropertyPortfolioResult `json:"property_portfolio,omitempty"`
 	MiningRig            *MiningRigResult         `json:"mining_rig,omitempty"`
@@ -581,6 +584,48 @@ type CompanyResult struct {
 	LastCollectedAt   time.Time `json:"last_collected_at,omitempty"`
 	NextCollectionAt  time.Time `json:"next_collection_at,omitempty"`
 	DefinitionVersion uint64    `json:"definition_version,omitempty"`
+}
+
+// CompanyAssetDefinition configures one virtual company type.
+type CompanyAssetDefinition struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	FoundingCost    int64  `json:"founding_cost"`
+	DailyRevenue    int64  `json:"daily_revenue"`
+	UpgradeBaseCost int64  `json:"upgrade_base_cost,omitempty"`
+	UpgradeCostStep int64  `json:"upgrade_cost_step,omitempty"`
+	RevenuePerLevel int64  `json:"revenue_per_level,omitempty"`
+	MaxLevel        uint16 `json:"max_level,omitempty"`
+}
+
+// CompanyAssetState reports ownership and terms for a configured virtual company.
+type CompanyAssetState struct {
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	CompanyName      string    `json:"company_name,omitempty"`
+	FoundingCost     int64     `json:"founding_cost"`
+	DailyRevenue     int64     `json:"daily_revenue"`
+	Level            uint16    `json:"level"`
+	NextUpgradeCost  int64     `json:"next_upgrade_cost,omitempty"`
+	Owned            bool      `json:"owned"`
+	FoundedAt        time.Time `json:"founded_at,omitempty"`
+	LastCollectedAt  time.Time `json:"last_collected_at,omitempty"`
+	NextCollectionAt time.Time `json:"next_collection_at,omitempty"`
+}
+
+// CompanyPortfolioResult is the bounded output of a company catalog operation.
+type CompanyPortfolioResult struct {
+	Action            string              `json:"action"`
+	GuildID           string              `json:"guild_id"`
+	OwnerID           string              `json:"owner_id"`
+	CompanyID         string              `json:"company_id,omitempty"`
+	CompanyName       string              `json:"company_name,omitempty"`
+	FoundingCost      int64               `json:"founding_cost,omitempty"`
+	Revenue           int64               `json:"revenue,omitempty"`
+	UpgradeCost       int64               `json:"upgrade_cost,omitempty"`
+	Balance           int64               `json:"balance"`
+	DefinitionVersion uint64              `json:"definition_version"`
+	Assets            []CompanyAssetState `json:"assets"`
 }
 
 // PropertyResult reports one configured, guild-scoped virtual property action.
@@ -1383,7 +1428,7 @@ func ValidateRequest(req Request) error {
 		len(req.StockAction) > 16 || len(req.CryptoAction) > 16 || len(req.LoanAction) > 8 || len(req.BountyAction) > 8 || len(req.BountyID) > 16 ||
 		len(req.GiveawayAction) > 8 || len(req.GiveawayID) > 16 || len(req.GiveawayTitle) > 160 ||
 		len(req.BountyDescription) > 1024 || req.Quantity < 0 || len(req.UpgradeAction) > 8 ||
-		len(req.CompanyAction) > 16 || len(req.CompanyName) > 256 || len(req.PropertyAction) > 16 || len(req.PropertyID) > 32 || len(req.MiningRigAction) > 16 || len(req.PrestigeAction) > 16 ||
+		len(req.CompanyAction) > 16 || len(req.CompanyName) > 256 || len(req.CompanyID) > 32 || len(req.PropertyAction) > 16 || len(req.PropertyID) > 32 || len(req.MiningRigAction) > 16 || len(req.PrestigeAction) > 16 ||
 		len(req.AchievementAction) > 8 || len(req.AchievementID) > 32 ||
 		len(req.ReminderAction) > 16 || len(req.ReminderID) > maxIDBytes || len(req.ReminderText) > 500 || len(req.ReminderClaimID) > 64 || req.ReminderLimit < 0 || req.ReminderLimit > 64 ||
 		len(req.Slot) > 16 || len(req.PresetAction) > 8 || len(req.PresetName) > 24 || len(req.DataTypeAction) > 16 ||
@@ -1435,7 +1480,7 @@ func ValidateRequest(req Request) error {
 	if req.PropertyID != "" && req.Operation != "command-execute" {
 		return ErrInvalidFrame
 	}
-	if (req.CompanyAction != "" || req.CompanyName != "" || req.PropertyAction != "") && req.Operation != "command-execute" {
+	if (req.CompanyAction != "" || req.CompanyName != "" || req.CompanyID != "" || req.PropertyAction != "") && req.Operation != "command-execute" {
 		return ErrInvalidFrame
 	}
 	if req.ModmailDelivery != nil {

@@ -181,6 +181,7 @@ type Definition struct {
 	CompanyUpgradeCostStep int64                             `json:"company_upgrade_cost_step,omitempty"`
 	CompanyRevenuePerLevel int64                             `json:"company_revenue_per_level,omitempty"`
 	CompanyMaxLevel        uint16                            `json:"company_max_level,omitempty"`
+	CompanyAssets          []economy.CompanyAssetDefinition  `json:"company_assets,omitempty"`
 	PropertyPurchaseCost   int64                             `json:"property_purchase_cost,omitempty"`
 	PropertyDailyIncome    int64                             `json:"property_daily_income,omitempty"`
 	PropertyAssets         []economy.PropertyAssetDefinition `json:"property_assets,omitempty"`
@@ -310,6 +311,7 @@ type Invocation struct {
 	UpgradeAction              string
 	CompanyAction              string
 	CompanyName                string
+	CompanyID                  string
 	PropertyAction             string
 	PropertyID                 string
 	MiningRigAction            string
@@ -393,6 +395,7 @@ type Result struct {
 	Company              *economy.CompanyResult           `json:"company,omitempty"`
 	Property             *economy.PropertyResult          `json:"property,omitempty"`
 	PropertyPortfolio    *economy.PropertyPortfolioResult `json:"property_portfolio,omitempty"`
+	CompanyPortfolio     *economy.CompanyPortfolioResult  `json:"company_portfolio,omitempty"`
 	MiningRig            *economy.MiningRigResult         `json:"mining_rig,omitempty"`
 	Prestige             *economy.PrestigeResult          `json:"prestige,omitempty"`
 	Achievements         *economy.AchievementResult       `json:"achievements,omitempty"`
@@ -539,7 +542,7 @@ func ValidateDefinition(definition Definition) error {
 		definition.UpgradeMaxLevel != 0 || definition.UpgradeBonusBPS != 0) {
 		return ErrInvalid
 	}
-	if definition.Kind != KindCompany && (definition.CompanyFoundingCost != 0 || definition.CompanyDailyRevenue != 0 ||
+	if definition.Kind != KindCompany && (definition.CompanyFoundingCost != 0 || definition.CompanyDailyRevenue != 0 || len(definition.CompanyAssets) != 0 ||
 		definition.CompanyUpgradeBaseCost != 0 || definition.CompanyUpgradeCostStep != 0 ||
 		definition.CompanyRevenuePerLevel != 0 || definition.CompanyMaxLevel != 0) {
 		return ErrInvalid
@@ -635,9 +638,7 @@ func ValidateDefinition(definition Definition) error {
 		}
 	case KindCompany:
 		if definition.Name != "firma" || definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 ||
-			len(definition.Products) != 0 || definition.CompanyFoundingCost <= 0 || definition.CompanyDailyRevenue <= 0 ||
-			definition.CompanyFoundingCost > 1_000_000_000 || definition.CompanyDailyRevenue > 1_000_000_000 ||
-			!validCompanyUpgradeDefinition(definition) {
+			len(definition.Products) != 0 || !validCompanyDefinition(definition) {
 			return ErrInvalid
 		}
 	case KindProperty:
@@ -924,6 +925,19 @@ func ValidateDefinition(definition Definition) error {
 		return ErrInvalid
 	}
 	return nil
+}
+
+func validCompanyDefinition(definition Definition) bool {
+	legacyConfigured := definition.CompanyFoundingCost > 0 && definition.CompanyFoundingCost <= 1_000_000_000 &&
+		definition.CompanyDailyRevenue > 0 && definition.CompanyDailyRevenue <= 1_000_000_000 &&
+		len(definition.CompanyAssets) == 0 && validCompanyUpgradeDefinition(definition)
+	legacyUnset := definition.CompanyFoundingCost == 0 && definition.CompanyDailyRevenue == 0 &&
+		definition.CompanyUpgradeBaseCost == 0 && definition.CompanyUpgradeCostStep == 0 &&
+		definition.CompanyRevenuePerLevel == 0 && definition.CompanyMaxLevel == 0
+	portfolioConfigured := len(definition.CompanyAssets) > 0 && legacyUnset &&
+		economy.ValidateCompanyPortfolioConfig(economy.CompanyPortfolioConfig{DefinitionVersion: definition.Version,
+			Assets: definition.CompanyAssets}) == nil
+	return legacyConfigured || portfolioConfigured
 }
 
 func validCompanyUpgradeDefinition(definition Definition) bool {
@@ -1314,7 +1328,7 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 	if definition.Kind != KindUpgrade && invocation.UpgradeAction != "" {
 		return Result{}, ErrInvalid
 	}
-	if definition.Kind != KindCompany && (invocation.CompanyAction != "" || invocation.CompanyName != "") {
+	if definition.Kind != KindCompany && (invocation.CompanyAction != "" || invocation.CompanyName != "" || invocation.CompanyID != "") {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindProperty && (invocation.PropertyAction != "" || invocation.PropertyID != "") {
@@ -1943,7 +1957,36 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		result.DefinitionVersion = definition.Version
 		result.Duplicate, result.Upgrade = upgrade.Duplicate, &upgrade
 	case KindCompany:
+		if len(definition.CompanyAssets) != 0 {
+			if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.BankAction != "" ||
+				invocation.PurchaseReference != "" || invocation.UpgradeAction != "" || invocation.StockAction != "" ||
+				invocation.LoanAction != "" || invocation.BountyAction != "" || invocation.BountyID != "" || invocation.BountyDescription != "" ||
+				((invocation.CompanyAction == "catalog" || invocation.CompanyAction == "status") && (invocation.IdempotencyKey != "" || invocation.CompanyName != "")) ||
+				((invocation.CompanyAction == "found" || invocation.CompanyAction == "rename") &&
+					(invocation.IdempotencyKey == "" || invocation.CompanyName == "" || invocation.CompanyID == "")) ||
+				((invocation.CompanyAction == "collect" || invocation.CompanyAction == "upgrade") &&
+					(invocation.IdempotencyKey == "" || invocation.CompanyName != "" || invocation.CompanyID == "")) ||
+				(invocation.CompanyAction == "catalog" && invocation.CompanyID != "") ||
+				(invocation.CompanyAction != "catalog" && invocation.CompanyAction != "status" && invocation.CompanyAction != "found" &&
+					invocation.CompanyAction != "rename" && invocation.CompanyAction != "collect" && invocation.CompanyAction != "upgrade") {
+				return Result{}, ErrInvalid
+			}
+			portfolioAction := invocation.CompanyAction
+			if portfolioAction == "catalog" {
+				portfolioAction = "status"
+			}
+			portfolio, err := economyEngine.CompanyPortfolio(portfolioAction, invocation.GuildID, invocation.UserID,
+				invocation.CompanyID, invocation.CompanyName, invocation.IdempotencyKey,
+				economy.CompanyPortfolioConfig{DefinitionVersion: definition.Version, Assets: definition.CompanyAssets})
+			if err != nil {
+				return Result{}, err
+			}
+			result.DefinitionVersion = definition.Version
+			result.Duplicate, result.CompanyPortfolio = portfolio.Duplicate, &portfolio
+			break
+		}
 		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.BankAction != "" ||
+			invocation.CompanyID != "" ||
 			invocation.PurchaseReference != "" || invocation.UpgradeAction != "" || invocation.StockAction != "" ||
 			invocation.LoanAction != "" || invocation.BountyAction != "" || invocation.BountyID != "" || invocation.BountyDescription != "" ||
 			(invocation.CompanyAction == "status" && (invocation.IdempotencyKey != "" || invocation.CompanyName != "")) ||

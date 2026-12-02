@@ -1249,6 +1249,93 @@ func (c *Client) ExecuteStockMarket(ctx context.Context, namespace, guildID, use
 	return *result, nil
 }
 
+// ExecuteCompanyPortfolio performs one idempotent company catalog operation.
+// Mutating actions require an idempotency key and a configured company ID.
+func (c *Client) ExecuteCompanyPortfolio(ctx context.Context, namespace, guildID, userID, action, companyID, companyName,
+	requestID, idempotencyKey string) (*v1.CompanyPortfolioResult, bool, error) {
+	if c == nil || ctx == nil || !applicationIDPattern.MatchString(namespace) || !validEconomyID(guildID) ||
+		!validEconomyID(userID) || requestID == "" || len(requestID) > 128 || len(companyID) > 32 ||
+		(companyID != "" && !stockAssetPattern.MatchString(companyID)) || len(companyName) > 256 {
+		return nil, false, v1.ErrInvalidFrame
+	}
+	switch action {
+	case "catalog":
+		if companyID != "" || companyName != "" || idempotencyKey != "" {
+			return nil, false, v1.ErrInvalidFrame
+		}
+	case "status":
+		if companyName != "" || idempotencyKey != "" {
+			return nil, false, v1.ErrInvalidFrame
+		}
+	case "found", "rename":
+		if companyID == "" || strings.TrimSpace(companyName) == "" || companyName != strings.TrimSpace(companyName) || idempotencyKey == "" {
+			return nil, false, v1.ErrInvalidFrame
+		}
+	case "collect", "upgrade":
+		if companyID == "" || companyName != "" || idempotencyKey == "" {
+			return nil, false, v1.ErrInvalidFrame
+		}
+	default:
+		return nil, false, v1.ErrInvalidFrame
+	}
+	if len(idempotencyKey) > 128 {
+		return nil, false, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "command-execute",
+		Command: "firma", Namespace: namespace, GuildID: guildID, UserID: userID, CompanyAction: action,
+		CompanyID: companyID, CompanyName: companyName, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return nil, false, err
+	}
+	if !response.OK || response.CommandResult == nil || response.CommandResult.Name != "firma" ||
+		response.CommandResult.Kind != "economy.company.v1" || response.CommandResult.CompanyPortfolio == nil {
+		return nil, false, fmt.Errorf("NekoDB company portfolio request was rejected: %s", response.Code)
+	}
+	result := response.CommandResult.CompanyPortfolio
+	wantAction := action
+	if action == "catalog" {
+		wantAction = "status"
+	}
+	if result.Action != wantAction || result.GuildID != guildID || result.OwnerID != userID || result.CompanyID != companyID ||
+		result.Balance < 0 || result.FoundingCost < 0 || result.Revenue < 0 || result.UpgradeCost < 0 ||
+		result.DefinitionVersion == 0 || len(result.Assets) == 0 || len(result.Assets) > 16 {
+		return nil, false, v1.ErrInvalidFrame
+	}
+	if (action == "found" && (result.CompanyName != companyName || result.FoundingCost < 1)) ||
+		(action == "rename" && result.CompanyName != companyName) || (action == "collect" && result.Revenue < 1) ||
+		(action == "upgrade" && result.UpgradeCost < 1) {
+		return nil, false, v1.ErrInvalidFrame
+	}
+	foundSelected := companyID == ""
+	for i, asset := range result.Assets {
+		if !stockAssetPattern.MatchString(asset.ID) || !validCompanyPortfolioName(asset.Name) || asset.FoundingCost < 1 ||
+			asset.DailyRevenue < 1 || asset.Level > 50 || asset.NextUpgradeCost < 0 ||
+			asset.Owned != !asset.FoundedAt.IsZero() || (asset.Owned && (!validCompanyPortfolioName(asset.CompanyName) ||
+			asset.NextCollectionAt.IsZero() || !asset.LastCollectedAt.IsZero() && asset.LastCollectedAt.Before(asset.FoundedAt))) ||
+			(!asset.Owned && (!asset.LastCollectedAt.IsZero() || !asset.NextCollectionAt.IsZero())) ||
+			(i > 0 && result.Assets[i-1].ID >= asset.ID) {
+			return nil, false, v1.ErrInvalidFrame
+		}
+		if asset.ID == companyID {
+			foundSelected = true
+		}
+	}
+	if !foundSelected {
+		return nil, false, v1.ErrInvalidFrame
+	}
+	if action == "found" || action == "rename" || action == "collect" || action == "upgrade" {
+		if len(result.Assets) != 1 || !result.Assets[0].Owned {
+			return nil, false, v1.ErrInvalidFrame
+		}
+	}
+	return result, response.CommandResult.Duplicate, nil
+}
+
+func validCompanyPortfolioName(value string) bool {
+	return utf8.ValidString(value) && value != "" && utf8.RuneCountInString(value) <= 48 &&
+		strings.TrimSpace(value) == value && !strings.ContainsAny(value, "\r\n\x00")
+}
+
 // ExecuteLoan performs one status read, borrow, or repayment through the
 // command engine. Mutating requests use durable idempotency and are never
 // replayed automatically after an uncertain transport result.

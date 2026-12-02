@@ -68,7 +68,7 @@ corpus through `go test` and does not run a sustained fuzz campaign.
 | `moderation-history` | explicitly granted application namespace, `guild_id`, and either `limit` from 1 to 20 or one positive `moderation_case_number` | Returns newest cases for the guild or one exact guild-scoped case; exact lookup uses no `limit`. This operation is not granted to read-only or controller roles. |
 | `moderation-automod` | explicitly granted application namespace, `guild_id`, action-specific fields | Reads or version-updates one guild's detection-only policy, records one content-free detection, or reads up to 20 recent events. It is not granted to read-only or controller roles. |
 | `command-register` | admin-granted namespace, target application ID, command name, versioned definition JSON | Atomically installs or updates one allowlisted data-only command definition. Definition version and content form its idempotency identity. |
-| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases require `item_id`; wardrobe changes use `slot` and optional `item_id`; refunds require `purchase_reference`; social commands use `social_action` and, for an interaction, `recipient_id`; relationship commands use `relationship_action` and a target `recipient_id` for proposals; upgrade commands use `upgrade_action`; company commands use `company_action` and `company_name` when founding or renaming; property commands use `property_action`; mining-rig commands use `mining_rig_action`; mutations require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog reads and purchases, inventory and wardrobe reads, wardrobe changes, one-time purchase refunds, moderation-case recording, bounded Modmail lifecycle actions, encrypted Modmail transcript and delivery-outbox operations, consent-gated social actions, guild-scoped relationship lifecycle transitions, atomic work-reward upgrades, virtual company founding, renaming, upgrades and revenue, virtual property purchases/income collection, and non-convertible virtual mining-rig purchases, electricity payments, and asset production. |
+| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases require `item_id`; wardrobe changes use `slot` and optional `item_id`; refunds require `purchase_reference`; social commands use `social_action` and, for an interaction, `recipient_id`; relationship commands use `relationship_action` and a target `recipient_id` for proposals; upgrade commands use `upgrade_action`; company commands use `company_action`, optional `company_id`, and `company_name` when founding or renaming; property commands use `property_action`; mining-rig commands use `mining_rig_action`; mutations require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog reads and purchases, inventory and wardrobe reads, wardrobe changes, one-time purchase refunds, moderation-case recording, bounded Modmail lifecycle actions, encrypted Modmail transcript and delivery-outbox operations, consent-gated social actions, guild-scoped relationship lifecycle transitions, atomic work-reward upgrades, virtual company portfolios and revenue, virtual property portfolios and income collection, and non-convertible virtual mining-rig purchases, electricity payments, and asset production. |
 
 `economy.bank.v1` definitions implement `deposit` and `withdraw` through
 `command-execute` using the bounded `bank_action` field and positive integer
@@ -224,6 +224,21 @@ atomically charges the owner, increments that stored revenue and level, and
 records a `company-upgrade` ledger entry. Company data, wallet changes, ledger
 entries, history, and idempotency receipts are committed atomically. These are
 virtual role-play amounts, not real businesses or investments.
+
+A command definition may instead use a bounded `company_assets` catalog of up
+to 16 distinct virtual company types; it cannot mix catalog and legacy fixed
+terms. Portfolio requests use `company_action` `catalog`, `status`, `found`,
+`rename`, `collect`, or `upgrade`. `company_id` selects a configured type for
+all but `catalog`; read-only `status` may omit it to list the portfolio.
+Founding, renaming, collecting, and upgrading require an idempotency key and
+commit atomically. A member can own one company per configured type. Founding
+cost, revenue, and upgrade terms are stored with each company and remain fixed
+when a later command-definition version changes catalog prices. Removing a
+type that still has owned records fails closed. Portfolio records use a
+separate keyspace; the old one-company records are preserved and are not
+automatically migrated. See [`company-portfolios.md`](company-portfolios.md).
+If the requesting member has a legacy single-company record, portfolio access
+fails with `COMPANY_LEGACY_CONFLICT` until an explicit migration is provided.
 
 The `economy.property.v1` command kind supports the original fixed property
 fields and an optional bounded `property_assets` catalog (up to 16 types).

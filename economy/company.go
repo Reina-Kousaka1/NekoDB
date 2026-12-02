@@ -18,11 +18,12 @@ const (
 )
 
 var (
-	ErrCompanyExists   = errors.New("guild member already owns a company")
-	ErrCompanyNotFound = errors.New("guild member has no company")
-	ErrCompanyName     = errors.New("company name is unchanged")
-	ErrCompanyCooldown = errors.New("company revenue is not ready to collect")
-	ErrCompanyMaxLevel = errors.New("company is already at its maximum level")
+	ErrCompanyExists         = errors.New("guild member already owns a company")
+	ErrCompanyNotFound       = errors.New("guild member has no company")
+	ErrCompanyName           = errors.New("company name is unchanged")
+	ErrCompanyCooldown       = errors.New("company revenue is not ready to collect")
+	ErrCompanyMaxLevel       = errors.New("company is already at its maximum level")
+	ErrCompanyLegacyConflict = errors.New("legacy company record requires an explicit migration before portfolio access")
 )
 
 // CompanyConfig is provisioned per command definition. DailyRevenue is a
@@ -63,6 +64,11 @@ type companyRecord struct {
 	LastCollectedAt time.Time `json:"last_collected_at,omitempty"`
 	Level           uint16    `json:"level,omitempty"`
 	DailyRevenue    int64     `json:"daily_revenue,omitempty"`
+	FoundingCost    int64     `json:"founding_cost,omitempty"`
+	UpgradeBaseCost int64     `json:"upgrade_base_cost,omitempty"`
+	UpgradeCostStep int64     `json:"upgrade_cost_step,omitempty"`
+	RevenuePerLevel int64     `json:"revenue_per_level,omitempty"`
+	MaxLevel        uint16    `json:"max_level,omitempty"`
 }
 
 type persistedCompany struct {
@@ -141,7 +147,9 @@ func (e *Engine) Company(action, guildID, ownerID, name, requestID string, confi
 			}
 			current.Balance -= config.FoundingCost
 			walletDelta = -config.FoundingCost
-			record = companyRecord{Name: strings.TrimSpace(name), FoundedAt: now, DailyRevenue: config.DailyRevenue}
+			record = companyRecord{Name: strings.TrimSpace(name), FoundedAt: now, DailyRevenue: config.DailyRevenue,
+				FoundingCost: config.FoundingCost, UpgradeBaseCost: config.UpgradeBaseCost,
+				UpgradeCostStep: config.UpgradeCostStep, RevenuePerLevel: config.RevenuePerLevel, MaxLevel: config.MaxLevel}
 		case "rename":
 			if !exists {
 				return nil, ErrCompanyNotFound
@@ -171,6 +179,7 @@ func (e *Engine) Company(action, guildID, ownerID, name, requestID string, confi
 			if !exists {
 				return nil, ErrCompanyNotFound
 			}
+			config = companyConfigForRecord(record, config)
 			if record.Level >= config.MaxLevel {
 				return nil, ErrCompanyMaxLevel
 			}
@@ -288,6 +297,22 @@ func companyDailyRevenue(record companyRecord, config CompanyConfig) int64 {
 	return config.DailyRevenue
 }
 
+func companyConfigForRecord(record companyRecord, fallback CompanyConfig) CompanyConfig {
+	if record.FoundingCost > 0 {
+		fallback.FoundingCost = record.FoundingCost
+	}
+	if record.DailyRevenue > 0 {
+		fallback.DailyRevenue = record.DailyRevenue
+	}
+	if record.UpgradeBaseCost > 0 {
+		fallback.UpgradeBaseCost = record.UpgradeBaseCost
+		fallback.UpgradeCostStep = record.UpgradeCostStep
+		fallback.RevenuePerLevel = record.RevenuePerLevel
+		fallback.MaxLevel = record.MaxLevel
+	}
+	return fallback
+}
+
 func validCompanyName(name string) bool {
 	name = strings.TrimSpace(name)
 	return name != "" && utf8.ValidString(name) && utf8.RuneCountInString(name) <= maxCompanyNameRunes &&
@@ -305,10 +330,18 @@ func readCompany(tx storage.ReadTx, key string) (companyRecord, bool, error) {
 		!record.LastCollectedAt.IsZero() && record.LastCollectedAt.Before(record.FoundedAt) {
 		return companyRecord{}, false, storage.ErrCorrupt
 	}
+	if record.FoundingCost < 0 || record.FoundingCost > maxCompanyAmount || record.UpgradeBaseCost < 0 ||
+		record.UpgradeBaseCost > maxCompanyAmount || record.UpgradeCostStep < 0 || record.UpgradeCostStep > maxCompanyAmount ||
+		record.RevenuePerLevel < 0 || record.RevenuePerLevel > maxCompanyAmount || record.MaxLevel > 50 ||
+		(record.UpgradeBaseCost == 0) != (record.MaxLevel == 0) ||
+		(record.UpgradeBaseCost == 0 && (record.UpgradeCostStep != 0 || record.RevenuePerLevel != 0)) {
+		return companyRecord{}, false, storage.ErrCorrupt
+	}
 	return record, true, nil
 }
 
 func companyStatus(guildID, ownerID string, record companyRecord, balance int64, config CompanyConfig) CompanyResult {
+	config = companyConfigForRecord(record, config)
 	result := CompanyResult{GuildID: guildID, OwnerID: ownerID, Name: record.Name, Balance: balance,
 		FoundedAt: record.FoundedAt, LastCollectedAt: record.LastCollectedAt, DefinitionVersion: config.DefinitionVersion,
 		DailyRevenue: companyDailyRevenue(record, config), Level: record.Level}
