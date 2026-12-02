@@ -62,6 +62,7 @@ type Request struct {
 	CompanyAction           string                  `json:"company_action,omitempty"`
 	CompanyName             string                  `json:"company_name,omitempty"`
 	PropertyAction          string                  `json:"property_action,omitempty"`
+	MiningRigAction         string                  `json:"mining_rig_action,omitempty"`
 	Amount                  int64                   `json:"amount,omitempty"`
 	ExpectedCounter         *int64                  `json:"expected_counter,omitempty"`
 	ExpectedCounterExists   *bool                   `json:"expected_counter_exists,omitempty"`
@@ -213,6 +214,10 @@ type CommandDefinition struct {
 	CompanyMaxLevel        uint16                   `json:"company_max_level,omitempty"`
 	PropertyPurchaseCost   int64                    `json:"property_purchase_cost,omitempty"`
 	PropertyDailyIncome    int64                    `json:"property_daily_income,omitempty"`
+	MiningRigPurchaseCost  int64                    `json:"mining_rig_purchase_cost,omitempty"`
+	MiningRigPowerCost     int64                    `json:"mining_rig_power_cost,omitempty"`
+	MiningRigAssetID       string                   `json:"mining_rig_asset_id,omitempty"`
+	MiningRigUnits         int64                    `json:"mining_rig_units,omitempty"`
 	SlotSymbols            []SlotSymbol             `json:"slot_symbols,omitempty"`
 	CrateID                string                   `json:"crate_id,omitempty"`
 	CrateName              string                   `json:"crate_name,omitempty"`
@@ -455,6 +460,7 @@ type CommandResult struct {
 	Upgrade              *UpgradeResult         `json:"upgrade,omitempty"`
 	Company              *CompanyResult         `json:"company,omitempty"`
 	Property             *PropertyResult        `json:"property,omitempty"`
+	MiningRig            *MiningRigResult       `json:"mining_rig,omitempty"`
 	Wardrobe             []WardrobeItem         `json:"wardrobe"`
 	WardrobeChange       *WardrobeResult        `json:"wardrobe_change,omitempty"`
 	WardrobePresets      []WardrobePreset       `json:"wardrobe_presets"`
@@ -520,6 +526,23 @@ type PropertyResult struct {
 	PurchasedAt       time.Time `json:"purchased_at"`
 	LastCollectedAt   time.Time `json:"last_collected_at,omitempty"`
 	NextCollectionAt  time.Time `json:"next_collection_at"`
+	DefinitionVersion uint64    `json:"definition_version,omitempty"`
+}
+
+// MiningRigResult reports a non-convertible, guild-scoped virtual mining operation.
+type MiningRigResult struct {
+	Action            string    `json:"action"`
+	GuildID           string    `json:"guild_id"`
+	OwnerID           string    `json:"owner_id"`
+	AssetID           string    `json:"asset_id"`
+	AssetBalance      int64     `json:"asset_balance"`
+	WalletBalance     int64     `json:"wallet_balance"`
+	Cost              int64     `json:"cost,omitempty"`
+	Units             int64     `json:"units,omitempty"`
+	PowerPaid         bool      `json:"power_paid"`
+	ProductionReadyAt time.Time `json:"production_ready_at,omitempty"`
+	PurchasedAt       time.Time `json:"purchased_at"`
+	LastMinedAt       time.Time `json:"last_mined_at,omitempty"`
 	DefinitionVersion uint64    `json:"definition_version,omitempty"`
 }
 
@@ -1119,7 +1142,7 @@ func ValidateRequest(req Request) error {
 		len(req.ItemID) > 32 || len(req.ListingID) > maxIDBytes || len(req.MarketplaceCursor) > maxIDBytes || len(req.MarketplaceAction) > 16 ||
 		len(req.StockAction) > 16 || len(req.LoanAction) > 8 || len(req.BountyAction) > 8 || len(req.BountyID) > 16 ||
 		len(req.BountyDescription) > 1024 || req.Quantity < 0 || len(req.UpgradeAction) > 8 ||
-		len(req.CompanyAction) > 16 || len(req.CompanyName) > 256 || len(req.PropertyAction) > 16 ||
+		len(req.CompanyAction) > 16 || len(req.CompanyName) > 256 || len(req.PropertyAction) > 16 || len(req.MiningRigAction) > 16 ||
 		len(req.Slot) > 16 || len(req.PresetAction) > 8 || len(req.PresetName) > 24 || len(req.DataTypeAction) > 16 ||
 		len(req.Member) > 192 || len(req.BankAction) > 8 ||
 		req.Limit < 0 || req.Limit > maxLimit ||
@@ -1142,6 +1165,9 @@ func ValidateRequest(req Request) error {
 		return ErrInvalidFrame
 	}
 	if req.UpgradeAction != "" && req.Operation != "command-execute" {
+		return ErrInvalidFrame
+	}
+	if req.MiningRigAction != "" && req.Operation != "command-execute" {
 		return ErrInvalidFrame
 	}
 	if (req.CompanyAction != "" || req.CompanyName != "" || req.PropertyAction != "") && req.Operation != "command-execute" {

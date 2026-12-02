@@ -78,6 +78,8 @@ const (
 	KindCompany = "economy.company.v1"
 	// KindProperty identifies a guild-scoped virtual property asset.
 	KindProperty = "economy.property.v1"
+	// KindMiningRig identifies a guild-scoped virtual mining simulator.
+	KindMiningRig = "economy.mining-rig.v1"
 	// KindModerationCase identifies an immutable guild-scoped case record.
 	KindModerationCase = "moderation.case.v1"
 	// KindRefund identifies an idempotent reversal of a user's own purchase.
@@ -162,6 +164,10 @@ type Definition struct {
 	CompanyMaxLevel        uint16                    `json:"company_max_level,omitempty"`
 	PropertyPurchaseCost   int64                     `json:"property_purchase_cost,omitempty"`
 	PropertyDailyIncome    int64                     `json:"property_daily_income,omitempty"`
+	MiningRigPurchaseCost  int64                     `json:"mining_rig_purchase_cost,omitempty"`
+	MiningRigPowerCost     int64                     `json:"mining_rig_power_cost,omitempty"`
+	MiningRigAssetID       string                    `json:"mining_rig_asset_id,omitempty"`
+	MiningRigUnits         int64                     `json:"mining_rig_units,omitempty"`
 	StockAssets            []economy.StockDefinition `json:"stock_assets,omitempty"`
 	SlotSymbols            []economy.SlotSymbol      `json:"slot_symbols,omitempty"`
 	CrateID                string                    `json:"crate_id,omitempty"`
@@ -281,6 +287,7 @@ type Invocation struct {
 	CompanyAction           string
 	CompanyName             string
 	PropertyAction          string
+	MiningRigAction         string
 	Quantity                int64
 	Slot                    string
 	PresetAction            string
@@ -340,6 +347,7 @@ type Result struct {
 	Upgrade              *economy.UpgradeResult        `json:"upgrade,omitempty"`
 	Company              *economy.CompanyResult        `json:"company,omitempty"`
 	Property             *economy.PropertyResult       `json:"property,omitempty"`
+	MiningRig            *economy.MiningRigResult      `json:"mining_rig,omitempty"`
 	Reward               *economy.RewardResult         `json:"reward,omitempty"`
 	Slots                *economy.SlotsResult          `json:"slots,omitempty"`
 	CrateOpen            *economy.OpenCratesResult     `json:"crate_open,omitempty"`
@@ -475,6 +483,10 @@ func ValidateDefinition(definition Definition) error {
 	if definition.Kind != KindProperty && (definition.PropertyPurchaseCost != 0 || definition.PropertyDailyIncome != 0) {
 		return ErrInvalid
 	}
+	if definition.Kind != KindMiningRig && (definition.MiningRigPurchaseCost != 0 || definition.MiningRigPowerCost != 0 ||
+		definition.MiningRigAssetID != "" || definition.MiningRigUnits != 0) {
+		return ErrInvalid
+	}
 	switch definition.Kind {
 	case KindDaily:
 		if definition.DailyReward <= 0 || definition.RewardAmount != 0 || len(definition.Products) != 0 || definition.CooldownMS < 1 ||
@@ -551,6 +563,13 @@ func ValidateDefinition(definition Definition) error {
 		if definition.Name != "immobilie" || definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 ||
 			len(definition.Products) != 0 || definition.PropertyPurchaseCost <= 0 || definition.PropertyDailyIncome <= 0 ||
 			definition.PropertyPurchaseCost > 1_000_000_000 || definition.PropertyDailyIncome > 1_000_000_000 {
+			return ErrInvalid
+		}
+	case KindMiningRig:
+		if definition.Name != "rig" || definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 ||
+			len(definition.Products) != 0 || definition.MiningRigPurchaseCost <= 0 || definition.MiningRigPurchaseCost > 1_000_000_000 ||
+			definition.MiningRigPowerCost <= 0 || definition.MiningRigPowerCost > 1_000_000_000 ||
+			!productID.MatchString(definition.MiningRigAssetID) || definition.MiningRigUnits <= 0 || definition.MiningRigUnits > 1_000_000_000 {
 			return ErrInvalid
 		}
 	case KindSlots:
@@ -1137,6 +1156,9 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindProperty && invocation.PropertyAction != "" {
+		return Result{}, ErrInvalid
+	}
+	if definition.Kind != KindMiningRig && invocation.MiningRigAction != "" {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindPersonaResponse && (invocation.ResponseContext != "" || invocation.ResponseLocale != "" || invocation.SelectionKey != "") {
@@ -1745,6 +1767,23 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		result.DefinitionVersion = definition.Version
 		result.Duplicate, result.Property = property.Duplicate, &property
+	case KindMiningRig:
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.BankAction != "" ||
+			invocation.PurchaseReference != "" || invocation.UpgradeAction != "" || invocation.StockAction != "" ||
+			invocation.LoanAction != "" || invocation.BountyAction != "" || invocation.BountyID != "" || invocation.BountyDescription != "" ||
+			(invocation.MiningRigAction == "status" && invocation.IdempotencyKey != "") ||
+			(invocation.MiningRigAction != "status" && invocation.IdempotencyKey == "") ||
+			(invocation.MiningRigAction != "status" && invocation.MiningRigAction != "build" && invocation.MiningRigAction != "power" && invocation.MiningRigAction != "collect") {
+			return Result{}, ErrInvalid
+		}
+		item, err := economyEngine.MiningRig(invocation.MiningRigAction, invocation.GuildID, invocation.UserID, invocation.IdempotencyKey,
+			economy.MiningRigConfig{PurchaseCost: definition.MiningRigPurchaseCost, ElectricityCost: definition.MiningRigPowerCost,
+				AssetID: definition.MiningRigAssetID, UnitsPerCycle: definition.MiningRigUnits, DefinitionVersion: definition.Version})
+		if err != nil {
+			return Result{}, err
+		}
+		result.DefinitionVersion = definition.Version
+		result.Duplicate, result.MiningRig = item.Duplicate, &item
 	case KindModerationCase:
 		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
 			return Result{}, ErrInvalid

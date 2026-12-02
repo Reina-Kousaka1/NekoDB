@@ -1806,3 +1806,47 @@ func TestPropertyCommandUsesAtomicGuildScopedLedger(t *testing.T) {
 		t.Fatalf("cross-guild property status err=%v", err)
 	}
 }
+
+func TestMiningRigCommandSeparatesVirtualAssetFromWallet(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "rig-command.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition := Definition{Name: "rig", Version: 1, Kind: KindMiningRig, Enabled: true,
+		MiningRigPurchaseCost: 100, MiningRigPowerCost: 100, MiningRigAssetID: "moonstone", MiningRigUnits: 3}
+	if _, err := engine.PutDefinition("nekotori", "nekotori", definition); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.PutDefinition("nekotori", "nekotori", Definition{Name: "immobilie", Version: 1,
+		Kind: KindProperty, Enabled: true, PropertyPurchaseCost: 1, PropertyDailyIncome: 1}); err != nil {
+		t.Fatal(err)
+	}
+	wallet, err := economy.NewScoped(store, economy.DailyConfig{Reward: 1, Cooldown: time.Hour}, "nekotori\x00nekotori")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wallet.AdjustWallet("guild-a", "member", "admin", 150, "synthetic mining rig test funds", "rig-command-fund"); err != nil {
+		t.Fatal(err)
+	}
+	invoke := func(action, key string) (Result, error) {
+		return engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "nekotori", Name: "rig",
+			GuildID: "guild-a", UserID: "member", MiningRigAction: action, IdempotencyKey: key})
+	}
+	built, err := invoke("build", "rig-build")
+	if err != nil || built.MiningRig == nil || built.MiningRig.WalletBalance != 50 || built.MiningRig.AssetBalance != 0 {
+		t.Fatalf("build=%+v err=%v", built.MiningRig, err)
+	}
+	status, err := invoke("status", "")
+	if err != nil || status.MiningRig == nil || status.MiningRig.AssetID != "moonstone" || status.MiningRig.WalletBalance != 50 {
+		t.Fatalf("status=%+v err=%v", status.MiningRig, err)
+	}
+	if _, err := invoke("power", "rig-power"); !errors.Is(err, economy.ErrInsufficient) {
+		t.Fatalf("power with insufficient NekoCoins err=%v", err)
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "nekotori", Name: "immobilie",
+		GuildID: "guild-a", UserID: "member", MiningRigAction: "status"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("wrong command mining action err=%v", err)
+	}
+}

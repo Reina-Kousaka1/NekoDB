@@ -393,6 +393,37 @@ func TestPropertyCommandFieldsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestMiningRigCommandFieldsRoundTrip(t *testing.T) {
+	request := Request{Version: Version, RequestID: "rig-request", Operation: "command-execute", Command: "rig",
+		Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678",
+		MiningRigAction: "build", IdempotencyKey: "rig-build-1"}
+	var frame bytes.Buffer
+	if err := WriteRequest(&frame, request); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadRequest(&frame)
+	if err != nil || decoded.MiningRigAction != "build" {
+		t.Fatalf("mining rig request=%+v err=%v", decoded, err)
+	}
+	response := Response{Version: Version, RequestID: request.RequestID, OK: true, CommandResult: &CommandResult{
+		Name: "rig", Kind: "economy.mining-rig.v1", MiningRig: &MiningRigResult{Action: "build", GuildID: request.GuildID,
+			OwnerID: request.UserID, AssetID: "moonstone", WalletBalance: 800, Cost: 200,
+			PurchasedAt: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC), DefinitionVersion: 1}}}
+	frame.Reset()
+	if err := WriteResponse(&frame, response); err != nil {
+		t.Fatal(err)
+	}
+	decodedResponse, err := ReadResponse(&frame)
+	if err != nil || decodedResponse.CommandResult == nil || decodedResponse.CommandResult.MiningRig == nil ||
+		decodedResponse.CommandResult.MiningRig.AssetID != "moonstone" || decodedResponse.CommandResult.MiningRig.WalletBalance != 800 {
+		t.Fatalf("mining rig response=%+v err=%v", decodedResponse.CommandResult, err)
+	}
+	request.Operation = "health"
+	if err := ValidateRequest(request); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("mining rig fields on non-command operation err=%v", err)
+	}
+}
+
 func TestMarketplaceRequestAndResponseRoundTripAndBounds(t *testing.T) {
 	request := Request{Version: Version, RequestID: "market-buy", Operation: "command-execute", Command: "market",
 		Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678",

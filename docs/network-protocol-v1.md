@@ -68,7 +68,7 @@ corpus through `go test` and does not run a sustained fuzz campaign.
 | `moderation-history` | explicitly granted application namespace, `guild_id`, and either `limit` from 1 to 20 or one positive `moderation_case_number` | Returns newest cases for the guild or one exact guild-scoped case; exact lookup uses no `limit`. This operation is not granted to read-only or controller roles. |
 | `moderation-automod` | explicitly granted application namespace, `guild_id`, action-specific fields | Reads or version-updates one guild's detection-only policy, records one content-free detection, or reads up to 20 recent events. It is not granted to read-only or controller roles. |
 | `command-register` | admin-granted namespace, target application ID, command name, versioned definition JSON | Atomically installs or updates one allowlisted data-only command definition. Definition version and content form its idempotency identity. |
-| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases require `item_id`; wardrobe changes use `slot` and optional `item_id`; refunds require `purchase_reference`; social commands use `social_action` and, for an interaction, `recipient_id`; relationship commands use `relationship_action` and a target `recipient_id` for proposals; upgrade commands use `upgrade_action`; company commands use `company_action` and `company_name` only when founding; property commands use `property_action`; mutations require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog reads and purchases, inventory and wardrobe reads, wardrobe changes, one-time purchase refunds, moderation-case recording, bounded Modmail lifecycle actions, encrypted Modmail transcript and delivery-outbox operations, consent-gated social actions, guild-scoped relationship lifecycle transitions, atomic work-reward upgrades, virtual company founding/upgrades/revenue, and virtual property purchases/income collection. |
+| `command-execute` | application-granted namespace, command name, `guild_id`, `user_id`; purchases require `item_id`; wardrobe changes use `slot` and optional `item_id`; refunds require `purchase_reference`; social commands use `social_action` and, for an interaction, `recipient_id`; relationship commands use `relationship_action` and a target `recipient_id` for proposals; upgrade commands use `upgrade_action`; company commands use `company_action` and `company_name` only when founding; property commands use `property_action`; mining-rig commands use `mining_rig_action`; mutations require an idempotency key | Executes configured rewards, XP awards, profile/balance reads, transfers, catalog reads and purchases, inventory and wardrobe reads, wardrobe changes, one-time purchase refunds, moderation-case recording, bounded Modmail lifecycle actions, encrypted Modmail transcript and delivery-outbox operations, consent-gated social actions, guild-scoped relationship lifecycle transitions, atomic work-reward upgrades, virtual company founding/upgrades/revenue, virtual property purchases/income collection, and non-convertible virtual mining-rig purchases, electricity payments, and asset production. |
 
 `economy.bank.v1` definitions implement `deposit` and `withdraw` through
 `command-execute` using the bounded `bank_action` field and positive integer
@@ -78,6 +78,18 @@ profile read returns both balances consistently. Legacy account records without
 a bank balance are interpreted as having zero in the bank. Retries with the
 same key and payload return the original committed balances; changed payloads
 are rejected.
+
+`economy.mining-rig.v1` definitions provide `rig` actions `status`, `build`,
+`power`, and `collect`. Purchase and electricity costs are NekoCoins recorded
+in the wallet ledger. Produced units use a separately stored, guild-scoped
+virtual asset balance and history; they cannot be converted into NekoCoins or
+real cryptocurrency. A rig has a single 24-hour paid production cycle. Power
+cannot be paid twice for an active cycle, collection before readiness fails,
+and elapsed cycles do not accumulate. The rig retains the asset identifier
+and economic terms from its purchase, so later definition edits cannot change
+its already-owned asset or silently alter its price. Same-key retries return
+the durable original result; concurrent repeated collection can only credit
+once. This is a fixed simulation, not mining hardware or a real wallet.
 
 The application namespace is checked against the principal policy; Discord
 guild and user identifiers are separate fields and remain strings. Economy

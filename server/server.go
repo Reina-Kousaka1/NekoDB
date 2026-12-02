@@ -524,7 +524,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		response.Code, response.Message = "FORBIDDEN", "operation is not authorized"
 		return response
 	}
-	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.LoanAction != "" || req.BountyAction != "" || req.BountyID != "" || req.BountyDescription != "" || req.UpgradeAction != "" || req.CompanyAction != "" || req.CompanyName != "" || req.PropertyAction != "" || req.StockAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.RelationshipAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
+	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.LoanAction != "" || req.BountyAction != "" || req.BountyID != "" || req.BountyDescription != "" || req.UpgradeAction != "" || req.CompanyAction != "" || req.CompanyName != "" || req.PropertyAction != "" || req.MiningRigAction != "" || req.StockAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.RelationshipAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
 		req.ModmailMessageID != "" || req.ModmailDirection != "" || req.ModmailContent != "" || req.ModmailGeneration != 0 || req.ModmailCursor != "" || req.ModerationPhase != "" ||
 		req.ModmailDelivery != nil || req.ModmailClaimID != "" || req.ModmailChannelID != "" || req.ModmailChannelMessageID != "" ||
 		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0 ||
@@ -776,6 +776,8 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			CompanyUpgradeBaseCost: definition.CompanyUpgradeBaseCost, CompanyUpgradeCostStep: definition.CompanyUpgradeCostStep,
 			CompanyRevenuePerLevel: definition.CompanyRevenuePerLevel, CompanyMaxLevel: definition.CompanyMaxLevel,
 			PropertyPurchaseCost: definition.PropertyPurchaseCost, PropertyDailyIncome: definition.PropertyDailyIncome,
+			MiningRigPurchaseCost: definition.MiningRigPurchaseCost, MiningRigPowerCost: definition.MiningRigPowerCost,
+			MiningRigAssetID: definition.MiningRigAssetID, MiningRigUnits: definition.MiningRigUnits,
 			SlotSymbols: commandSlotSymbols(definition.SlotSymbols), StockAssets: commandStockAssets(definition.StockAssets),
 			CrateID: definition.CrateID, CrateName: definition.CrateName, CrateOutcomes: commandCrateOutcomes(definition.CrateOutcomes),
 			Products: commandProducts(definition.Products), Rotation: commandRotation(definition.Rotation),
@@ -813,7 +815,8 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			PurchaseReference: req.PurchaseReference,
 			BankAction:        req.BankAction, LoanAction: req.LoanAction, BountyAction: req.BountyAction,
 			UpgradeAction: req.UpgradeAction, CompanyAction: req.CompanyAction, CompanyName: req.CompanyName, PropertyAction: req.PropertyAction,
-			BountyID: req.BountyID, BountyDescription: req.BountyDescription, Amount: req.Amount,
+			MiningRigAction: req.MiningRigAction,
+			BountyID:        req.BountyID, BountyDescription: req.BountyDescription, Amount: req.Amount,
 			ModerationAction: req.ModerationAction, ModerationPhase: req.ModerationPhase,
 			ModerationOutcome: req.ModerationOutcome, ModerationCaseNumber: req.ModerationCaseNumber, TargetID: req.TargetID,
 			Reason: req.Reason, DurationMS: req.DurationMS, PurgeLimit: req.PurgeLimit,
@@ -856,6 +859,18 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				response.Code, response.Message = "PROPERTY_MISSING", "guild member has no property"
 			case errors.Is(err, economy.ErrPropertyCooldown):
 				response.Code, response.Message = "PROPERTY_COOLDOWN", "property income is not ready to collect"
+			case errors.Is(err, economy.ErrRigOwned):
+				response.Code, response.Message = "RIG_OWNED", "guild member already owns a mining rig"
+			case errors.Is(err, economy.ErrRigMissing):
+				response.Code, response.Message = "RIG_MISSING", "guild member has no mining rig"
+			case errors.Is(err, economy.ErrRigPowerActive):
+				response.Code, response.Message = "RIG_POWER_ACTIVE", "mining rig electricity is already paid for this cycle"
+			case errors.Is(err, economy.ErrRigPowerNeeded):
+				response.Code, response.Message = "RIG_POWER_NEEDED", "mining rig needs a paid electricity cycle"
+			case errors.Is(err, economy.ErrRigNotReady):
+				response.Code, response.Message = "RIG_NOT_READY", "mining cycle is not ready"
+			case errors.Is(err, economy.ErrRigDefinitionChanged):
+				response.Code, response.Message = "RIG_DEFINITION_CHANGED", "stored mining rig configuration does not match this command"
 			case errors.Is(err, economy.ErrItemNotFound):
 				response.Code, response.Message = "ITEM_NOT_FOUND", "catalog item is unavailable"
 			case errors.Is(err, economy.ErrItemNotOwned):
@@ -1053,6 +1068,13 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			response.CommandResult.Property = &v1.PropertyResult{Action: item.Action, GuildID: item.GuildID, OwnerID: item.OwnerID,
 				PurchaseCost: item.PurchaseCost, Income: item.Income, Balance: item.Balance, PurchasedAt: item.PurchasedAt,
 				LastCollectedAt: item.LastCollectedAt, NextCollectionAt: item.NextCollectionAt, DefinitionVersion: item.DefinitionVersion}
+		}
+		if result.MiningRig != nil {
+			item := result.MiningRig
+			response.CommandResult.MiningRig = &v1.MiningRigResult{Action: item.Action, GuildID: item.GuildID, OwnerID: item.OwnerID,
+				AssetID: item.AssetID, AssetBalance: item.AssetBalance, WalletBalance: item.WalletBalance, Cost: item.Cost,
+				Units: item.Units, PowerPaid: item.PowerPaid, ProductionReadyAt: item.ProductionReadyAt,
+				PurchasedAt: item.PurchasedAt, LastMinedAt: item.LastMinedAt, DefinitionVersion: item.DefinitionVersion}
 		}
 		if result.Reward != nil {
 			response.CommandResult.Reward = &v1.RewardResult{Kind: result.Reward.Kind, GuildID: result.Reward.GuildID,
@@ -2082,6 +2104,7 @@ func validEconomyTransferRequest(req v1.Request) bool {
 
 func validCommandRegistration(req v1.Request) bool {
 	return appIDPattern.MatchString(req.TargetApplicationID) && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) &&
+		req.MiningRigAction == "" &&
 		req.ResponseLocale == "" && req.TransformationAction == "" && req.SocialAction == "" && req.RelationshipAction == "" && req.CareerAction == "" && req.CareerCode == "" && req.CareerActivity == "" && req.StockAction == "" &&
 		req.BountyAction == "" && req.BountyID == "" && req.BountyDescription == "" &&
 		req.ItemID == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && req.Key == "" && req.GuildID == "" && req.UserID == "" && req.RecipientID == "" && req.Amount == 0 &&
@@ -2111,6 +2134,7 @@ func validCommandExecution(req v1.Request) bool {
 		(req.UpgradeAction == "" || req.UpgradeAction == "status" || req.UpgradeAction == "buy") &&
 		(req.CompanyAction == "" || req.CompanyAction == "status" || req.CompanyAction == "found" || req.CompanyAction == "collect" || req.CompanyAction == "upgrade") &&
 		len(req.CompanyName) <= 256 && (req.PropertyAction == "" || req.PropertyAction == "status" || req.PropertyAction == "buy" || req.PropertyAction == "collect") &&
+		(req.MiningRigAction == "" || req.MiningRigAction == "status" || req.MiningRigAction == "build" || req.MiningRigAction == "power" || req.MiningRigAction == "collect") &&
 		len(req.PurchaseReference) <= 64 && len(req.ResponseContext) <= 32 && len(req.ResponseLocale) <= 35 &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
 		validModerationPhase && validModerationOutcome && validModerationCaseNumber && len(req.BankAction) <= 8 && len(req.LoanAction) <= 8 &&
