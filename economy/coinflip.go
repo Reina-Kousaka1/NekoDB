@@ -169,7 +169,9 @@ func (e *Engine) PlayCoinflip(guildID, userID, requestID, choice string, bet int
 		var prior persistedCoinflip
 		if json.Unmarshal(encoded, &prior) != nil || prior.Fingerprint != fingerprint || prior.Result.Choice != choice ||
 			prior.Result.Bet != bet || prior.Result.GuildID != guildID || prior.Result.UserID != userID ||
-			prior.Result.DefinitionVersion == 0 || prior.Result.Won != (prior.Result.Choice == prior.Result.Outcome) ||
+			prior.Result.DefinitionVersion == 0 || prior.Result.PlayedAt.IsZero() ||
+			!coinflipChoiceID.MatchString(prior.Result.Outcome) || prior.Result.Won != (prior.Result.Choice == prior.Result.Outcome) ||
+			prior.Result.Payout != map[bool]int64{true: 2 * bet, false: 0}[prior.Result.Won] ||
 			prior.Result.Net != prior.Result.Payout-bet || prior.Result.Balance < 0 {
 			return CoinflipResult{}, storage.ErrCorrupt
 		}
