@@ -21,6 +21,7 @@ var (
 	ErrCompanyExists   = errors.New("guild member already owns a company")
 	ErrCompanyNotFound = errors.New("guild member has no company")
 	ErrCompanyCooldown = errors.New("company revenue is not ready to collect")
+	ErrCompanyMaxLevel = errors.New("company is already at its maximum level")
 )
 
 // CompanyConfig is provisioned per command definition. DailyRevenue is a
@@ -28,6 +29,10 @@ var (
 type CompanyConfig struct {
 	FoundingCost      int64
 	DailyRevenue      int64
+	UpgradeBaseCost   int64
+	UpgradeCostStep   int64
+	RevenuePerLevel   int64
+	MaxLevel          uint16
 	DefinitionVersion uint64
 }
 
@@ -39,6 +44,10 @@ type CompanyResult struct {
 	Name              string    `json:"name"`
 	FoundingCost      int64     `json:"founding_cost,omitempty"`
 	Revenue           int64     `json:"revenue,omitempty"`
+	DailyRevenue      int64     `json:"daily_revenue,omitempty"`
+	Level             uint16    `json:"level"`
+	UpgradeCost       int64     `json:"upgrade_cost,omitempty"`
+	NextUpgradeCost   int64     `json:"next_upgrade_cost,omitempty"`
 	Balance           int64     `json:"balance"`
 	FoundedAt         time.Time `json:"founded_at"`
 	LastCollectedAt   time.Time `json:"last_collected_at,omitempty"`
@@ -51,6 +60,8 @@ type companyRecord struct {
 	Name            string    `json:"name"`
 	FoundedAt       time.Time `json:"founded_at"`
 	LastCollectedAt time.Time `json:"last_collected_at,omitempty"`
+	Level           uint16    `json:"level,omitempty"`
+	DailyRevenue    int64     `json:"daily_revenue,omitempty"`
 }
 
 type persistedCompany struct {
@@ -58,14 +69,15 @@ type persistedCompany struct {
 	Result      CompanyResult `json:"result"`
 }
 
-// Company executes a guild-scoped company status, founding, or daily revenue
-// collection. Payments, wallet changes, history and idempotency are atomic.
+// Company executes a guild-scoped status, founding, revenue collection, or
+// fixed-rate company upgrade. Payments, wallet changes, history and
+// idempotency are atomic.
 func (e *Engine) Company(action, guildID, ownerID, name, requestID string, config CompanyConfig) (CompanyResult, error) {
 	if e == nil || e.store == nil || !safeID.MatchString(guildID) || !safeID.MatchString(ownerID) ||
-		!validCompanyConfig(config) || (action != "status" && action != "found" && action != "collect") ||
+		!validCompanyConfig(config) || (action != "status" && action != "found" && action != "collect" && action != "upgrade") ||
 		(action == "status" && (requestID != "" || name != "")) ||
 		(action == "found" && (!safeID.MatchString(requestID) || !validCompanyName(name))) ||
-		(action == "collect" && (!safeID.MatchString(requestID) || name != "")) {
+		((action == "collect" || action == "upgrade") && (!safeID.MatchString(requestID) || name != "")) {
 		return CompanyResult{}, ErrInvalidRequest
 	}
 	now := e.now().UTC().Truncate(time.Millisecond)
@@ -127,21 +139,46 @@ func (e *Engine) Company(action, guildID, ownerID, name, requestID string, confi
 			}
 			current.Balance -= config.FoundingCost
 			walletDelta = -config.FoundingCost
-			record = companyRecord{Name: strings.TrimSpace(name), FoundedAt: now}
+			record = companyRecord{Name: strings.TrimSpace(name), FoundedAt: now, DailyRevenue: config.DailyRevenue}
 		case "collect":
 			kind = "company-revenue"
 			if !exists {
 				return nil, ErrCompanyNotFound
 			}
+			dailyRevenue := companyDailyRevenue(record, config)
 			if !record.LastCollectedAt.IsZero() && now.Before(record.LastCollectedAt.Add(companyCollectionInterval)) {
 				return nil, ErrCompanyCooldown
 			}
-			if current.Balance > math.MaxInt64-config.DailyRevenue {
+			if current.Balance > math.MaxInt64-dailyRevenue {
 				return nil, ErrOverflow
 			}
-			current.Balance += config.DailyRevenue
-			walletDelta, revenue = config.DailyRevenue, config.DailyRevenue
+			current.Balance += dailyRevenue
+			walletDelta, revenue = dailyRevenue, dailyRevenue
 			record.LastCollectedAt = now
+		case "upgrade":
+			kind = "company-upgrade"
+			if !exists {
+				return nil, ErrCompanyNotFound
+			}
+			if record.Level >= config.MaxLevel {
+				return nil, ErrCompanyMaxLevel
+			}
+			cost, costErr := companyUpgradeCost(record.Level, config)
+			if costErr != nil {
+				return nil, costErr
+			}
+			if current.Balance < cost {
+				return nil, ErrInsufficient
+			}
+			dailyRevenue := companyDailyRevenue(record, config)
+			if dailyRevenue > maxCompanyAmount-config.RevenuePerLevel {
+				return nil, ErrOverflow
+			}
+			current.Balance -= cost
+			walletDelta = -cost
+			record.DailyRevenue = dailyRevenue + config.RevenuePerLevel
+			record.Level++
+			revenue = cost
 		}
 		companyBytes, marshalErr := json.Marshal(record)
 		if marshalErr != nil {
@@ -158,6 +195,9 @@ func (e *Engine) Company(action, guildID, ownerID, name, requestID string, confi
 		}
 		if action == "collect" {
 			result.Revenue = revenue
+		}
+		if action == "upgrade" {
+			result.UpgradeCost = revenue
 		}
 		receiptBytes, marshalErr := json.Marshal(persistedCompany{Fingerprint: fingerprint, Result: result})
 		if marshalErr != nil {
@@ -202,8 +242,36 @@ func (e *Engine) Company(action, guildID, ownerID, name, requestID string, confi
 }
 
 func validCompanyConfig(config CompanyConfig) bool {
+	validUpgrade := config.UpgradeBaseCost == 0 && config.UpgradeCostStep == 0 && config.RevenuePerLevel == 0 && config.MaxLevel == 0 ||
+		config.UpgradeBaseCost > 0 && config.UpgradeBaseCost <= maxCompanyAmount && config.UpgradeCostStep >= 0 &&
+			config.UpgradeCostStep <= maxCompanyAmount && config.RevenuePerLevel > 0 && config.RevenuePerLevel <= maxCompanyAmount &&
+			config.MaxLevel > 0 && config.MaxLevel <= 50 &&
+			(config.UpgradeCostStep == 0 || int64(config.MaxLevel-1) <=
+				(maxCompanyAmount-config.UpgradeBaseCost)/config.UpgradeCostStep)
 	return config.FoundingCost > 0 && config.FoundingCost <= maxCompanyAmount &&
-		config.DailyRevenue > 0 && config.DailyRevenue <= maxCompanyAmount && config.DefinitionVersion > 0
+		config.DailyRevenue > 0 && config.DailyRevenue <= maxCompanyAmount && config.DefinitionVersion > 0 &&
+		validUpgrade
+}
+
+func companyUpgradeCost(level uint16, config CompanyConfig) (int64, error) {
+	if config.UpgradeBaseCost <= 0 || config.UpgradeCostStep > 0 &&
+		int64(level) > (math.MaxInt64-config.UpgradeBaseCost)/config.UpgradeCostStep {
+		return 0, ErrOverflow
+	}
+	cost := config.UpgradeBaseCost + int64(level)*config.UpgradeCostStep
+	if cost <= 0 || cost > maxCompanyAmount {
+		return 0, ErrOverflow
+	}
+	return cost, nil
+}
+
+func companyDailyRevenue(record companyRecord, config CompanyConfig) int64 {
+	if record.DailyRevenue > 0 {
+		return record.DailyRevenue
+	}
+	// Older company records predate persisted revenue. Preserve their original
+	// configured rate until the first upgrade writes the new field.
+	return config.DailyRevenue
 }
 
 func validCompanyName(name string) bool {
@@ -219,6 +287,7 @@ func readCompany(tx storage.ReadTx, key string) (companyRecord, bool, error) {
 	}
 	var record companyRecord
 	if json.Unmarshal(encoded, &record) != nil || !validCompanyName(record.Name) || record.FoundedAt.IsZero() ||
+		record.Level > 50 || record.DailyRevenue < 0 || record.DailyRevenue > maxCompanyAmount ||
 		!record.LastCollectedAt.IsZero() && record.LastCollectedAt.Before(record.FoundedAt) {
 		return companyRecord{}, false, storage.ErrCorrupt
 	}
@@ -227,7 +296,11 @@ func readCompany(tx storage.ReadTx, key string) (companyRecord, bool, error) {
 
 func companyStatus(guildID, ownerID string, record companyRecord, balance int64, config CompanyConfig) CompanyResult {
 	result := CompanyResult{GuildID: guildID, OwnerID: ownerID, Name: record.Name, Balance: balance,
-		FoundedAt: record.FoundedAt, LastCollectedAt: record.LastCollectedAt, DefinitionVersion: config.DefinitionVersion}
+		FoundedAt: record.FoundedAt, LastCollectedAt: record.LastCollectedAt, DefinitionVersion: config.DefinitionVersion,
+		DailyRevenue: companyDailyRevenue(record, config), Level: record.Level}
+	if record.Level < config.MaxLevel && config.UpgradeBaseCost > 0 {
+		result.NextUpgradeCost, _ = companyUpgradeCost(record.Level, config)
+	}
 	if record.LastCollectedAt.IsZero() {
 		result.NextCollectionAt = record.FoundedAt.Add(companyCollectionInterval)
 	} else {

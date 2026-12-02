@@ -1716,7 +1716,8 @@ func TestCompanyCommandUsesAtomicGuildScopedLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := engine.PutDefinition("nekotori", "nekotori", Definition{Name: "firma", Version: 1,
-		Kind: KindCompany, Enabled: true, CompanyFoundingCost: 100, CompanyDailyRevenue: 25}); err != nil {
+		Kind: KindCompany, Enabled: true, CompanyFoundingCost: 100, CompanyDailyRevenue: 25,
+		CompanyUpgradeBaseCost: 20, CompanyUpgradeCostStep: 10, CompanyRevenuePerLevel: 5, CompanyMaxLevel: 2}); err != nil {
 		t.Fatal(err)
 	}
 	wallet, err := economy.NewScoped(store, economy.DailyConfig{Reward: 1, Cooldown: time.Hour}, "nekotori\x00nekotori")
@@ -1739,11 +1740,20 @@ func TestCompanyCommandUsesAtomicGuildScopedLedger(t *testing.T) {
 		t.Fatalf("company founding replay=%+v err=%v", replay.Company, err)
 	}
 	status, err := invoke("status", "", "")
-	if err != nil || status.Company == nil || status.Company.Name != "Moonlight Tea" || status.Company.NextCollectionAt.IsZero() {
+	if err != nil || status.Company == nil || status.Company.Name != "Moonlight Tea" || status.Company.NextCollectionAt.IsZero() || status.Company.NextUpgradeCost != 20 {
 		t.Fatalf("company status=%+v err=%v", status.Company, err)
 	}
+	upgraded, err := invoke("upgrade", "", "company-upgrade-1")
+	if err != nil || upgraded.Company == nil || upgraded.Company.Level != 1 || upgraded.Company.DailyRevenue != 30 ||
+		upgraded.Company.UpgradeCost != 20 || upgraded.Company.Balance != 30 {
+		t.Fatalf("company upgrade=%+v err=%v", upgraded.Company, err)
+	}
+	upgradeReplay, err := invoke("upgrade", "", "company-upgrade-1")
+	if err != nil || !upgradeReplay.Duplicate || upgradeReplay.Company == nil || upgradeReplay.Company.Balance != 30 {
+		t.Fatalf("company upgrade replay=%+v err=%v", upgradeReplay.Company, err)
+	}
 	collected, err := invoke("collect", "", "company-collect-1")
-	if err != nil || collected.Company == nil || collected.Company.Revenue != 25 || collected.Company.Balance != 75 {
+	if err != nil || collected.Company == nil || collected.Company.Revenue != 30 || collected.Company.Balance != 60 {
 		t.Fatalf("company collection=%+v err=%v", collected.Company, err)
 	}
 	otherGuild, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "nekotori", Name: "firma",

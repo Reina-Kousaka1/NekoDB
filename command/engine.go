@@ -154,6 +154,10 @@ type Definition struct {
 	UpgradeBonusBPS        uint16                    `json:"upgrade_bonus_bps,omitempty"`
 	CompanyFoundingCost    int64                     `json:"company_founding_cost,omitempty"`
 	CompanyDailyRevenue    int64                     `json:"company_daily_revenue,omitempty"`
+	CompanyUpgradeBaseCost int64                     `json:"company_upgrade_base_cost,omitempty"`
+	CompanyUpgradeCostStep int64                     `json:"company_upgrade_cost_step,omitempty"`
+	CompanyRevenuePerLevel int64                     `json:"company_revenue_per_level,omitempty"`
+	CompanyMaxLevel        uint16                    `json:"company_max_level,omitempty"`
 	StockAssets            []economy.StockDefinition `json:"stock_assets,omitempty"`
 	SlotSymbols            []economy.SlotSymbol      `json:"slot_symbols,omitempty"`
 	CrateID                string                    `json:"crate_id,omitempty"`
@@ -457,7 +461,9 @@ func ValidateDefinition(definition Definition) error {
 		definition.UpgradeMaxLevel != 0 || definition.UpgradeBonusBPS != 0) {
 		return ErrInvalid
 	}
-	if definition.Kind != KindCompany && (definition.CompanyFoundingCost != 0 || definition.CompanyDailyRevenue != 0) {
+	if definition.Kind != KindCompany && (definition.CompanyFoundingCost != 0 || definition.CompanyDailyRevenue != 0 ||
+		definition.CompanyUpgradeBaseCost != 0 || definition.CompanyUpgradeCostStep != 0 ||
+		definition.CompanyRevenuePerLevel != 0 || definition.CompanyMaxLevel != 0) {
 		return ErrInvalid
 	}
 	switch definition.Kind {
@@ -528,7 +534,8 @@ func ValidateDefinition(definition Definition) error {
 	case KindCompany:
 		if definition.Name != "firma" || definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 ||
 			len(definition.Products) != 0 || definition.CompanyFoundingCost <= 0 || definition.CompanyDailyRevenue <= 0 ||
-			definition.CompanyFoundingCost > 1_000_000_000 || definition.CompanyDailyRevenue > 1_000_000_000 {
+			definition.CompanyFoundingCost > 1_000_000_000 || definition.CompanyDailyRevenue > 1_000_000_000 ||
+			!validCompanyUpgradeDefinition(definition) {
 			return ErrInvalid
 		}
 	case KindSlots:
@@ -762,6 +769,18 @@ func ValidateDefinition(definition Definition) error {
 		return ErrInvalid
 	}
 	return nil
+}
+
+func validCompanyUpgradeDefinition(definition Definition) bool {
+	allUnset := definition.CompanyUpgradeBaseCost == 0 && definition.CompanyUpgradeCostStep == 0 &&
+		definition.CompanyRevenuePerLevel == 0 && definition.CompanyMaxLevel == 0
+	configured := definition.CompanyUpgradeBaseCost > 0 && definition.CompanyUpgradeBaseCost <= 1_000_000_000 &&
+		definition.CompanyUpgradeCostStep >= 0 && definition.CompanyUpgradeCostStep <= 1_000_000_000 &&
+		definition.CompanyRevenuePerLevel > 0 && definition.CompanyRevenuePerLevel <= 1_000_000_000 &&
+		definition.CompanyMaxLevel > 0 && definition.CompanyMaxLevel <= 50 &&
+		(definition.CompanyUpgradeCostStep == 0 || int64(definition.CompanyMaxLevel-1) <=
+			(1_000_000_000-definition.CompanyUpgradeBaseCost)/definition.CompanyUpgradeCostStep)
+	return allUnset || configured
 }
 
 func validProductCategory(category string, nails *v1.NailDesign) bool {
@@ -1676,12 +1695,15 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 			(invocation.CompanyAction == "status" && (invocation.IdempotencyKey != "" || invocation.CompanyName != "")) ||
 			(invocation.CompanyAction == "found" && (invocation.IdempotencyKey == "" || invocation.CompanyName == "")) ||
 			(invocation.CompanyAction == "collect" && (invocation.IdempotencyKey == "" || invocation.CompanyName != "")) ||
-			(invocation.CompanyAction != "status" && invocation.CompanyAction != "found" && invocation.CompanyAction != "collect") {
+			(invocation.CompanyAction == "upgrade" && (invocation.IdempotencyKey == "" || invocation.CompanyName != "")) ||
+			(invocation.CompanyAction != "status" && invocation.CompanyAction != "found" && invocation.CompanyAction != "collect" && invocation.CompanyAction != "upgrade") {
 			return Result{}, ErrInvalid
 		}
 		company, err := economyEngine.Company(invocation.CompanyAction, invocation.GuildID, invocation.UserID,
 			invocation.CompanyName, invocation.IdempotencyKey,
 			economy.CompanyConfig{FoundingCost: definition.CompanyFoundingCost, DailyRevenue: definition.CompanyDailyRevenue,
+				UpgradeBaseCost: definition.CompanyUpgradeBaseCost, UpgradeCostStep: definition.CompanyUpgradeCostStep,
+				RevenuePerLevel: definition.CompanyRevenuePerLevel, MaxLevel: definition.CompanyMaxLevel,
 				DefinitionVersion: definition.Version})
 		if err != nil {
 			return Result{}, err

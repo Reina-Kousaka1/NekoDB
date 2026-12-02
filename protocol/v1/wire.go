@@ -206,6 +206,10 @@ type CommandDefinition struct {
 	UpgradeBonusBPS        uint16                   `json:"upgrade_bonus_bps,omitempty"`
 	CompanyFoundingCost    int64                    `json:"company_founding_cost,omitempty"`
 	CompanyDailyRevenue    int64                    `json:"company_daily_revenue,omitempty"`
+	CompanyUpgradeBaseCost int64                    `json:"company_upgrade_base_cost,omitempty"`
+	CompanyUpgradeCostStep int64                    `json:"company_upgrade_cost_step,omitempty"`
+	CompanyRevenuePerLevel int64                    `json:"company_revenue_per_level,omitempty"`
+	CompanyMaxLevel        uint16                   `json:"company_max_level,omitempty"`
 	SlotSymbols            []SlotSymbol             `json:"slot_symbols,omitempty"`
 	CrateID                string                   `json:"crate_id,omitempty"`
 	CrateName              string                   `json:"crate_name,omitempty"`
@@ -490,6 +494,10 @@ type CompanyResult struct {
 	Name              string    `json:"name"`
 	FoundingCost      int64     `json:"founding_cost,omitempty"`
 	Revenue           int64     `json:"revenue,omitempty"`
+	DailyRevenue      int64     `json:"daily_revenue,omitempty"`
+	Level             uint16    `json:"level"`
+	UpgradeCost       int64     `json:"upgrade_cost,omitempty"`
+	NextUpgradeCost   int64     `json:"next_upgrade_cost,omitempty"`
 	Balance           int64     `json:"balance"`
 	FoundedAt         time.Time `json:"founded_at"`
 	LastCollectedAt   time.Time `json:"last_collected_at,omitempty"`

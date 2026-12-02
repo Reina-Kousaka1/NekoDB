@@ -773,6 +773,8 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			UpgradeBaseCost: definition.UpgradeBaseCost, UpgradeCostStep: definition.UpgradeCostStep,
 			UpgradeMaxLevel: definition.UpgradeMaxLevel, UpgradeBonusBPS: definition.UpgradeBonusBPS,
 			CompanyFoundingCost: definition.CompanyFoundingCost, CompanyDailyRevenue: definition.CompanyDailyRevenue,
+			CompanyUpgradeBaseCost: definition.CompanyUpgradeBaseCost, CompanyUpgradeCostStep: definition.CompanyUpgradeCostStep,
+			CompanyRevenuePerLevel: definition.CompanyRevenuePerLevel, CompanyMaxLevel: definition.CompanyMaxLevel,
 			SlotSymbols: commandSlotSymbols(definition.SlotSymbols), StockAssets: commandStockAssets(definition.StockAssets),
 			CrateID: definition.CrateID, CrateName: definition.CrateName, CrateOutcomes: commandCrateOutcomes(definition.CrateOutcomes),
 			Products: commandProducts(definition.Products), Rotation: commandRotation(definition.Rotation),
@@ -845,6 +847,8 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				response.Code, response.Message = "COMPANY_NOT_FOUND", "guild member has no company"
 			case errors.Is(err, economy.ErrCompanyCooldown):
 				response.Code, response.Message = "COMPANY_COOLDOWN", "company revenue is not ready to collect"
+			case errors.Is(err, economy.ErrCompanyMaxLevel):
+				response.Code, response.Message = "COMPANY_MAX_LEVEL", "company is already at its maximum level"
 			case errors.Is(err, economy.ErrItemNotFound):
 				response.Code, response.Message = "ITEM_NOT_FOUND", "catalog item is unavailable"
 			case errors.Is(err, economy.ErrItemNotOwned):
@@ -1033,6 +1037,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			item := result.Company
 			response.CommandResult.Company = &v1.CompanyResult{Action: item.Action, GuildID: item.GuildID, OwnerID: item.OwnerID,
 				Name: item.Name, FoundingCost: item.FoundingCost, Revenue: item.Revenue, Balance: item.Balance,
+				DailyRevenue: item.DailyRevenue, Level: item.Level, UpgradeCost: item.UpgradeCost, NextUpgradeCost: item.NextUpgradeCost,
 				FoundedAt: item.FoundedAt, LastCollectedAt: item.LastCollectedAt, NextCollectionAt: item.NextCollectionAt,
 				DefinitionVersion: item.DefinitionVersion}
 		}
@@ -2091,7 +2096,7 @@ func validCommandExecution(req v1.Request) bool {
 			req.BountyAction == "claim" || req.BountyAction == "approve" || req.BountyAction == "decline" || req.BountyAction == "cancel") &&
 		len(req.BountyID) <= 16 && len(req.BountyDescription) <= 1024 &&
 		(req.UpgradeAction == "" || req.UpgradeAction == "status" || req.UpgradeAction == "buy") &&
-		(req.CompanyAction == "" || req.CompanyAction == "status" || req.CompanyAction == "found" || req.CompanyAction == "collect") &&
+		(req.CompanyAction == "" || req.CompanyAction == "status" || req.CompanyAction == "found" || req.CompanyAction == "collect" || req.CompanyAction == "upgrade") &&
 		len(req.CompanyName) <= 256 &&
 		len(req.PurchaseReference) <= 64 && len(req.ResponseContext) <= 32 && len(req.ResponseLocale) <= 35 &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&

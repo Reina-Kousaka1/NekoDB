@@ -503,7 +503,8 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	upgradeDefinition := v1.CommandDefinition{Name: "upgrade", Version: 1, Kind: "economy.upgrade.v1", Enabled: true,
 		UpgradeBaseCost: 100, UpgradeCostStep: 50, UpgradeMaxLevel: 2, UpgradeBonusBPS: 1_000}
 	companyDefinition := v1.CommandDefinition{Name: "firma", Version: 1, Kind: "economy.company.v1", Enabled: true,
-		CompanyFoundingCost: 25, CompanyDailyRevenue: 10}
+		CompanyFoundingCost: 25, CompanyDailyRevenue: 10, CompanyUpgradeBaseCost: 10,
+		CompanyUpgradeCostStep: 5, CompanyRevenuePerLevel: 2, CompanyMaxLevel: 3}
 	slotsDefinition := v1.CommandDefinition{Name: "slots", Version: 1, Kind: "economy.slots.v1", Enabled: true,
 		CooldownMS: 1_000, MaxBet: 50, SlotSymbols: []v1.SlotSymbol{{ID: "moon", Name: "Moon", Weight: 1, PayoutMultiplier: 20_000},
 			{ID: "star", Name: "Star", Weight: 1, PayoutMultiplier: 10_000}, {ID: "bell", Name: "Bell", Weight: 1}}}

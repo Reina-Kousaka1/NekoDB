@@ -304,7 +304,7 @@ func validLedgerKind(kind string) bool {
 	case "daily", "reward", "career", "purchase", "refund", "transfer", "robbery", "bank", "slots", "adjustment",
 		"stock-buy", "stock-sell", "stock-dividend",
 		"market-list", "market-cancel", "market-buy", "market-sale", "loan-borrow", "loan-repay", "work-upgrade",
-		"bounty-escrow", "bounty-award", "bounty-release", "company-found", "company-revenue":
+		"bounty-escrow", "bounty-award", "bounty-release", "company-found", "company-revenue", "company-upgrade":
 		return true
 	default:
 		return false

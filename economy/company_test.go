@@ -137,3 +137,98 @@ func TestCompanyRejectsInvalidConfigurationAndNames(t *testing.T) {
 		t.Fatalf("missing company status err=%v", err)
 	}
 }
+
+func TestCompanyUpgradePersistsRatesAndIsIdempotent(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "company-upgrade.wal")
+	store, engine := openTestEngine(t, path, &now)
+	config := CompanyConfig{FoundingCost: 10, DailyRevenue: 5, UpgradeBaseCost: 20,
+		UpgradeCostStep: 10, RevenuePerLevel: 3, MaxLevel: 3, DefinitionVersion: 4}
+	if _, err := engine.AdjustWallet("guild", "owner", "operator", 100, "synthetic company upgrade funding", "upgrade-fund"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Company("found", "guild", "owner", "Night Owls", "found-company", config); err != nil {
+		t.Fatal(err)
+	}
+	status, err := engine.Company("status", "guild", "owner", "", "", config)
+	if err != nil || status.Level != 0 || status.DailyRevenue != 5 || status.NextUpgradeCost != 20 {
+		t.Fatalf("initial company status=%+v err=%v", status, err)
+	}
+	upgraded, err := engine.Company("upgrade", "guild", "owner", "", "upgrade-1", config)
+	if err != nil || upgraded.Level != 1 || upgraded.DailyRevenue != 8 || upgraded.UpgradeCost != 20 || upgraded.Balance != 70 || upgraded.NextUpgradeCost != 30 {
+		t.Fatalf("company upgrade=%+v err=%v", upgraded, err)
+	}
+	replay, err := engine.Company("upgrade", "guild", "owner", "", "upgrade-1", config)
+	if err != nil || !replay.Duplicate || replay.Balance != upgraded.Balance || replay.Level != 1 {
+		t.Fatalf("company upgrade replay=%+v err=%v", replay, err)
+	}
+	if _, err := engine.Company("upgrade", "guild", "owner", "", "upgrade-2", config); err != nil {
+		t.Fatal(err)
+	}
+	status, err = engine.Company("status", "guild", "owner", "", "", config)
+	if err != nil || status.Level != 2 || status.DailyRevenue != 11 || status.NextUpgradeCost != 40 {
+		t.Fatalf("second company status=%+v err=%v", status, err)
+	}
+	thirdUpgrade, err := engine.Company("upgrade", "guild", "owner", "", "upgrade-3", config)
+	if err != nil || thirdUpgrade.Level != 3 || thirdUpgrade.Balance != 0 || thirdUpgrade.DailyRevenue != 14 || thirdUpgrade.NextUpgradeCost != 0 {
+		t.Fatalf("third company upgrade=%+v err=%v", thirdUpgrade, err)
+	}
+	if _, err := engine.Company("upgrade", "guild", "owner", "", "upgrade-4", config); !errors.Is(err, ErrCompanyMaxLevel) {
+		t.Fatalf("upgrade beyond maximum err=%v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, engine = openTestEngine(t, path, &now)
+	defer store.Close()
+	status, err = engine.Company("status", "guild", "owner", "", "", config)
+	if err != nil || status.Level != 3 || status.DailyRevenue != 14 || status.Balance != 0 {
+		t.Fatalf("company status after restart=%+v err=%v", status, err)
+	}
+	entries, _, _, err := engine.LedgerPage("guild", "owner", "", 10)
+	if err != nil || len(entries) != 5 || entries[0].Kind != "company-upgrade" || entries[1].Kind != "company-upgrade" {
+		t.Fatalf("company upgrade ledger=%+v err=%v", entries, err)
+	}
+}
+
+func TestConcurrentCompanyUpgradeWithSameKeyChargesOnce(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "company-upgrade-race.wal"), &now)
+	defer store.Close()
+	config := CompanyConfig{FoundingCost: 10, DailyRevenue: 5, UpgradeBaseCost: 20,
+		UpgradeCostStep: 10, RevenuePerLevel: 3, MaxLevel: 3, DefinitionVersion: 1}
+	if _, err := engine.AdjustWallet("guild", "owner", "operator", 100, "synthetic race funding", "upgrade-race-fund"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Company("found", "guild", "owner", "Night Owls", "upgrade-race-found", config); err != nil {
+		t.Fatal(err)
+	}
+	const workers = 16
+	var wg sync.WaitGroup
+	duplicates := 0
+	var mu sync.Mutex
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			result, err := engine.Company("upgrade", "guild", "owner", "", "same-upgrade", config)
+			if err != nil || result.Level != 1 || result.Balance != 70 {
+				t.Errorf("concurrent upgrade=%+v err=%v", result, err)
+				return
+			}
+			if result.Duplicate {
+				mu.Lock()
+				duplicates++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	status, err := engine.Company("status", "guild", "owner", "", "", config)
+	if err != nil || status.Level != 1 || status.Balance != 70 || status.DailyRevenue != 8 {
+		t.Fatalf("status after concurrent upgrade=%+v err=%v", status, err)
+	}
+	if duplicates != workers-1 {
+		t.Fatalf("duplicate results=%d, want %d", duplicates, workers-1)
+	}
+}
