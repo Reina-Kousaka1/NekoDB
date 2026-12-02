@@ -132,6 +132,9 @@ func TestPropertyPortfolioAtomicGuildScopedAndDurable(t *testing.T) {
 	if err != nil || !replay.Duplicate || replay.Balance != 400 || !replay.Assets[0].Owned {
 		t.Fatalf("portfolio replay=%+v err=%v", replay, err)
 	}
+	if _, err := engine.PropertyPortfolio("buy", "guild-a", "owner", "manor", "property-v2-buy-cottage", config); !errors.Is(err, ErrIdempotency) {
+		t.Fatalf("property portfolio reused request ID with another payload: %v", err)
+	}
 	if _, err := engine.PropertyPortfolio("buy", "guild-a", "owner", "cottage", "property-v2-buy-cottage-again", config); !errors.Is(err, ErrPropertyOwned) {
 		t.Fatalf("second purchase err=%v", err)
 	}

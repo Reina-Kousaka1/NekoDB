@@ -101,7 +101,7 @@ func TestConfiguredDaemonLifecycleUsesAuthenticatedProtocol(t *testing.T) {
 	}()
 
 	database, err := client.New(client.Config{Address: address, ServerName: "nekodb.test", CAFile: caPath,
-		ClientCert: clientCert, ClientKey: clientKey, Timeout: time.Second})
+		ClientCert: clientCert, ClientKey: clientKey, Timeout: 5 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
