@@ -31,6 +31,8 @@ var (
 	ErrSoldOut          = errors.New("economy catalog item is sold out")
 	ErrItemNotOwned     = errors.New("economy item is not owned")
 	ErrItemEquipped     = errors.New("economy item is equipped")
+	ErrLoanOutstanding  = errors.New("economy loan already outstanding")
+	ErrLoanNoDebt       = errors.New("economy loan debt is unavailable")
 )
 
 const maxCooldown = 365 * 24 * time.Hour
@@ -121,6 +123,21 @@ type BankResult struct {
 	Amount            int64     `json:"amount"`
 	WalletBalance     int64     `json:"wallet_balance"`
 	BankBalance       int64     `json:"bank_balance"`
+	TransactedAt      time.Time `json:"transacted_at"`
+	DefinitionVersion uint64    `json:"definition_version,omitempty"`
+	Duplicate         bool      `json:"-"`
+}
+
+// LoanResult records one atomically committed loan or repayment. Interest is
+// a one-time flat fee fixed when the principal is borrowed; it never compounds.
+type LoanResult struct {
+	Action            string    `json:"action"`
+	GuildID           string    `json:"guild_id"`
+	UserID            string    `json:"user_id"`
+	Amount            int64     `json:"amount"`
+	Fee               int64     `json:"fee,omitempty"`
+	DebtBalance       int64     `json:"debt_balance"`
+	WalletBalance     int64     `json:"wallet_balance"`
 	TransactedAt      time.Time `json:"transacted_at"`
 	DefinitionVersion uint64    `json:"definition_version,omitempty"`
 	Duplicate         bool      `json:"-"`
@@ -248,6 +265,7 @@ type persistedWardrobe struct {
 type account struct {
 	Balance          int64  `json:"balance"`
 	BankBalance      int64  `json:"bank_balance,omitempty"`
+	LoanBalance      int64  `json:"loan_balance,omitempty"`
 	LastDailyMS      int64  `json:"last_daily_ms"`
 	DailyStreak      uint64 `json:"daily_streak"`
 	Experience       int64  `json:"experience,omitempty"`
@@ -1510,7 +1528,7 @@ func (e *Engine) loadDuplicateTransfer(receiptKey, fingerprint string) (Transfer
 }
 
 func invalidAccount(value account) bool {
-	return value.Balance < 0 || value.BankBalance < 0 || value.LastDailyMS < 0 || value.Experience < 0 || value.LastExperienceMS < 0 ||
+	return value.Balance < 0 || value.BankBalance < 0 || value.LoanBalance < 0 || value.LastDailyMS < 0 || value.Experience < 0 || value.LastExperienceMS < 0 ||
 		(value.LastDailyMS == 0 && value.DailyStreak != 0) ||
 		(value.LastDailyMS > 0 && value.DailyStreak == 0) ||
 		(value.LastExperienceMS == 0 && value.Experience > 0) ||

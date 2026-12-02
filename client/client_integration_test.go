@@ -84,6 +84,12 @@ func TestOfficialClientMTLSCommandIdempotencyPoolingAndIdentityReload(t *testing
 		_ = store.Close()
 		t.Fatal("configure synthetic daily command:", err)
 	}
+	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", command.Definition{
+		Name: "loan", Version: 1, Kind: command.KindLoan, Enabled: true, LoanLimit: 100, LoanInterestBPS: 500,
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal("configure synthetic loan command:", err)
+	}
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -189,6 +195,24 @@ func TestOfficialClientMTLSCommandIdempotencyPoolingAndIdentityReload(t *testing
 		"command-daily-1", "command-daily-id-1")
 	if err != nil || commandResult.Daily == nil || commandResult.Daily.Reward != 100 || commandResult.Daily.Balance != 100 {
 		t.Fatalf("native command execution=%+v err=%v", commandResult, err)
+	}
+	const loanUser = "555555555555555555"
+	borrow, err := client.ExecuteLoan(ctx, "nekotori", guildID, loanUser, "borrow", 50, "loan-borrow-1", "loan-borrow-1")
+	if err != nil || borrow.Loan == nil || borrow.Loan.Fee != 3 || borrow.Loan.DebtBalance != 53 ||
+		borrow.Loan.WalletBalance != 50 || borrow.Duplicate {
+		t.Fatalf("durable loan borrow=%+v err=%v", borrow, err)
+	}
+	borrowReplay, err := client.ExecuteLoan(ctx, "nekotori", guildID, loanUser, "borrow", 50, "loan-borrow-1", "loan-borrow-1")
+	if err != nil || borrowReplay.Loan == nil || !borrowReplay.Duplicate || borrowReplay.Loan.DebtBalance != 53 {
+		t.Fatalf("durable loan replay=%+v err=%v", borrowReplay, err)
+	}
+	repayment, err := client.ExecuteLoan(ctx, "nekotori", guildID, loanUser, "repay", 20, "loan-repay-1", "loan-repay-1")
+	if err != nil || repayment.Loan == nil || repayment.Loan.DebtBalance != 33 || repayment.Loan.WalletBalance != 30 {
+		t.Fatalf("durable loan repayment=%+v err=%v", repayment, err)
+	}
+	loanStatus, err := client.ExecuteLoan(ctx, "nekotori", guildID, loanUser, "status", 0, "loan-status-1", "loan-status-1")
+	if err != nil || loanStatus.Loan == nil || loanStatus.Loan.DebtBalance != 33 || loanStatus.Loan.WalletBalance != 30 {
+		t.Fatalf("durable loan status=%+v err=%v", loanStatus, err)
 	}
 	senderBalance, err := client.Balance(ctx, "nekotori", guildID, senderID, "balance-sender")
 	if err != nil || senderBalance != 65 {

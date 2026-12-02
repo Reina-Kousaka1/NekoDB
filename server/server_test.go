@@ -493,6 +493,8 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		RewardAmount: 500, CooldownMS: int64(7 * 24 * time.Hour / time.Millisecond)}
 	robDefinition := v1.CommandDefinition{Name: "rob", Version: 1, Kind: "economy.rob.v1", Enabled: true,
 		CooldownMS: int64(time.Hour / time.Millisecond), RobSuccessBPS: 10_000, RobMaxAmount: 25}
+	loanDefinition := v1.CommandDefinition{Name: "loan", Version: 1, Kind: "economy.loan.v1", Enabled: true,
+		LoanLimit: 1_000, LoanInterestBPS: 500}
 	stockDefinition := v1.CommandDefinition{Name: "stocks", Version: 1, Kind: "economy.stockmarket.v1", Enabled: true,
 		StockAssets: []v1.StockDefinition{{ID: "moon", Name: "Moonlight Co.", InitialPrice: 100,
 			MinimumPrice: 50, MaximumPrice: 200, MaxDailyMoveBPS: 0}}}
@@ -673,7 +675,7 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", transferDefinition); err != nil {
 		t.Fatal(err)
 	}
-	for _, definition := range []v1.CommandDefinition{weeklyDefinition, workDefinition, experienceDefinition, slotsDefinition, robDefinition, stockDefinition} {
+	for _, definition := range []v1.CommandDefinition{weeklyDefinition, workDefinition, experienceDefinition, slotsDefinition, robDefinition, stockDefinition, loanDefinition} {
 		if _, err := admin.RegisterCommand(ctx, "nekotori", "test", definition); err != nil {
 			t.Fatalf("register %s: %v", definition.Name, err)
 		}
@@ -687,6 +689,45 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil || commandDaily.DefinitionVersion != 1 || commandDaily.Daily == nil ||
 		commandDaily.Daily.Reward != 150 || commandDaily.Daily.DefinitionVersion != 1 || commandDaily.Duplicate {
 		t.Fatalf("command daily=%+v err=%v", commandDaily, err)
+	}
+	if _, err := db.ExecuteCommand(ctx, "test", "daily", "loan-guild", "loan-user", "", 0,
+		"loan-user-fund", "loan-user-fund"); err != nil {
+		t.Fatalf("fund loan integration user: %v", err)
+	}
+	loanBorrowRequest := v1.Request{Version: v1.Version, RequestID: "loan-borrow-1", Operation: "command-execute",
+		Command: "loan", Namespace: "test", GuildID: "loan-guild", UserID: "loan-user", LoanAction: "borrow",
+		Amount: 100, IdempotencyKey: "loan-borrow-1"}
+	loanBorrow, err := db.Do(ctx, loanBorrowRequest)
+	if err != nil || !loanBorrow.OK || loanBorrow.CommandResult == nil || loanBorrow.CommandResult.Loan == nil ||
+		loanBorrow.CommandResult.Loan.DebtBalance != 105 || loanBorrow.CommandResult.Loan.WalletBalance != 250 {
+		t.Fatalf("loan borrow over mTLS response=%+v err=%v", loanBorrow, err)
+	}
+	loanBorrowRetry := loanBorrowRequest
+	loanBorrowRetry.RequestID = "loan-borrow-retry"
+	loanBorrowRetry.IdempotencyKey = loanBorrowRequest.IdempotencyKey
+	loanBorrowReplay, err := db.Do(ctx, loanBorrowRetry)
+	if err != nil || !loanBorrowReplay.OK || loanBorrowReplay.CommandResult == nil || !loanBorrowReplay.CommandResult.Duplicate ||
+		loanBorrowReplay.CommandResult.Loan == nil || loanBorrowReplay.CommandResult.Loan.DebtBalance != 105 {
+		t.Fatalf("loan replay over mTLS response=%+v err=%v", loanBorrowReplay, err)
+	}
+	loanStatus, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "loan-status-1", Operation: "command-execute",
+		Command: "loan", Namespace: "test", GuildID: "loan-guild", UserID: "loan-user", LoanAction: "status", IdempotencyKey: "loan-status-1"})
+	if err != nil || !loanStatus.OK || loanStatus.CommandResult == nil || loanStatus.CommandResult.Loan == nil ||
+		loanStatus.CommandResult.Loan.DebtBalance != 105 || loanStatus.CommandResult.Loan.WalletBalance != 250 {
+		t.Fatalf("loan status over mTLS response=%+v err=%v", loanStatus, err)
+	}
+	loanRepay, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "loan-repay-1", Operation: "command-execute",
+		Command: "loan", Namespace: "test", GuildID: "loan-guild", UserID: "loan-user", LoanAction: "repay",
+		Amount: 105, IdempotencyKey: "loan-repay-1"})
+	if err != nil || !loanRepay.OK || loanRepay.CommandResult == nil || loanRepay.CommandResult.Loan == nil ||
+		loanRepay.CommandResult.Loan.DebtBalance != 0 || loanRepay.CommandResult.Loan.WalletBalance != 145 {
+		t.Fatalf("loan repayment over mTLS response=%+v err=%v", loanRepay, err)
+	}
+	loanOtherGuild, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "loan-status-other-guild", Operation: "command-execute",
+		Command: "loan", Namespace: "test", GuildID: "other-guild", UserID: "loan-user", LoanAction: "status", IdempotencyKey: "loan-status-other-guild"})
+	if err != nil || !loanOtherGuild.OK || loanOtherGuild.CommandResult == nil || loanOtherGuild.CommandResult.Loan == nil ||
+		loanOtherGuild.CommandResult.Loan.DebtBalance != 0 || loanOtherGuild.CommandResult.Loan.WalletBalance != 0 {
+		t.Fatalf("loan crossed guild boundary response=%+v err=%v", loanOtherGuild, err)
 	}
 	marketQuote, err := db.ExecuteStockMarket(ctx, "test", "guild-command", "stock-user", "quote", "", 0,
 		"market-quote", "market-quote")

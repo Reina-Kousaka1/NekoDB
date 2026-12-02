@@ -58,6 +58,7 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 				Experience: 10, Reward: 20, CooldownMS: 3600000}}}}},
 		{Name: "pay", Version: 1, Kind: KindTransfer, Enabled: true},
 		{Name: "bank", Version: 1, Kind: KindBank, Enabled: true},
+		{Name: "loan", Version: 1, Kind: KindLoan, Enabled: true, LoanLimit: 10_000, LoanInterestBPS: 250},
 		{Name: "moderation-case", Version: 1, Kind: KindModerationCase, Enabled: true},
 		{Name: "modmail", Version: 1, Kind: KindModmailSession, Enabled: true},
 		{Name: "social", Version: 1, Kind: KindSocial, Enabled: true, SocialCooldownMS: 10000},
@@ -76,6 +77,8 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 1, CooldownMS: 0},
 		{Name: "balance", Version: 1, Kind: KindBalance, Enabled: true, DailyReward: 1},
 		{Name: "profile", Version: 1, Kind: KindProfile, Enabled: true, RewardAmount: 1},
+		{Name: "loan", Version: 1, Kind: KindLoan, Enabled: true},
+		{Name: "loan", Version: 1, Kind: KindLoan, Enabled: true, LoanLimit: 10, LoanInterestBPS: 10_001},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{
 			{ID: "duplicate", Name: "First", Price: 1}, {ID: "duplicate", Name: "Second", Price: 2},
 		}},
@@ -1034,6 +1037,47 @@ func TestBankCommandMovesWalletAtomicallyAndReplays(t *testing.T) {
 	base.IdempotencyKey = "overdraw"
 	if _, err := engine.Execute(base); !errors.Is(err, economy.ErrInsufficient) {
 		t.Fatalf("bank overdraft error=%v", err)
+	}
+}
+
+func TestLoanCommandUsesConfiguredTermsAndDurableIdempotency(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "loan-command.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, definition := range []Definition{
+		{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 100, CooldownMS: int64(time.Hour / time.Millisecond)},
+		{Name: "loan", Version: 2, Kind: KindLoan, Enabled: true, LoanLimit: 1_000, LoanInterestBPS: 500},
+	} {
+		if _, err := engine.PutDefinition("nekotori", "economy", definition); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := Invocation{ApplicationID: "nekotori", Namespace: "economy", GuildID: "guild", UserID: "user"}
+	base.Name, base.IdempotencyKey = "daily", "seed"
+	if _, err := engine.Execute(base); err != nil {
+		t.Fatal(err)
+	}
+	base.Name, base.LoanAction, base.Amount, base.IdempotencyKey = "loan", "borrow", 100, "borrow-1"
+	borrow, err := engine.Execute(base)
+	if err != nil || borrow.Loan == nil || borrow.Loan.DebtBalance != 105 || borrow.Loan.WalletBalance != 200 {
+		t.Fatalf("borrow command=%+v err=%v", borrow, err)
+	}
+	replay, err := engine.Execute(base)
+	if err != nil || !replay.Duplicate || replay.Loan == nil || replay.Loan.DebtBalance != 105 {
+		t.Fatalf("borrow replay=%+v err=%v", replay, err)
+	}
+	base.LoanAction, base.Amount, base.IdempotencyKey = "status", 0, "status-request"
+	status, err := engine.Execute(base)
+	if err != nil || status.Loan == nil || status.Loan.DebtBalance != 105 || status.Loan.WalletBalance != 200 {
+		t.Fatalf("loan status=%+v err=%v", status, err)
+	}
+	base.LoanAction, base.Amount, base.IdempotencyKey = "repay", 105, "repay-1"
+	repayment, err := engine.Execute(base)
+	if err != nil || repayment.Loan == nil || repayment.Loan.DebtBalance != 0 || repayment.Loan.WalletBalance != 95 {
+		t.Fatalf("repayment=%+v err=%v", repayment, err)
 	}
 }
 

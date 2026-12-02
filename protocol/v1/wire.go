@@ -54,6 +54,7 @@ type Request struct {
 	Member                  string                  `json:"member,omitempty"`
 	PurchaseReference       string                  `json:"purchase_reference,omitempty"`
 	BankAction              string                  `json:"bank_action,omitempty"`
+	LoanAction              string                  `json:"loan_action,omitempty"`
 	Amount                  int64                   `json:"amount,omitempty"`
 	ExpectedCounter         *int64                  `json:"expected_counter,omitempty"`
 	ExpectedCounterExists   *bool                   `json:"expected_counter_exists,omitempty"`
@@ -149,7 +150,7 @@ type EconomyHistoryPage struct {
 	More       bool                 `json:"more"`
 }
 
-// EconomyLedgerEntry is one committed wallet or bank ledger event.
+// EconomyLedgerEntry is one committed wallet, bank, or loan ledger event.
 type EconomyLedgerEntry struct {
 	Sequence       uint64    `json:"sequence"`
 	ID             string    `json:"id"`
@@ -158,8 +159,10 @@ type EconomyLedgerEntry struct {
 	Kind           string    `json:"kind"`
 	WalletDelta    int64     `json:"wallet_delta"`
 	BankDelta      int64     `json:"bank_delta,omitempty"`
+	LoanDelta      int64     `json:"loan_delta,omitempty"`
 	WalletBalance  int64     `json:"wallet_balance"`
 	BankBalance    int64     `json:"bank_balance"`
+	LoanBalance    int64     `json:"loan_balance,omitempty"`
 	CounterpartyID string    `json:"counterparty_id,omitempty"`
 	AssetID        string    `json:"asset_id,omitempty"`
 	Shares         int64     `json:"shares,omitempty"`
@@ -188,6 +191,8 @@ type CommandDefinition struct {
 	MaxBet                 int64                    `json:"max_bet,omitempty"`
 	RobSuccessBPS          uint16                   `json:"rob_success_bps,omitempty"`
 	RobMaxAmount           int64                    `json:"rob_max_amount,omitempty"`
+	LoanLimit              int64                    `json:"loan_limit,omitempty"`
+	LoanInterestBPS        uint16                   `json:"loan_interest_bps,omitempty"`
 	SlotSymbols            []SlotSymbol             `json:"slot_symbols,omitempty"`
 	CrateID                string                   `json:"crate_id,omitempty"`
 	CrateName              string                   `json:"crate_name,omitempty"`
@@ -424,6 +429,7 @@ type CommandResult struct {
 	Experience           *ExperienceResult      `json:"experience,omitempty"`
 	ModerationCase       *ModerationCase        `json:"moderation_case,omitempty"`
 	Bank                 *BankResult            `json:"bank,omitempty"`
+	Loan                 *LoanResult            `json:"loan,omitempty"`
 	Wardrobe             []WardrobeItem         `json:"wardrobe"`
 	WardrobeChange       *WardrobeResult        `json:"wardrobe_change,omitempty"`
 	WardrobePresets      []WardrobePreset       `json:"wardrobe_presets"`
@@ -822,6 +828,19 @@ type BankResult struct {
 	DefinitionVersion uint64    `json:"definition_version,omitempty"`
 }
 
+// LoanResult reports one committed virtual loan or a read-only debt status.
+type LoanResult struct {
+	Action            string    `json:"action"`
+	GuildID           string    `json:"guild_id"`
+	UserID            string    `json:"user_id"`
+	Amount            int64     `json:"amount"`
+	Fee               int64     `json:"fee,omitempty"`
+	DebtBalance       int64     `json:"debt_balance"`
+	WalletBalance     int64     `json:"wallet_balance"`
+	TransactedAt      time.Time `json:"transacted_at,omitempty"`
+	DefinitionVersion uint64    `json:"definition_version,omitempty"`
+}
+
 // ExperienceResult is one committed guild-scoped XP award.
 type ExperienceResult struct {
 	GuildID           string    `json:"guild_id"`
@@ -1005,7 +1024,7 @@ func ValidateRequest(req Request) error {
 		len(req.Key) > maxKeyBytes || len(req.GuildID) > maxNameBytes || len(req.UserID) > maxNameBytes || len(req.ActorID) > maxNameBytes ||
 		len(req.RecipientID) > maxNameBytes ||
 		len(req.ItemID) > 32 || len(req.ListingID) > maxIDBytes || len(req.MarketplaceCursor) > maxIDBytes || len(req.MarketplaceAction) > 16 ||
-		len(req.StockAction) > 16 || req.Quantity < 0 ||
+		len(req.StockAction) > 16 || len(req.LoanAction) > 8 || req.Quantity < 0 ||
 		len(req.Slot) > 16 || len(req.PresetAction) > 8 || len(req.PresetName) > 24 || len(req.DataTypeAction) > 16 ||
 		len(req.Member) > 192 || len(req.BankAction) > 8 ||
 		req.Limit < 0 || req.Limit > maxLimit ||
@@ -1019,6 +1038,9 @@ func ValidateRequest(req Request) error {
 		return ErrInvalidFrame
 	}
 	if req.StockAction != "" && req.Operation != "command-execute" {
+		return ErrInvalidFrame
+	}
+	if req.LoanAction != "" && req.Operation != "command-execute" {
 		return ErrInvalidFrame
 	}
 	if req.ModmailDelivery != nil {

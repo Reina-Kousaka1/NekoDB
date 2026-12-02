@@ -244,6 +244,33 @@ func TestBankCommandFieldsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestLoanCommandFieldsRoundTrip(t *testing.T) {
+	request := Request{Version: Version, RequestID: "loan-request", Operation: "command-execute",
+		Command: "loan", Namespace: "nekotori", GuildID: "guild-1", UserID: "user-1",
+		LoanAction: "borrow", Amount: 250, IdempotencyKey: "loan-idempotency"}
+	var frame bytes.Buffer
+	if err := WriteRequest(&frame, request); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadRequest(&frame)
+	if err != nil || decoded.LoanAction != request.LoanAction || decoded.Amount != request.Amount {
+		t.Fatalf("loan request=%+v err=%v", decoded, err)
+	}
+	response := Response{Version: Version, RequestID: request.RequestID, OK: true,
+		CommandResult: &CommandResult{Name: "loan", Kind: "economy.loan.v1", Loan: &LoanResult{
+			Action: "borrow", GuildID: request.GuildID, UserID: request.UserID, Amount: 250, Fee: 13,
+			DebtBalance: 263, WalletBalance: 250, TransactedAt: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC), DefinitionVersion: 1}}}
+	frame.Reset()
+	if err := WriteResponse(&frame, response); err != nil {
+		t.Fatal(err)
+	}
+	decodedResponse, err := ReadResponse(&frame)
+	if err != nil || decodedResponse.CommandResult == nil || decodedResponse.CommandResult.Loan == nil ||
+		decodedResponse.CommandResult.Loan.DebtBalance != 263 || decodedResponse.CommandResult.Loan.Fee != 13 {
+		t.Fatalf("loan response=%+v err=%v", decodedResponse.CommandResult, err)
+	}
+}
+
 func TestMarketplaceRequestAndResponseRoundTripAndBounds(t *testing.T) {
 	request := Request{Version: Version, RequestID: "market-buy", Operation: "command-execute", Command: "market",
 		Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678",

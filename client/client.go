@@ -1239,6 +1239,53 @@ func (c *Client) ExecuteStockMarket(ctx context.Context, namespace, guildID, use
 	return *result, nil
 }
 
+// ExecuteLoan performs one status read, borrow, or repayment through the
+// command engine. Mutating requests use durable idempotency and are never
+// replayed automatically after an uncertain transport result.
+func (c *Client) ExecuteLoan(ctx context.Context, namespace, guildID, userID, action string, amount int64,
+	requestID, idempotencyKey string) (v1.CommandResult, error) {
+	if c == nil || !applicationIDPattern.MatchString(namespace) || !validEconomyID(guildID) || !validEconomyID(userID) ||
+		requestID == "" || len(requestID) > 128 || idempotencyKey == "" || len(idempotencyKey) > 128 {
+		return v1.CommandResult{}, v1.ErrInvalidFrame
+	}
+	switch action {
+	case "status":
+		if amount != 0 {
+			return v1.CommandResult{}, v1.ErrInvalidFrame
+		}
+	case "borrow", "repay":
+		if amount < 1 {
+			return v1.CommandResult{}, v1.ErrInvalidFrame
+		}
+	default:
+		return v1.CommandResult{}, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "command-execute",
+		Command: "loan", Namespace: namespace, GuildID: guildID, UserID: userID, LoanAction: action,
+		Amount: amount, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.CommandResult{}, err
+	}
+	if !response.OK || response.CommandResult == nil || response.CommandResult.Name != "loan" ||
+		response.CommandResult.Kind != "economy.loan.v1" || response.CommandResult.Loan == nil {
+		return v1.CommandResult{}, fmt.Errorf("NekoDB loan request was rejected: %s", response.Code)
+	}
+	result := response.CommandResult
+	loan := result.Loan
+	if loan.Action != action || loan.GuildID != guildID || loan.UserID != userID || loan.DebtBalance < 0 || loan.WalletBalance < 0 {
+		return v1.CommandResult{}, v1.ErrInvalidFrame
+	}
+	if action == "status" {
+		if loan.Amount != 0 || loan.Fee != 0 || !loan.TransactedAt.IsZero() {
+			return v1.CommandResult{}, v1.ErrInvalidFrame
+		}
+	} else if loan.Amount != amount || loan.Fee < 0 || loan.TransactedAt.IsZero() || loan.DefinitionVersion == 0 ||
+		(action == "repay" && loan.Fee != 0) {
+		return v1.CommandResult{}, v1.ErrInvalidFrame
+	}
+	return *result, nil
+}
+
 func validMarketListing(listing v1.MarketListing, guildID string) bool {
 	return marketplaceListingPattern.MatchString(listing.ID) && listing.GuildID == guildID && validEconomyID(listing.SellerID) &&
 		validEconomyID(listing.ItemID) && validMarketplaceName(listing.Name) && listing.UnitPrice > 0 &&

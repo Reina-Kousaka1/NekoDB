@@ -524,7 +524,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		response.Code, response.Message = "FORBIDDEN", "operation is not authorized"
 		return response
 	}
-	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.StockAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.RelationshipAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
+	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.LoanAction != "" || req.StockAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.RelationshipAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
 		req.ModmailMessageID != "" || req.ModmailDirection != "" || req.ModmailContent != "" || req.ModmailGeneration != 0 || req.ModmailCursor != "" || req.ModerationPhase != "" ||
 		req.ModmailDelivery != nil || req.ModmailClaimID != "" || req.ModmailChannelID != "" || req.ModmailChannelMessageID != "" ||
 		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0 ||
@@ -768,6 +768,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			Name: definition.Name, Version: definition.Version, Kind: definition.Kind, Enabled: definition.Enabled,
 			DailyReward: definition.DailyReward, RewardAmount: definition.RewardAmount, CooldownMS: definition.CooldownMS,
 			MaxBet: definition.MaxBet, RobSuccessBPS: definition.RobSuccessBPS, RobMaxAmount: definition.RobMaxAmount,
+			LoanLimit: definition.LoanLimit, LoanInterestBPS: definition.LoanInterestBPS,
 			SlotSymbols: commandSlotSymbols(definition.SlotSymbols), StockAssets: commandStockAssets(definition.StockAssets),
 			CrateID: definition.CrateID, CrateName: definition.CrateName, CrateOutcomes: commandCrateOutcomes(definition.CrateOutcomes),
 			Products: commandProducts(definition.Products), Rotation: commandRotation(definition.Rotation),
@@ -803,7 +804,8 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			SocialAction: req.SocialAction, RelationshipAction: req.RelationshipAction,
 			CareerAction: req.CareerAction, CareerCode: req.CareerCode, CareerActivity: req.CareerActivity,
 			PurchaseReference: req.PurchaseReference,
-			BankAction:        req.BankAction, Amount: req.Amount, ModerationAction: req.ModerationAction, ModerationPhase: req.ModerationPhase,
+			BankAction:        req.BankAction, LoanAction: req.LoanAction, Amount: req.Amount,
+			ModerationAction: req.ModerationAction, ModerationPhase: req.ModerationPhase,
 			ModerationOutcome: req.ModerationOutcome, ModerationCaseNumber: req.ModerationCaseNumber, TargetID: req.TargetID,
 			Reason: req.Reason, DurationMS: req.DurationMS, PurgeLimit: req.PurgeLimit,
 			ModmailAction: req.ModmailAction, ModmailMessageID: req.ModmailMessageID, ModmailDirection: req.ModmailDirection,
@@ -851,6 +853,10 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				response.Code, response.Message = "MARKET_LIMIT_REACHED", "this server's marketplace listing limit has been reached"
 			case errors.Is(err, economy.ErrMarketInsufficientShares):
 				response.Code, response.Message = "INSUFFICIENT_SHARES", "share balance is insufficient"
+			case errors.Is(err, economy.ErrLoanOutstanding):
+				response.Code, response.Message = "LOAN_OUTSTANDING", "an existing loan must be repaid before borrowing again"
+			case errors.Is(err, economy.ErrLoanNoDebt):
+				response.Code, response.Message = "LOAN_NOT_AVAILABLE", "there is no matching loan debt to repay"
 			case errors.Is(err, economy.ErrWardrobePresetNotFound):
 				response.Code, response.Message = "PRESET_NOT_FOUND", "wardrobe preset is not available for this user"
 			case errors.Is(err, economy.ErrWardrobePresetLimit):
@@ -971,6 +977,12 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				UserID: result.Bank.UserID, Amount: result.Bank.Amount, WalletBalance: result.Bank.WalletBalance,
 				BankBalance: result.Bank.BankBalance, TransactedAt: result.Bank.TransactedAt,
 				DefinitionVersion: result.Bank.DefinitionVersion}
+		}
+		if result.Loan != nil {
+			response.CommandResult.Loan = &v1.LoanResult{Action: result.Loan.Action, GuildID: result.Loan.GuildID,
+				UserID: result.Loan.UserID, Amount: result.Loan.Amount, Fee: result.Loan.Fee,
+				DebtBalance: result.Loan.DebtBalance, WalletBalance: result.Loan.WalletBalance,
+				TransactedAt: result.Loan.TransactedAt, DefinitionVersion: result.Loan.DefinitionVersion}
 		}
 		if result.Reward != nil {
 			response.CommandResult.Reward = &v1.RewardResult{Kind: result.Reward.Kind, GuildID: result.Reward.GuildID,
@@ -1159,8 +1171,9 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		for i, entry := range entries {
 			page.Entries[i] = v1.EconomyLedgerEntry{Sequence: entry.Sequence, ID: entry.ID, GuildID: entry.GuildID,
 				UserID: entry.UserID, Kind: entry.Kind, WalletDelta: entry.WalletDelta, BankDelta: entry.BankDelta,
-				WalletBalance: entry.WalletBalance, BankBalance: entry.BankBalance, CounterpartyID: entry.CounterpartyID,
-				AssetID: entry.AssetID, Shares: entry.Shares, ActorID: entry.ActorID, Reason: entry.Reason,
+				WalletBalance: entry.WalletBalance, BankBalance: entry.BankBalance, LoanDelta: entry.LoanDelta, LoanBalance: entry.LoanBalance,
+				CounterpartyID: entry.CounterpartyID,
+				AssetID:        entry.AssetID, Shares: entry.Shares, ActorID: entry.ActorID, Reason: entry.Reason,
 				Reference: entry.Reference, OccurredAt: entry.OccurredAt}
 		}
 		response.OK, response.EconomyHistory = true, page
@@ -1489,7 +1502,7 @@ func (s *Server) capabilities(principal Principal) []string {
 func validCollectionRequest(req v1.Request) bool {
 	if !namespacePattern.MatchString(req.Namespace) || !keyPattern.MatchString(req.Key) || !economyIDPattern.MatchString(req.GuildID) ||
 		req.Command != "" || req.TargetApplicationID != "" || req.UserID != "" || req.RecipientID != "" || req.ItemID != "" ||
-		req.Slot != "" || req.PresetAction != "" || req.PresetName != "" || req.PurchaseReference != "" || req.BankAction != "" ||
+		req.Slot != "" || req.PresetAction != "" || req.PresetName != "" || req.PurchaseReference != "" || req.BankAction != "" || req.LoanAction != "" ||
 		req.Limit != 0 || req.Score != nil || req.MinScore != nil || req.MaxScore != nil || req.ModerationAction != "" ||
 		req.ModerationPhase != "" || req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0 {
 		return false
@@ -1688,7 +1701,7 @@ func validCounterRequest(req v1.Request) bool {
 	if !namespacePattern.MatchString(req.Namespace) || !keyPattern.MatchString(req.Key) || !economyIDPattern.MatchString(req.GuildID) ||
 		req.Command != "" || req.TargetApplicationID != "" || req.UserID != "" || req.RecipientID != "" || req.ItemID != "" ||
 		req.Slot != "" || req.PresetAction != "" || req.PresetName != "" || req.DataTypeAction != "" || req.Member != "" ||
-		req.PurchaseReference != "" || req.BankAction != "" || req.Limit != 0 || req.Score != nil || req.MinScore != nil || req.MaxScore != nil ||
+		req.PurchaseReference != "" || req.BankAction != "" || req.LoanAction != "" || req.Limit != 0 || req.Score != nil || req.MinScore != nil || req.MaxScore != nil ||
 		req.ModerationAction != "" || req.ModerationPhase != "" || req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" ||
 		req.DurationMS != 0 || req.PurgeLimit != 0 || len(req.Value) != 0 {
 		return false
@@ -1893,7 +1906,7 @@ func validModerationHistoryRequest(req v1.Request) bool {
 	return validSelector && req.Command == "" && req.TargetApplicationID == "" && req.Key == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && len(req.Value) == 0 &&
 		namespacePattern.MatchString(req.Namespace) && economyIDPattern.MatchString(req.GuildID) &&
 		req.UserID == "" && req.RecipientID == "" && req.ItemID == "" && req.PurchaseReference == "" &&
-		req.BankAction == "" && req.Amount == 0 && req.IdempotencyKey == "" && req.ModerationPhase == "" &&
+		req.BankAction == "" && req.LoanAction == "" && req.Amount == 0 && req.IdempotencyKey == "" && req.ModerationPhase == "" &&
 		req.ModerationAction == "" && req.ModerationOutcome == "" && req.ActorID == "" && req.TargetID == "" && req.Reason == "" && req.DurationMS == 0 && req.PurgeLimit == 0 &&
 		req.CareerAction == "" && req.CareerCode == "" && req.CareerActivity == ""
 }
@@ -1901,7 +1914,7 @@ func validModerationHistoryRequest(req v1.Request) bool {
 func validAutoModRequest(req v1.Request) bool {
 	if req.Command != "" || req.TargetApplicationID != "" || req.Key != "" || req.UserID != "" || req.RecipientID != "" ||
 		req.ItemID != "" || req.Slot != "" || req.PresetAction != "" || req.PresetName != "" || req.PurchaseReference != "" ||
-		req.BankAction != "" || req.Amount != 0 || req.Score != nil || req.MinScore != nil || req.MaxScore != nil ||
+		req.BankAction != "" || req.LoanAction != "" || req.Amount != 0 || req.Score != nil || req.MinScore != nil || req.MaxScore != nil ||
 		req.DataTypeAction != "" || req.Member != "" || req.ModerationAction != "" || req.ModerationPhase != "" ||
 		req.ModerationOutcome != "" || req.ModmailAction != "" || req.ModmailMessageID != "" || req.ModmailDirection != "" ||
 		req.ModmailContent != "" || req.ModmailGeneration != 0 || req.ModmailCursor != "" ||
@@ -1965,7 +1978,7 @@ func validEconomyRequest(req v1.Request) bool {
 
 func validEconomyAdjustmentRequest(req v1.Request) bool {
 	return req.Command == "" && req.TargetApplicationID == "" && req.Key == "" && req.RecipientID == "" && req.ItemID == "" &&
-		req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && req.BankAction == "" && req.TransformationAction == "" &&
+		req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && req.BankAction == "" && req.LoanAction == "" && req.TransformationAction == "" &&
 		req.DataTypeAction == "" && req.Member == "" && req.PurchaseReference == "" && req.Limit == 0 && req.Score == nil &&
 		req.MinScore == nil && req.MaxScore == nil && req.ModerationAction == "" && req.ModerationPhase == "" && req.ModerationOutcome == "" &&
 		req.AutoModAction == "" && req.AutoModConfig == nil && req.AutoModEvent == nil && req.ModmailAction == "" && req.ModmailMessageID == "" &&
@@ -1979,7 +1992,7 @@ func validEconomyAdjustmentRequest(req v1.Request) bool {
 
 func validEconomyHistoryRequest(req v1.Request) bool {
 	return req.Command == "" && req.TargetApplicationID == "" && req.ItemID == "" && req.Slot == "" &&
-		req.PresetAction == "" && req.PresetName == "" && req.BankAction == "" && req.PurchaseReference == "" &&
+		req.PresetAction == "" && req.PresetName == "" && req.BankAction == "" && req.LoanAction == "" && req.PurchaseReference == "" &&
 		namespacePattern.MatchString(req.Namespace) && economyIDPattern.MatchString(req.GuildID) &&
 		economyIDPattern.MatchString(req.UserID) && req.RecipientID == "" && req.Amount == 0 &&
 		req.Limit >= 1 && req.Limit <= 19 && req.IdempotencyKey == "" && len(req.Key) <= 256 &&
@@ -2002,7 +2015,7 @@ func validCommandRegistration(req v1.Request) bool {
 		req.ModerationPhase == "" && req.ModerationOutcome == "" && req.ModmailDelivery == nil && req.ModmailClaimID == "" &&
 		req.ModmailChannelID == "" && req.ModmailChannelMessageID == "" && req.ModmailMessageID == "" && req.ModmailDirection == "" &&
 		req.ModmailContent == "" && req.ModmailGeneration == 0 && req.ModmailCursor == "" &&
-		req.BankAction == "" && req.IdempotencyKey == "" && len(req.Value) > 0 && len(req.Value) <= 8<<10
+		req.BankAction == "" && req.LoanAction == "" && req.IdempotencyKey == "" && len(req.Value) > 0 && len(req.Value) <= 8<<10
 }
 
 func validCommandExecution(req v1.Request) bool {
@@ -2017,9 +2030,10 @@ func validCommandExecution(req v1.Request) bool {
 		req.RelationshipAction == "accept" || req.RelationshipAction == "decline" || req.RelationshipAction == "cancel" || req.RelationshipAction == "divorce"
 	return req.TargetApplicationID == "" && (req.ItemID == "" || productIDPattern.MatchString(req.ItemID)) && len(req.Slot) <= 16 && len(req.PresetAction) <= 8 && len(req.PresetName) <= 24 && len(req.TransformationAction) <= 8 && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) && req.Key == "" && len(req.Value) == 0 &&
 		(req.StockAction == "" || req.StockAction == "quote" || req.StockAction == "portfolio" || req.StockAction == "buy" || req.StockAction == "sell") &&
+		(req.LoanAction == "" || req.LoanAction == "status" || req.LoanAction == "borrow" || req.LoanAction == "repay") &&
 		len(req.PurchaseReference) <= 64 && len(req.ResponseContext) <= 32 && len(req.ResponseLocale) <= 35 &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
-		validModerationPhase && validModerationOutcome && validModerationCaseNumber && len(req.BankAction) <= 8 && len(req.ModerationAction) <= 32 && len(req.TargetID) <= 64 &&
+		validModerationPhase && validModerationOutcome && validModerationCaseNumber && len(req.BankAction) <= 8 && len(req.LoanAction) <= 8 && len(req.ModerationAction) <= 32 && len(req.TargetID) <= 64 &&
 		len(req.Reason) <= 512 && req.DurationMS >= 0 && req.DurationMS <= int64((28*24*time.Hour)/time.Millisecond) && req.PurgeLimit >= 0 && req.PurgeLimit <= 100 &&
 		validSocialAction && validRelationshipAction && len(req.CareerAction) <= 16 && len(req.CareerCode) <= 24 && len(req.CareerActivity) <= 24 &&
 		(req.ModmailAction == "" || req.ModmailAction == "get" || req.ModmailAction == "receive" || req.ModmailAction == "assign" ||

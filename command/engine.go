@@ -68,6 +68,8 @@ const (
 	KindTransfer = "economy.transfer.v1"
 	// KindBank identifies a guild-scoped atomic wallet/bank movement.
 	KindBank = "economy.bank.v1"
+	// KindLoan identifies a guild-scoped atomic virtual-credit facility.
+	KindLoan = "economy.loan.v1"
 	// KindModerationCase identifies an immutable guild-scoped case record.
 	KindModerationCase = "moderation.case.v1"
 	// KindRefund identifies an idempotent reversal of a user's own purchase.
@@ -137,6 +139,8 @@ type Definition struct {
 	MaxBet                 int64                     `json:"max_bet,omitempty"`
 	RobSuccessBPS          uint16                    `json:"rob_success_bps,omitempty"`
 	RobMaxAmount           int64                     `json:"rob_max_amount,omitempty"`
+	LoanLimit              int64                     `json:"loan_limit,omitempty"`
+	LoanInterestBPS        uint16                    `json:"loan_interest_bps,omitempty"`
 	StockAssets            []economy.StockDefinition `json:"stock_assets,omitempty"`
 	SlotSymbols            []economy.SlotSymbol      `json:"slot_symbols,omitempty"`
 	CrateID                string                    `json:"crate_id,omitempty"`
@@ -259,6 +263,7 @@ type Invocation struct {
 	TransformationAction    string
 	PurchaseReference       string
 	BankAction              string
+	LoanAction              string
 	Amount                  int64
 	ModerationAction        string
 	ModerationPhase         string
@@ -302,6 +307,7 @@ type Result struct {
 	Rob                  *economy.RobResult            `json:"rob,omitempty"`
 	StockMarket          *economy.StockResult          `json:"stock_market,omitempty"`
 	Bank                 *economy.BankResult           `json:"bank,omitempty"`
+	Loan                 *economy.LoanResult           `json:"loan,omitempty"`
 	Reward               *economy.RewardResult         `json:"reward,omitempty"`
 	Slots                *economy.SlotsResult          `json:"slots,omitempty"`
 	CrateOpen            *economy.OpenCratesResult     `json:"crate_open,omitempty"`
@@ -419,6 +425,9 @@ func ValidateDefinition(definition Definition) error {
 	if definition.Kind != KindStockMarket && len(definition.StockAssets) != 0 {
 		return ErrInvalid
 	}
+	if definition.Kind != KindLoan && (definition.LoanLimit != 0 || definition.LoanInterestBPS != 0) {
+		return ErrInvalid
+	}
 	switch definition.Kind {
 	case KindDaily:
 		if definition.DailyReward <= 0 || definition.RewardAmount != 0 || len(definition.Products) != 0 || definition.CooldownMS < 1 ||
@@ -462,6 +471,11 @@ func ValidateDefinition(definition Definition) error {
 			definition.MaxBet != 0 || len(definition.SlotSymbols) != 0 || len(definition.RewardOutcomes) != 0 ||
 			definition.RobSuccessBPS != 0 || definition.RobMaxAmount != 0 || len(definition.Products) != 0 ||
 			!economy.ValidateStockDefinitions(definition.StockAssets) {
+			return ErrInvalid
+		}
+	case KindLoan:
+		if definition.CalendarCommand != "" || definition.Calendar != nil || definition.DailyReward != 0 || definition.RewardAmount != 0 ||
+			definition.CooldownMS != 0 || len(definition.Products) != 0 || definition.LoanLimit <= 0 || definition.LoanInterestBPS > 10_000 {
 			return ErrInvalid
 		}
 	case KindSlots:
@@ -1051,6 +1065,9 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 	if definition.Kind != KindBank && invocation.BankAction != "" {
 		return Result{}, ErrInvalid
 	}
+	if definition.Kind != KindLoan && invocation.LoanAction != "" {
+		return Result{}, ErrInvalid
+	}
 	if definition.Kind != KindMarketplace && definition.Kind != KindOpenCrates && definition.Kind != KindStockMarket && (invocation.MarketplaceAction != "" || invocation.ListingID != "" ||
 		invocation.MarketplaceCursor != "" || invocation.Quantity != 0) {
 		return Result{}, ErrInvalid
@@ -1530,6 +1547,30 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		result.DefinitionVersion = bank.DefinitionVersion
 		result.Duplicate, result.Bank = bank.Duplicate, &bank
+	case KindLoan:
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.PurchaseReference != "" ||
+			invocation.BankAction != "" || invocation.IdempotencyKey == "" {
+			return Result{}, ErrInvalid
+		}
+		var loan economy.LoanResult
+		if invocation.LoanAction == "status" {
+			if invocation.Amount != 0 {
+				return Result{}, ErrInvalid
+			}
+			loan, err = economyEngine.LoanStatus(invocation.GuildID, invocation.UserID)
+		} else {
+			if (invocation.LoanAction != "borrow" && invocation.LoanAction != "repay") || invocation.Amount <= 0 {
+				return Result{}, ErrInvalid
+			}
+			loan, err = economyEngine.Loan(invocation.LoanAction, invocation.GuildID, invocation.UserID, invocation.Amount,
+				economy.LoanConfig{MaxPrincipal: definition.LoanLimit, InterestBPS: definition.LoanInterestBPS,
+					DefinitionVersion: definition.Version}, invocation.IdempotencyKey)
+		}
+		if err != nil {
+			return Result{}, err
+		}
+		result.DefinitionVersion = definition.Version
+		result.Duplicate, result.Loan = loan.Duplicate, &loan
 	case KindModerationCase:
 		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
 			return Result{}, ErrInvalid

@@ -65,6 +65,7 @@ type WalletReconciliation struct {
 	LedgerEntries uint64
 	WalletBalance int64
 	BankBalance   int64
+	LoanBalance   int64
 	Consistent    bool
 }
 
@@ -87,6 +88,7 @@ func (e *Engine) ReconcileWallet(guildID, userID string) (WalletReconciliation, 
 		}
 		result.WalletBalance = current.Balance
 		result.BankBalance = current.BankBalance
+		result.LoanBalance = current.LoanBalance
 
 		var latest uint64
 		if encoded, exists := tx.Get(e.key("ledger-sequence:" + guildID + ":" + userID)); exists {
@@ -129,20 +131,20 @@ func (e *Engine) ReconcileWallet(guildID, userID string) (WalletReconciliation, 
 		}
 		result.LedgerEntries = uint64(len(entries))
 		if uint64(len(entries)) != latest {
-			if latest == 0 && len(entries) == 0 && (current.Balance != 0 || current.BankBalance != 0) {
+			if latest == 0 && len(entries) == 0 && (current.Balance != 0 || current.BankBalance != 0 || current.LoanBalance != 0) {
 				return ErrLedgerBaselineUnknown
 			}
 			return storage.ErrCorrupt
 		}
 		if latest == 0 {
-			if current.Balance != 0 || current.BankBalance != 0 {
+			if current.Balance != 0 || current.BankBalance != 0 || current.LoanBalance != 0 {
 				return ErrLedgerBaselineUnknown
 			}
 			result.Consistent = true
 			return nil
 		}
 
-		wallet, bank := current.Balance, current.BankBalance
+		wallet, bank, loan := current.Balance, current.BankBalance, current.LoanBalance
 		seenIDs := make(map[string]struct{}, len(entries))
 		expectedSequence := latest
 		for _, entry := range entries { // Storage order is newest first.
@@ -153,7 +155,7 @@ func (e *Engine) ReconcileWallet(guildID, userID string) (WalletReconciliation, 
 				return storage.ErrCorrupt
 			}
 			seenIDs[entry.ID] = struct{}{}
-			if entry.WalletBalance != wallet || entry.BankBalance != bank {
+			if entry.WalletBalance != wallet || entry.BankBalance != bank || entry.LoanBalance != loan {
 				return ErrLedgerMismatch
 			}
 			var ok bool
@@ -165,12 +167,16 @@ func (e *Engine) ReconcileWallet(guildID, userID string) (WalletReconciliation, 
 			if !ok {
 				return storage.ErrCorrupt
 			}
+			loan, ok = previousBalance(entry.LoanBalance, entry.LoanDelta)
+			if !ok {
+				return storage.ErrCorrupt
+			}
 			expectedSequence--
 		}
-		if expectedSequence != 0 || wallet < 0 || bank < 0 {
+		if expectedSequence != 0 || wallet < 0 || bank < 0 || loan < 0 {
 			return storage.ErrCorrupt
 		}
-		if wallet != 0 || bank != 0 {
+		if wallet != 0 || bank != 0 || loan != 0 {
 			return ErrLedgerBaselineUnknown
 		}
 		result.Consistent = true
@@ -203,8 +209,10 @@ type LedgerEntry struct {
 	Kind           string    `json:"kind"`
 	WalletDelta    int64     `json:"wallet_delta"`
 	BankDelta      int64     `json:"bank_delta,omitempty"`
+	LoanDelta      int64     `json:"loan_delta,omitempty"`
 	WalletBalance  int64     `json:"wallet_balance"`
 	BankBalance    int64     `json:"bank_balance"`
+	LoanBalance    int64     `json:"loan_balance,omitempty"`
 	CounterpartyID string    `json:"counterparty_id,omitempty"`
 	AssetID        string    `json:"asset_id,omitempty"`
 	Shares         int64     `json:"shares,omitempty"`
@@ -295,7 +303,7 @@ func validLedgerKind(kind string) bool {
 	switch kind {
 	case "daily", "reward", "career", "purchase", "refund", "transfer", "robbery", "bank", "slots", "adjustment",
 		"stock-buy", "stock-sell",
-		"market-list", "market-cancel", "market-buy", "market-sale":
+		"market-list", "market-cancel", "market-buy", "market-sale", "loan-borrow", "loan-repay":
 		return true
 	default:
 		return false
@@ -303,6 +311,15 @@ func validLedgerKind(kind string) bool {
 }
 
 func validLedgerDetails(entry LedgerEntry) bool {
+	if entry.Kind == "loan-borrow" || entry.Kind == "loan-repay" {
+		return entry.LoanDelta != 0 && entry.LoanBalance >= 0 && entry.AssetID == "" && entry.Shares == 0 &&
+			entry.ActorID == "" && entry.Reason == "" &&
+			(entry.Kind != "loan-borrow" || (entry.LoanDelta > 0 && entry.WalletDelta > 0 && entry.LoanDelta >= entry.WalletDelta)) &&
+			(entry.Kind != "loan-repay" || (entry.LoanDelta < 0 && entry.WalletDelta == entry.LoanDelta))
+	}
+	if entry.LoanDelta != 0 || entry.LoanBalance != 0 {
+		return false
+	}
 	if entry.Kind == "stock-buy" || entry.Kind == "stock-sell" {
 		return stockAssetID.MatchString(entry.AssetID) && entry.Shares > 0 && entry.Shares <= maxMarketShareCount &&
 			entry.ActorID == "" && entry.Reason == ""
