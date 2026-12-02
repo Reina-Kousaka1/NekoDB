@@ -23,7 +23,8 @@ func validEmptyMonitoringRequest(req v1.Request) bool {
 	return req.Command == "" && req.ResponseContext == "" && req.TargetApplicationID == "" && req.Namespace == "" &&
 		req.Key == "" && req.GuildID == "" && req.UserID == "" && req.ActorID == "" && req.RecipientID == "" &&
 		req.ItemID == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && req.TransformationAction == "" &&
-		req.DataTypeAction == "" && req.Member == "" && req.PurchaseReference == "" && req.BankAction == "" && req.LoanAction == "" && req.Amount == 0 &&
+		req.DataTypeAction == "" && req.Member == "" && req.PurchaseReference == "" && req.BankAction == "" && req.LoanAction == "" &&
+		req.BountyAction == "" && req.BountyID == "" && req.BountyDescription == "" && req.Amount == 0 &&
 		req.Limit == 0 && req.Score == nil && req.MinScore == nil && req.MaxScore == nil && req.ModerationAction == "" &&
 		req.ModerationPhase == "" && req.ModerationOutcome == "" && req.ModerationCaseNumber == 0 && req.AutoModAction == "" &&
 		req.ExpectedVersion == 0 && req.AutoModConfig == nil && req.AutoModEvent == nil && req.ModmailAction == "" &&

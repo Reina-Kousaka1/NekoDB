@@ -70,6 +70,8 @@ const (
 	KindBank = "economy.bank.v1"
 	// KindLoan identifies a guild-scoped atomic virtual-credit facility.
 	KindLoan = "economy.loan.v1"
+	// KindBounty identifies guild-scoped escrowed task rewards.
+	KindBounty = "economy.bounty.v1"
 	// KindModerationCase identifies an immutable guild-scoped case record.
 	KindModerationCase = "moderation.case.v1"
 	// KindRefund identifies an idempotent reversal of a user's own purchase.
@@ -141,6 +143,7 @@ type Definition struct {
 	RobMaxAmount           int64                     `json:"rob_max_amount,omitempty"`
 	LoanLimit              int64                     `json:"loan_limit,omitempty"`
 	LoanInterestBPS        uint16                    `json:"loan_interest_bps,omitempty"`
+	BountyMaxReward        int64                     `json:"bounty_max_reward,omitempty"`
 	StockAssets            []economy.StockDefinition `json:"stock_assets,omitempty"`
 	SlotSymbols            []economy.SlotSymbol      `json:"slot_symbols,omitempty"`
 	CrateID                string                    `json:"crate_id,omitempty"`
@@ -264,6 +267,9 @@ type Invocation struct {
 	PurchaseReference       string
 	BankAction              string
 	LoanAction              string
+	BountyAction            string
+	BountyID                string
+	BountyDescription       string
 	Amount                  int64
 	ModerationAction        string
 	ModerationPhase         string
@@ -308,6 +314,7 @@ type Result struct {
 	StockMarket          *economy.StockResult          `json:"stock_market,omitempty"`
 	Bank                 *economy.BankResult           `json:"bank,omitempty"`
 	Loan                 *economy.LoanResult           `json:"loan,omitempty"`
+	Bounty               *economy.BountyResult         `json:"bounty,omitempty"`
 	Reward               *economy.RewardResult         `json:"reward,omitempty"`
 	Slots                *economy.SlotsResult          `json:"slots,omitempty"`
 	CrateOpen            *economy.OpenCratesResult     `json:"crate_open,omitempty"`
@@ -428,6 +435,9 @@ func ValidateDefinition(definition Definition) error {
 	if definition.Kind != KindLoan && (definition.LoanLimit != 0 || definition.LoanInterestBPS != 0) {
 		return ErrInvalid
 	}
+	if definition.Kind != KindBounty && definition.BountyMaxReward != 0 {
+		return ErrInvalid
+	}
 	switch definition.Kind {
 	case KindDaily:
 		if definition.DailyReward <= 0 || definition.RewardAmount != 0 || len(definition.Products) != 0 || definition.CooldownMS < 1 ||
@@ -476,6 +486,12 @@ func ValidateDefinition(definition Definition) error {
 	case KindLoan:
 		if definition.CalendarCommand != "" || definition.Calendar != nil || definition.DailyReward != 0 || definition.RewardAmount != 0 ||
 			definition.CooldownMS != 0 || len(definition.Products) != 0 || definition.LoanLimit <= 0 || definition.LoanInterestBPS > 10_000 {
+			return ErrInvalid
+		}
+	case KindBounty:
+		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 ||
+			len(definition.Products) != 0 || len(definition.RewardOutcomes) != 0 || definition.BountyMaxReward < 1 ||
+			definition.BountyMaxReward > 1_000_000_000 {
 			return ErrInvalid
 		}
 	case KindSlots:
@@ -1068,6 +1084,9 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 	if definition.Kind != KindLoan && invocation.LoanAction != "" {
 		return Result{}, ErrInvalid
 	}
+	if definition.Kind != KindBounty && (invocation.BountyAction != "" || invocation.BountyID != "" || invocation.BountyDescription != "") {
+		return Result{}, ErrInvalid
+	}
 	if definition.Kind != KindMarketplace && definition.Kind != KindOpenCrates && definition.Kind != KindStockMarket && (invocation.MarketplaceAction != "" || invocation.ListingID != "" ||
 		invocation.MarketplaceCursor != "" || invocation.Quantity != 0) {
 		return Result{}, ErrInvalid
@@ -1571,6 +1590,26 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		result.DefinitionVersion = definition.Version
 		result.Duplicate, result.Loan = loan.Duplicate, &loan
+	case KindBounty:
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.PurchaseReference != "" ||
+			invocation.BankAction != "" || invocation.LoanAction != "" || invocation.StockAction != "" {
+			return Result{}, ErrInvalid
+		}
+		mutating := invocation.BountyAction != "list" && invocation.BountyAction != "status"
+		if mutating && invocation.IdempotencyKey == "" {
+			return Result{}, ErrInvalid
+		}
+		if !mutating && invocation.IdempotencyKey != "" {
+			return Result{}, ErrInvalid
+		}
+		bounty, err := economyEngine.Bounty(invocation.BountyAction, invocation.GuildID, invocation.UserID,
+			invocation.BountyID, invocation.BountyDescription, invocation.Amount,
+			economy.BountyConfig{MaxReward: definition.BountyMaxReward, DefinitionVersion: definition.Version}, invocation.IdempotencyKey)
+		if err != nil {
+			return Result{}, err
+		}
+		result.DefinitionVersion = definition.Version
+		result.Duplicate, result.Bounty = bounty.Duplicate, &bounty
 	case KindModerationCase:
 		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
 			return Result{}, ErrInvalid

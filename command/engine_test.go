@@ -59,6 +59,7 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "pay", Version: 1, Kind: KindTransfer, Enabled: true},
 		{Name: "bank", Version: 1, Kind: KindBank, Enabled: true},
 		{Name: "loan", Version: 1, Kind: KindLoan, Enabled: true, LoanLimit: 10_000, LoanInterestBPS: 250},
+		{Name: "bounty", Version: 1, Kind: KindBounty, Enabled: true, BountyMaxReward: 1_000},
 		{Name: "moderation-case", Version: 1, Kind: KindModerationCase, Enabled: true},
 		{Name: "modmail", Version: 1, Kind: KindModmailSession, Enabled: true},
 		{Name: "social", Version: 1, Kind: KindSocial, Enabled: true, SocialCooldownMS: 10000},
@@ -79,6 +80,8 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "profile", Version: 1, Kind: KindProfile, Enabled: true, RewardAmount: 1},
 		{Name: "loan", Version: 1, Kind: KindLoan, Enabled: true},
 		{Name: "loan", Version: 1, Kind: KindLoan, Enabled: true, LoanLimit: 10, LoanInterestBPS: 10_001},
+		{Name: "bounty", Version: 1, Kind: KindBounty, Enabled: true},
+		{Name: "bounty", Version: 1, Kind: KindBounty, Enabled: true, BountyMaxReward: 1_000_000_001},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{
 			{ID: "duplicate", Name: "First", Price: 1}, {ID: "duplicate", Name: "Second", Price: 2},
 		}},
@@ -1078,6 +1081,46 @@ func TestLoanCommandUsesConfiguredTermsAndDurableIdempotency(t *testing.T) {
 	repayment, err := engine.Execute(base)
 	if err != nil || repayment.Loan == nil || repayment.Loan.DebtBalance != 0 || repayment.Loan.WalletBalance != 95 {
 		t.Fatalf("repayment=%+v err=%v", repayment, err)
+	}
+}
+
+func TestBountyCommandEscrowsAndReleasesThroughConfiguredEngine(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "bounty-command.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, definition := range []Definition{
+		{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 100, CooldownMS: int64(time.Hour / time.Millisecond)},
+		{Name: "bounty", Version: 2, Kind: KindBounty, Enabled: true, BountyMaxReward: 1_000},
+	} {
+		if _, err := engine.PutDefinition("nekotori", "economy", definition); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := Invocation{ApplicationID: "nekotori", Namespace: "economy", GuildID: "guild", UserID: "creator"}
+	base.Name, base.IdempotencyKey = "daily", "seed"
+	if _, err := engine.Execute(base); err != nil {
+		t.Fatal(err)
+	}
+	base.Name, base.BountyAction, base.BountyDescription, base.Amount, base.IdempotencyKey = "bounty", "create", "Find the silver moonstone.", 60, "create-1"
+	created, err := engine.Execute(base)
+	if err != nil || created.Bounty == nil || created.Bounty.WalletBalance != 40 {
+		t.Fatalf("bounty create=%+v err=%v", created, err)
+	}
+	base.UserID, base.BountyAction, base.BountyID, base.BountyDescription, base.Amount, base.IdempotencyKey = "helper", "claim", created.Bounty.BountyID, "", 0, "claim-1"
+	if _, err := engine.Execute(base); err != nil {
+		t.Fatal(err)
+	}
+	base.UserID, base.BountyAction, base.IdempotencyKey = "creator", "approve", "approve-1"
+	paid, err := engine.Execute(base)
+	if err != nil || paid.Bounty == nil || paid.Bounty.State != "approved" || paid.Bounty.WalletBalance != 60 {
+		t.Fatalf("bounty approve=%+v err=%v", paid, err)
+	}
+	replay, err := engine.Execute(base)
+	if err != nil || !replay.Duplicate || replay.Bounty == nil || replay.Bounty.State != "approved" {
+		t.Fatalf("bounty replay=%+v err=%v", replay, err)
 	}
 }
 

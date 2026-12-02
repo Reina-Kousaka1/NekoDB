@@ -524,7 +524,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		response.Code, response.Message = "FORBIDDEN", "operation is not authorized"
 		return response
 	}
-	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.LoanAction != "" || req.StockAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.RelationshipAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
+	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.LoanAction != "" || req.BountyAction != "" || req.BountyID != "" || req.BountyDescription != "" || req.StockAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.RelationshipAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
 		req.ModmailMessageID != "" || req.ModmailDirection != "" || req.ModmailContent != "" || req.ModmailGeneration != 0 || req.ModmailCursor != "" || req.ModerationPhase != "" ||
 		req.ModmailDelivery != nil || req.ModmailClaimID != "" || req.ModmailChannelID != "" || req.ModmailChannelMessageID != "" ||
 		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0 ||
@@ -769,7 +769,8 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			DailyReward: definition.DailyReward, RewardAmount: definition.RewardAmount, CooldownMS: definition.CooldownMS,
 			MaxBet: definition.MaxBet, RobSuccessBPS: definition.RobSuccessBPS, RobMaxAmount: definition.RobMaxAmount,
 			LoanLimit: definition.LoanLimit, LoanInterestBPS: definition.LoanInterestBPS,
-			SlotSymbols: commandSlotSymbols(definition.SlotSymbols), StockAssets: commandStockAssets(definition.StockAssets),
+			BountyMaxReward: definition.BountyMaxReward,
+			SlotSymbols:     commandSlotSymbols(definition.SlotSymbols), StockAssets: commandStockAssets(definition.StockAssets),
 			CrateID: definition.CrateID, CrateName: definition.CrateName, CrateOutcomes: commandCrateOutcomes(definition.CrateOutcomes),
 			Products: commandProducts(definition.Products), Rotation: commandRotation(definition.Rotation),
 			CalendarCommand: definition.CalendarCommand, Calendar: commandCalendar(definition.Calendar),
@@ -804,7 +805,8 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			SocialAction: req.SocialAction, RelationshipAction: req.RelationshipAction,
 			CareerAction: req.CareerAction, CareerCode: req.CareerCode, CareerActivity: req.CareerActivity,
 			PurchaseReference: req.PurchaseReference,
-			BankAction:        req.BankAction, LoanAction: req.LoanAction, Amount: req.Amount,
+			BankAction:        req.BankAction, LoanAction: req.LoanAction, BountyAction: req.BountyAction,
+			BountyID: req.BountyID, BountyDescription: req.BountyDescription, Amount: req.Amount,
 			ModerationAction: req.ModerationAction, ModerationPhase: req.ModerationPhase,
 			ModerationOutcome: req.ModerationOutcome, ModerationCaseNumber: req.ModerationCaseNumber, TargetID: req.TargetID,
 			Reason: req.Reason, DurationMS: req.DurationMS, PurgeLimit: req.PurgeLimit,
@@ -857,6 +859,16 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				response.Code, response.Message = "LOAN_OUTSTANDING", "an existing loan must be repaid before borrowing again"
 			case errors.Is(err, economy.ErrLoanNoDebt):
 				response.Code, response.Message = "LOAN_NOT_AVAILABLE", "there is no matching loan debt to repay"
+			case errors.Is(err, economy.ErrBountyNotFound):
+				response.Code, response.Message = "BOUNTY_NOT_FOUND", "bounty does not exist in this server"
+			case errors.Is(err, economy.ErrBountyNotOpen):
+				response.Code, response.Message = "BOUNTY_NOT_OPEN", "bounty is not in a state for this action"
+			case errors.Is(err, economy.ErrBountyNotOwner):
+				response.Code, response.Message = "BOUNTY_FORBIDDEN", "only the bounty creator may perform this action"
+			case errors.Is(err, economy.ErrBountySelfClaim):
+				response.Code, response.Message = "BOUNTY_SELF_CLAIM", "the bounty creator cannot claim their own task"
+			case errors.Is(err, economy.ErrBountyFull), errors.Is(err, economy.ErrBountyHistory):
+				response.Code, response.Message = "BOUNTY_LIMIT_REACHED", "bounty or transition limit reached"
 			case errors.Is(err, economy.ErrWardrobePresetNotFound):
 				response.Code, response.Message = "PRESET_NOT_FOUND", "wardrobe preset is not available for this user"
 			case errors.Is(err, economy.ErrWardrobePresetLimit):
@@ -983,6 +995,16 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				UserID: result.Loan.UserID, Amount: result.Loan.Amount, Fee: result.Loan.Fee,
 				DebtBalance: result.Loan.DebtBalance, WalletBalance: result.Loan.WalletBalance,
 				TransactedAt: result.Loan.TransactedAt, DefinitionVersion: result.Loan.DefinitionVersion}
+		}
+		if result.Bounty != nil {
+			item := result.Bounty
+			bounties := make([]v1.BountyResult, len(item.Bounties))
+			for i, bounty := range item.Bounties {
+				bounties[i] = bountyResultToProtocol(bounty)
+			}
+			converted := bountyResultToProtocol(*item)
+			converted.Bounties = bounties
+			response.CommandResult.Bounty = &converted
 		}
 		if result.Reward != nil {
 			response.CommandResult.Reward = &v1.RewardResult{Kind: result.Reward.Kind, GuildID: result.Reward.GuildID,
@@ -1503,6 +1525,7 @@ func validCollectionRequest(req v1.Request) bool {
 	if !namespacePattern.MatchString(req.Namespace) || !keyPattern.MatchString(req.Key) || !economyIDPattern.MatchString(req.GuildID) ||
 		req.Command != "" || req.TargetApplicationID != "" || req.UserID != "" || req.RecipientID != "" || req.ItemID != "" ||
 		req.Slot != "" || req.PresetAction != "" || req.PresetName != "" || req.PurchaseReference != "" || req.BankAction != "" || req.LoanAction != "" ||
+		req.BountyAction != "" || req.BountyID != "" || req.BountyDescription != "" ||
 		req.Limit != 0 || req.Score != nil || req.MinScore != nil || req.MaxScore != nil || req.ModerationAction != "" ||
 		req.ModerationPhase != "" || req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0 {
 		return false
@@ -1701,7 +1724,7 @@ func validCounterRequest(req v1.Request) bool {
 	if !namespacePattern.MatchString(req.Namespace) || !keyPattern.MatchString(req.Key) || !economyIDPattern.MatchString(req.GuildID) ||
 		req.Command != "" || req.TargetApplicationID != "" || req.UserID != "" || req.RecipientID != "" || req.ItemID != "" ||
 		req.Slot != "" || req.PresetAction != "" || req.PresetName != "" || req.DataTypeAction != "" || req.Member != "" ||
-		req.PurchaseReference != "" || req.BankAction != "" || req.LoanAction != "" || req.Limit != 0 || req.Score != nil || req.MinScore != nil || req.MaxScore != nil ||
+		req.PurchaseReference != "" || req.BankAction != "" || req.LoanAction != "" || req.BountyAction != "" || req.BountyID != "" || req.BountyDescription != "" || req.Limit != 0 || req.Score != nil || req.MinScore != nil || req.MaxScore != nil ||
 		req.ModerationAction != "" || req.ModerationPhase != "" || req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" ||
 		req.DurationMS != 0 || req.PurgeLimit != 0 || len(req.Value) != 0 {
 		return false
@@ -1906,7 +1929,8 @@ func validModerationHistoryRequest(req v1.Request) bool {
 	return validSelector && req.Command == "" && req.TargetApplicationID == "" && req.Key == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && len(req.Value) == 0 &&
 		namespacePattern.MatchString(req.Namespace) && economyIDPattern.MatchString(req.GuildID) &&
 		req.UserID == "" && req.RecipientID == "" && req.ItemID == "" && req.PurchaseReference == "" &&
-		req.BankAction == "" && req.LoanAction == "" && req.Amount == 0 && req.IdempotencyKey == "" && req.ModerationPhase == "" &&
+		req.BankAction == "" && req.LoanAction == "" && req.BountyAction == "" && req.BountyID == "" && req.BountyDescription == "" &&
+		req.Amount == 0 && req.IdempotencyKey == "" && req.ModerationPhase == "" &&
 		req.ModerationAction == "" && req.ModerationOutcome == "" && req.ActorID == "" && req.TargetID == "" && req.Reason == "" && req.DurationMS == 0 && req.PurgeLimit == 0 &&
 		req.CareerAction == "" && req.CareerCode == "" && req.CareerActivity == ""
 }
@@ -1914,7 +1938,7 @@ func validModerationHistoryRequest(req v1.Request) bool {
 func validAutoModRequest(req v1.Request) bool {
 	if req.Command != "" || req.TargetApplicationID != "" || req.Key != "" || req.UserID != "" || req.RecipientID != "" ||
 		req.ItemID != "" || req.Slot != "" || req.PresetAction != "" || req.PresetName != "" || req.PurchaseReference != "" ||
-		req.BankAction != "" || req.LoanAction != "" || req.Amount != 0 || req.Score != nil || req.MinScore != nil || req.MaxScore != nil ||
+		req.BankAction != "" || req.LoanAction != "" || req.BountyAction != "" || req.BountyID != "" || req.BountyDescription != "" || req.Amount != 0 || req.Score != nil || req.MinScore != nil || req.MaxScore != nil ||
 		req.DataTypeAction != "" || req.Member != "" || req.ModerationAction != "" || req.ModerationPhase != "" ||
 		req.ModerationOutcome != "" || req.ModmailAction != "" || req.ModmailMessageID != "" || req.ModmailDirection != "" ||
 		req.ModmailContent != "" || req.ModmailGeneration != 0 || req.ModmailCursor != "" ||
@@ -1978,7 +2002,7 @@ func validEconomyRequest(req v1.Request) bool {
 
 func validEconomyAdjustmentRequest(req v1.Request) bool {
 	return req.Command == "" && req.TargetApplicationID == "" && req.Key == "" && req.RecipientID == "" && req.ItemID == "" &&
-		req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && req.BankAction == "" && req.LoanAction == "" && req.TransformationAction == "" &&
+		req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && req.BankAction == "" && req.LoanAction == "" && req.BountyAction == "" && req.BountyID == "" && req.BountyDescription == "" && req.TransformationAction == "" &&
 		req.DataTypeAction == "" && req.Member == "" && req.PurchaseReference == "" && req.Limit == 0 && req.Score == nil &&
 		req.MinScore == nil && req.MaxScore == nil && req.ModerationAction == "" && req.ModerationPhase == "" && req.ModerationOutcome == "" &&
 		req.AutoModAction == "" && req.AutoModConfig == nil && req.AutoModEvent == nil && req.ModmailAction == "" && req.ModmailMessageID == "" &&
@@ -1992,7 +2016,7 @@ func validEconomyAdjustmentRequest(req v1.Request) bool {
 
 func validEconomyHistoryRequest(req v1.Request) bool {
 	return req.Command == "" && req.TargetApplicationID == "" && req.ItemID == "" && req.Slot == "" &&
-		req.PresetAction == "" && req.PresetName == "" && req.BankAction == "" && req.LoanAction == "" && req.PurchaseReference == "" &&
+		req.PresetAction == "" && req.PresetName == "" && req.BankAction == "" && req.LoanAction == "" && req.BountyAction == "" && req.BountyID == "" && req.BountyDescription == "" && req.PurchaseReference == "" &&
 		namespacePattern.MatchString(req.Namespace) && economyIDPattern.MatchString(req.GuildID) &&
 		economyIDPattern.MatchString(req.UserID) && req.RecipientID == "" && req.Amount == 0 &&
 		req.Limit >= 1 && req.Limit <= 19 && req.IdempotencyKey == "" && len(req.Key) <= 256 &&
@@ -2010,6 +2034,7 @@ func validEconomyTransferRequest(req v1.Request) bool {
 func validCommandRegistration(req v1.Request) bool {
 	return appIDPattern.MatchString(req.TargetApplicationID) && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) &&
 		req.ResponseLocale == "" && req.TransformationAction == "" && req.SocialAction == "" && req.RelationshipAction == "" && req.CareerAction == "" && req.CareerCode == "" && req.CareerActivity == "" && req.StockAction == "" &&
+		req.BountyAction == "" && req.BountyID == "" && req.BountyDescription == "" &&
 		req.ItemID == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && req.Key == "" && req.GuildID == "" && req.UserID == "" && req.RecipientID == "" && req.Amount == 0 &&
 		req.ModerationAction == "" && req.TargetID == "" && req.Reason == "" && req.DurationMS == 0 && req.PurgeLimit == 0 &&
 		req.ModerationPhase == "" && req.ModerationOutcome == "" && req.ModmailDelivery == nil && req.ModmailClaimID == "" &&
@@ -2031,9 +2056,13 @@ func validCommandExecution(req v1.Request) bool {
 	return req.TargetApplicationID == "" && (req.ItemID == "" || productIDPattern.MatchString(req.ItemID)) && len(req.Slot) <= 16 && len(req.PresetAction) <= 8 && len(req.PresetName) <= 24 && len(req.TransformationAction) <= 8 && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) && req.Key == "" && len(req.Value) == 0 &&
 		(req.StockAction == "" || req.StockAction == "quote" || req.StockAction == "portfolio" || req.StockAction == "buy" || req.StockAction == "sell") &&
 		(req.LoanAction == "" || req.LoanAction == "status" || req.LoanAction == "borrow" || req.LoanAction == "repay") &&
+		(req.BountyAction == "" || req.BountyAction == "list" || req.BountyAction == "status" || req.BountyAction == "create" ||
+			req.BountyAction == "claim" || req.BountyAction == "approve" || req.BountyAction == "decline" || req.BountyAction == "cancel") &&
+		len(req.BountyID) <= 16 && len(req.BountyDescription) <= 1024 &&
 		len(req.PurchaseReference) <= 64 && len(req.ResponseContext) <= 32 && len(req.ResponseLocale) <= 35 &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
-		validModerationPhase && validModerationOutcome && validModerationCaseNumber && len(req.BankAction) <= 8 && len(req.LoanAction) <= 8 && len(req.ModerationAction) <= 32 && len(req.TargetID) <= 64 &&
+		validModerationPhase && validModerationOutcome && validModerationCaseNumber && len(req.BankAction) <= 8 && len(req.LoanAction) <= 8 &&
+		len(req.BountyAction) <= 8 && len(req.ModerationAction) <= 32 && len(req.TargetID) <= 64 &&
 		len(req.Reason) <= 512 && req.DurationMS >= 0 && req.DurationMS <= int64((28*24*time.Hour)/time.Millisecond) && req.PurgeLimit >= 0 && req.PurgeLimit <= 100 &&
 		validSocialAction && validRelationshipAction && len(req.CareerAction) <= 16 && len(req.CareerCode) <= 24 && len(req.CareerActivity) <= 24 &&
 		(req.ModmailAction == "" || req.ModmailAction == "get" || req.ModmailAction == "receive" || req.ModmailAction == "assign" ||
@@ -2215,6 +2244,13 @@ func stockMarketToProtocol(value *economy.StockResult) *v1.StockMarketResult {
 		}
 	}
 	return result
+}
+
+func bountyResultToProtocol(value economy.BountyResult) v1.BountyResult {
+	return v1.BountyResult{Action: value.Action, GuildID: value.GuildID, BountyID: value.BountyID,
+		CreatorID: value.CreatorID, ClaimantID: value.ClaimantID, Description: value.Description, State: value.State,
+		Reward: value.Reward, WalletBalance: value.WalletBalance, UpdatedAt: value.UpdatedAt,
+		DefinitionVersion: value.DefinitionVersion}
 }
 
 func commandRotation(rotation *v1.CatalogRotation) *command.CatalogRotation {

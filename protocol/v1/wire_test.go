@@ -271,6 +271,30 @@ func TestLoanCommandFieldsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestBountyCommandFieldsRoundTrip(t *testing.T) {
+	request := Request{Version: Version, RequestID: "bounty-request", Operation: "command-execute", Command: "bounty",
+		BountyAction: "create", BountyDescription: "Find the missing moonstone.", Amount: 250, IdempotencyKey: "bounty-create"}
+	var encoded bytes.Buffer
+	if err := WriteRequest(&encoded, request); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadRequest(&encoded)
+	if err != nil || decoded.BountyAction != request.BountyAction || decoded.BountyDescription != request.BountyDescription || decoded.Amount != request.Amount {
+		t.Fatalf("decoded=%+v err=%v", decoded, err)
+	}
+	response := Response{Version: Version, RequestID: request.RequestID, OK: true, CommandResult: &CommandResult{
+		Name: "bounty", Kind: "economy.bounty.v1", Bounty: &BountyResult{Action: "create", GuildID: "guild", BountyID: "0123456789abcdef", State: "open", Reward: 250},
+	}}
+	encoded.Reset()
+	if err := WriteResponse(&encoded, response); err != nil {
+		t.Fatal(err)
+	}
+	decodedResponse, err := ReadResponse(&encoded)
+	if err != nil || decodedResponse.CommandResult == nil || decodedResponse.CommandResult.Bounty == nil || decodedResponse.CommandResult.Bounty.Reward != 250 {
+		t.Fatalf("response=%+v err=%v", decodedResponse, err)
+	}
+}
+
 func TestMarketplaceRequestAndResponseRoundTripAndBounds(t *testing.T) {
 	request := Request{Version: Version, RequestID: "market-buy", Operation: "command-execute", Command: "market",
 		Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678",
