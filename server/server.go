@@ -524,7 +524,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		response.Code, response.Message = "FORBIDDEN", "operation is not authorized"
 		return response
 	}
-	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.LoanAction != "" || req.BountyAction != "" || req.BountyID != "" || req.BountyDescription != "" || req.UpgradeAction != "" || req.StockAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.RelationshipAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
+	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.LoanAction != "" || req.BountyAction != "" || req.BountyID != "" || req.BountyDescription != "" || req.UpgradeAction != "" || req.CompanyAction != "" || req.CompanyName != "" || req.StockAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.RelationshipAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
 		req.ModmailMessageID != "" || req.ModmailDirection != "" || req.ModmailContent != "" || req.ModmailGeneration != 0 || req.ModmailCursor != "" || req.ModerationPhase != "" ||
 		req.ModmailDelivery != nil || req.ModmailClaimID != "" || req.ModmailChannelID != "" || req.ModmailChannelMessageID != "" ||
 		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0 ||
@@ -772,6 +772,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			BountyMaxReward: definition.BountyMaxReward,
 			UpgradeBaseCost: definition.UpgradeBaseCost, UpgradeCostStep: definition.UpgradeCostStep,
 			UpgradeMaxLevel: definition.UpgradeMaxLevel, UpgradeBonusBPS: definition.UpgradeBonusBPS,
+			CompanyFoundingCost: definition.CompanyFoundingCost, CompanyDailyRevenue: definition.CompanyDailyRevenue,
 			SlotSymbols: commandSlotSymbols(definition.SlotSymbols), StockAssets: commandStockAssets(definition.StockAssets),
 			CrateID: definition.CrateID, CrateName: definition.CrateName, CrateOutcomes: commandCrateOutcomes(definition.CrateOutcomes),
 			Products: commandProducts(definition.Products), Rotation: commandRotation(definition.Rotation),
@@ -808,8 +809,8 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			CareerAction: req.CareerAction, CareerCode: req.CareerCode, CareerActivity: req.CareerActivity,
 			PurchaseReference: req.PurchaseReference,
 			BankAction:        req.BankAction, LoanAction: req.LoanAction, BountyAction: req.BountyAction,
-			UpgradeAction: req.UpgradeAction,
-			BountyID:      req.BountyID, BountyDescription: req.BountyDescription, Amount: req.Amount,
+			UpgradeAction: req.UpgradeAction, CompanyAction: req.CompanyAction, CompanyName: req.CompanyName,
+			BountyID: req.BountyID, BountyDescription: req.BountyDescription, Amount: req.Amount,
 			ModerationAction: req.ModerationAction, ModerationPhase: req.ModerationPhase,
 			ModerationOutcome: req.ModerationOutcome, ModerationCaseNumber: req.ModerationCaseNumber, TargetID: req.TargetID,
 			Reason: req.Reason, DurationMS: req.DurationMS, PurgeLimit: req.PurgeLimit,
@@ -838,6 +839,12 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				response.Code, response.Message = "INSUFFICIENT_FUNDS", "wallet balance is insufficient"
 			case errors.Is(err, economy.ErrUpgradeMaxLevel):
 				response.Code, response.Message = "UPGRADE_MAX_LEVEL", "work upgrade is already at its maximum level"
+			case errors.Is(err, economy.ErrCompanyExists):
+				response.Code, response.Message = "COMPANY_EXISTS", "guild member already owns a company"
+			case errors.Is(err, economy.ErrCompanyNotFound):
+				response.Code, response.Message = "COMPANY_NOT_FOUND", "guild member has no company"
+			case errors.Is(err, economy.ErrCompanyCooldown):
+				response.Code, response.Message = "COMPANY_COOLDOWN", "company revenue is not ready to collect"
 			case errors.Is(err, economy.ErrItemNotFound):
 				response.Code, response.Message = "ITEM_NOT_FOUND", "catalog item is unavailable"
 			case errors.Is(err, economy.ErrItemNotOwned):
@@ -1020,6 +1027,13 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			response.CommandResult.Upgrade = &v1.UpgradeResult{Action: item.Action, GuildID: item.GuildID, UserID: item.UserID,
 				Level: item.Level, MaxLevel: item.MaxLevel, BonusPerLevelBPS: item.BonusPerLevelBPS,
 				Cost: item.Cost, NextCost: item.NextCost, Balance: item.Balance, TransactedAt: item.TransactedAt,
+				DefinitionVersion: item.DefinitionVersion}
+		}
+		if result.Company != nil {
+			item := result.Company
+			response.CommandResult.Company = &v1.CompanyResult{Action: item.Action, GuildID: item.GuildID, OwnerID: item.OwnerID,
+				Name: item.Name, FoundingCost: item.FoundingCost, Revenue: item.Revenue, Balance: item.Balance,
+				FoundedAt: item.FoundedAt, LastCollectedAt: item.LastCollectedAt, NextCollectionAt: item.NextCollectionAt,
 				DefinitionVersion: item.DefinitionVersion}
 		}
 		if result.Reward != nil {
@@ -2077,6 +2091,8 @@ func validCommandExecution(req v1.Request) bool {
 			req.BountyAction == "claim" || req.BountyAction == "approve" || req.BountyAction == "decline" || req.BountyAction == "cancel") &&
 		len(req.BountyID) <= 16 && len(req.BountyDescription) <= 1024 &&
 		(req.UpgradeAction == "" || req.UpgradeAction == "status" || req.UpgradeAction == "buy") &&
+		(req.CompanyAction == "" || req.CompanyAction == "status" || req.CompanyAction == "found" || req.CompanyAction == "collect") &&
+		len(req.CompanyName) <= 256 &&
 		len(req.PurchaseReference) <= 64 && len(req.ResponseContext) <= 32 && len(req.ResponseLocale) <= 35 &&
 		economyIDPattern.MatchString(req.GuildID) && economyIDPattern.MatchString(req.UserID) &&
 		validModerationPhase && validModerationOutcome && validModerationCaseNumber && len(req.BankAction) <= 8 && len(req.LoanAction) <= 8 &&

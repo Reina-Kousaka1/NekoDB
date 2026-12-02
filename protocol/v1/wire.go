@@ -59,6 +59,8 @@ type Request struct {
 	BountyID                string                  `json:"bounty_id,omitempty"`
 	BountyDescription       string                  `json:"bounty_description,omitempty"`
 	UpgradeAction           string                  `json:"upgrade_action,omitempty"`
+	CompanyAction           string                  `json:"company_action,omitempty"`
+	CompanyName             string                  `json:"company_name,omitempty"`
 	Amount                  int64                   `json:"amount,omitempty"`
 	ExpectedCounter         *int64                  `json:"expected_counter,omitempty"`
 	ExpectedCounterExists   *bool                   `json:"expected_counter_exists,omitempty"`
@@ -202,6 +204,8 @@ type CommandDefinition struct {
 	UpgradeCostStep        int64                    `json:"upgrade_cost_step,omitempty"`
 	UpgradeMaxLevel        uint16                   `json:"upgrade_max_level,omitempty"`
 	UpgradeBonusBPS        uint16                   `json:"upgrade_bonus_bps,omitempty"`
+	CompanyFoundingCost    int64                    `json:"company_founding_cost,omitempty"`
+	CompanyDailyRevenue    int64                    `json:"company_daily_revenue,omitempty"`
 	SlotSymbols            []SlotSymbol             `json:"slot_symbols,omitempty"`
 	CrateID                string                   `json:"crate_id,omitempty"`
 	CrateName              string                   `json:"crate_name,omitempty"`
@@ -442,6 +446,7 @@ type CommandResult struct {
 	Loan                 *LoanResult            `json:"loan,omitempty"`
 	Bounty               *BountyResult          `json:"bounty,omitempty"`
 	Upgrade              *UpgradeResult         `json:"upgrade,omitempty"`
+	Company              *CompanyResult         `json:"company,omitempty"`
 	Wardrobe             []WardrobeItem         `json:"wardrobe"`
 	WardrobeChange       *WardrobeResult        `json:"wardrobe_change,omitempty"`
 	WardrobePresets      []WardrobePreset       `json:"wardrobe_presets"`
@@ -474,6 +479,21 @@ type UpgradeResult struct {
 	NextCost          int64     `json:"next_cost,omitempty"`
 	Balance           int64     `json:"balance"`
 	TransactedAt      time.Time `json:"transacted_at"`
+	DefinitionVersion uint64    `json:"definition_version,omitempty"`
+}
+
+// CompanyResult reports one configured, guild-scoped virtual company action.
+type CompanyResult struct {
+	Action            string    `json:"action"`
+	GuildID           string    `json:"guild_id"`
+	OwnerID           string    `json:"owner_id"`
+	Name              string    `json:"name"`
+	FoundingCost      int64     `json:"founding_cost,omitempty"`
+	Revenue           int64     `json:"revenue,omitempty"`
+	Balance           int64     `json:"balance"`
+	FoundedAt         time.Time `json:"founded_at"`
+	LastCollectedAt   time.Time `json:"last_collected_at,omitempty"`
+	NextCollectionAt  time.Time `json:"next_collection_at,omitempty"`
 	DefinitionVersion uint64    `json:"definition_version,omitempty"`
 }
 
@@ -1073,6 +1093,7 @@ func ValidateRequest(req Request) error {
 		len(req.ItemID) > 32 || len(req.ListingID) > maxIDBytes || len(req.MarketplaceCursor) > maxIDBytes || len(req.MarketplaceAction) > 16 ||
 		len(req.StockAction) > 16 || len(req.LoanAction) > 8 || len(req.BountyAction) > 8 || len(req.BountyID) > 16 ||
 		len(req.BountyDescription) > 1024 || req.Quantity < 0 || len(req.UpgradeAction) > 8 ||
+		len(req.CompanyAction) > 16 || len(req.CompanyName) > 256 ||
 		len(req.Slot) > 16 || len(req.PresetAction) > 8 || len(req.PresetName) > 24 || len(req.DataTypeAction) > 16 ||
 		len(req.Member) > 192 || len(req.BankAction) > 8 ||
 		req.Limit < 0 || req.Limit > maxLimit ||
@@ -1095,6 +1116,9 @@ func ValidateRequest(req Request) error {
 		return ErrInvalidFrame
 	}
 	if req.UpgradeAction != "" && req.Operation != "command-execute" {
+		return ErrInvalidFrame
+	}
+	if (req.CompanyAction != "" || req.CompanyName != "") && req.Operation != "command-execute" {
 		return ErrInvalidFrame
 	}
 	if req.ModmailDelivery != nil {

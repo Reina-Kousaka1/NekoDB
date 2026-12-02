@@ -502,6 +502,8 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		RewardAmount: 25, CooldownMS: int64(time.Hour / time.Millisecond)}
 	upgradeDefinition := v1.CommandDefinition{Name: "upgrade", Version: 1, Kind: "economy.upgrade.v1", Enabled: true,
 		UpgradeBaseCost: 100, UpgradeCostStep: 50, UpgradeMaxLevel: 2, UpgradeBonusBPS: 1_000}
+	companyDefinition := v1.CommandDefinition{Name: "firma", Version: 1, Kind: "economy.company.v1", Enabled: true,
+		CompanyFoundingCost: 25, CompanyDailyRevenue: 10}
 	slotsDefinition := v1.CommandDefinition{Name: "slots", Version: 1, Kind: "economy.slots.v1", Enabled: true,
 		CooldownMS: 1_000, MaxBet: 50, SlotSymbols: []v1.SlotSymbol{{ID: "moon", Name: "Moon", Weight: 1, PayoutMultiplier: 20_000},
 			{ID: "star", Name: "Star", Weight: 1, PayoutMultiplier: 10_000}, {ID: "bell", Name: "Bell", Weight: 1}}}
@@ -677,7 +679,7 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", transferDefinition); err != nil {
 		t.Fatal(err)
 	}
-	for _, definition := range []v1.CommandDefinition{weeklyDefinition, workDefinition, experienceDefinition, slotsDefinition, robDefinition, stockDefinition, loanDefinition, upgradeDefinition} {
+	for _, definition := range []v1.CommandDefinition{weeklyDefinition, workDefinition, experienceDefinition, slotsDefinition, robDefinition, stockDefinition, loanDefinition, upgradeDefinition, companyDefinition} {
 		if _, err := admin.RegisterCommand(ctx, "nekotori", "test", definition); err != nil {
 			t.Fatalf("register %s: %v", definition.Name, err)
 		}
@@ -711,6 +713,27 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil || upgradedWork.Reward == nil || upgradedWork.Reward.Amount != 27 || upgradedWork.Reward.BaseAmount != 25 ||
 		upgradedWork.Reward.UpgradeLevel != 1 {
 		t.Fatalf("upgraded work reward over mTLS=%+v err=%v", upgradedWork.Reward, err)
+	}
+	companyFound, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "company-found-1", Operation: "command-execute",
+		Command: "firma", Namespace: "test", GuildID: "upgrade-guild", UserID: "upgrade-user",
+		CompanyAction: "found", CompanyName: "Moonlight Tea", IdempotencyKey: "company-found-key"})
+	if err != nil || !companyFound.OK || companyFound.CommandResult == nil || companyFound.CommandResult.Company == nil ||
+		companyFound.CommandResult.Company.FoundingCost != 25 || companyFound.CommandResult.Company.Balance != 52 {
+		t.Fatalf("company founding over mTLS response=%+v err=%v", companyFound, err)
+	}
+	companyCollect, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "company-collect-1", Operation: "command-execute",
+		Command: "firma", Namespace: "test", GuildID: "upgrade-guild", UserID: "upgrade-user",
+		CompanyAction: "collect", IdempotencyKey: "company-collect-key"})
+	if err != nil || !companyCollect.OK || companyCollect.CommandResult == nil || companyCollect.CommandResult.Company == nil ||
+		companyCollect.CommandResult.Company.Revenue != 10 || companyCollect.CommandResult.Company.Balance != 62 {
+		t.Fatalf("company collection over mTLS response=%+v err=%v", companyCollect, err)
+	}
+	companyReplay, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "company-collect-retry", Operation: "command-execute",
+		Command: "firma", Namespace: "test", GuildID: "upgrade-guild", UserID: "upgrade-user",
+		CompanyAction: "collect", IdempotencyKey: "company-collect-key"})
+	if err != nil || !companyReplay.OK || companyReplay.CommandResult == nil || !companyReplay.CommandResult.Duplicate ||
+		companyReplay.CommandResult.Company == nil || companyReplay.CommandResult.Company.Balance != 62 {
+		t.Fatalf("company collection replay over mTLS response=%+v err=%v", companyReplay, err)
 	}
 	if _, err := db.ExecuteCommand(ctx, "test", "daily", "guild-command", "stock-user", "", 0,
 		"stock-user-fund", "stock-user-fund"); err != nil {

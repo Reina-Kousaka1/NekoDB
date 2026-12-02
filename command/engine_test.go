@@ -1707,3 +1707,48 @@ func TestWorkUpgradeCommandAndRewardBonusAreAtomicAndGuildScoped(t *testing.T) {
 		t.Fatalf("cross-guild upgrade=%+v err=%v", otherGuild.Upgrade, err)
 	}
 }
+
+func TestCompanyCommandUsesAtomicGuildScopedLedger(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "company-command.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.PutDefinition("nekotori", "nekotori", Definition{Name: "firma", Version: 1,
+		Kind: KindCompany, Enabled: true, CompanyFoundingCost: 100, CompanyDailyRevenue: 25}); err != nil {
+		t.Fatal(err)
+	}
+	wallet, err := economy.NewScoped(store, economy.DailyConfig{Reward: 1, Cooldown: time.Hour}, "nekotori\x00nekotori")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wallet.AdjustWallet("guild-a", "member", "admin", 150, "synthetic company test funds", "company-seed"); err != nil {
+		t.Fatal(err)
+	}
+	invoke := func(action, name, key string) (Result, error) {
+		return engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "nekotori", Name: "firma",
+			GuildID: "guild-a", UserID: "member", CompanyAction: action, CompanyName: name, IdempotencyKey: key})
+	}
+	founded, err := invoke("found", "Moonlight Tea", "company-found-1")
+	if err != nil || founded.Company == nil || founded.Company.Balance != 50 || founded.Company.FoundingCost != 100 {
+		t.Fatalf("company founding=%+v err=%v", founded.Company, err)
+	}
+	replay, err := invoke("found", "Moonlight Tea", "company-found-1")
+	if err != nil || !replay.Duplicate || replay.Company == nil || replay.Company.Balance != 50 {
+		t.Fatalf("company founding replay=%+v err=%v", replay.Company, err)
+	}
+	status, err := invoke("status", "", "")
+	if err != nil || status.Company == nil || status.Company.Name != "Moonlight Tea" || status.Company.NextCollectionAt.IsZero() {
+		t.Fatalf("company status=%+v err=%v", status.Company, err)
+	}
+	collected, err := invoke("collect", "", "company-collect-1")
+	if err != nil || collected.Company == nil || collected.Company.Revenue != 25 || collected.Company.Balance != 75 {
+		t.Fatalf("company collection=%+v err=%v", collected.Company, err)
+	}
+	otherGuild, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "nekotori", Name: "firma",
+		GuildID: "guild-b", UserID: "member", CompanyAction: "status"})
+	if !errors.Is(err, economy.ErrCompanyNotFound) || otherGuild.Company != nil {
+		t.Fatalf("cross-guild company status=%+v err=%v", otherGuild.Company, err)
+	}
+}

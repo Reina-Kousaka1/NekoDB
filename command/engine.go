@@ -74,6 +74,8 @@ const (
 	KindBounty = "economy.bounty.v1"
 	// KindUpgrade identifies the guild-scoped work-reward upgrade.
 	KindUpgrade = "economy.upgrade.v1"
+	// KindCompany identifies a guild-scoped virtual company.
+	KindCompany = "economy.company.v1"
 	// KindModerationCase identifies an immutable guild-scoped case record.
 	KindModerationCase = "moderation.case.v1"
 	// KindRefund identifies an idempotent reversal of a user's own purchase.
@@ -150,6 +152,8 @@ type Definition struct {
 	UpgradeCostStep        int64                     `json:"upgrade_cost_step,omitempty"`
 	UpgradeMaxLevel        uint16                    `json:"upgrade_max_level,omitempty"`
 	UpgradeBonusBPS        uint16                    `json:"upgrade_bonus_bps,omitempty"`
+	CompanyFoundingCost    int64                     `json:"company_founding_cost,omitempty"`
+	CompanyDailyRevenue    int64                     `json:"company_daily_revenue,omitempty"`
 	StockAssets            []economy.StockDefinition `json:"stock_assets,omitempty"`
 	SlotSymbols            []economy.SlotSymbol      `json:"slot_symbols,omitempty"`
 	CrateID                string                    `json:"crate_id,omitempty"`
@@ -266,6 +270,8 @@ type Invocation struct {
 	MarketplaceAction       string
 	StockAction             string
 	UpgradeAction           string
+	CompanyAction           string
+	CompanyName             string
 	Quantity                int64
 	Slot                    string
 	PresetAction            string
@@ -323,6 +329,7 @@ type Result struct {
 	Loan                 *economy.LoanResult           `json:"loan,omitempty"`
 	Bounty               *economy.BountyResult         `json:"bounty,omitempty"`
 	Upgrade              *economy.UpgradeResult        `json:"upgrade,omitempty"`
+	Company              *economy.CompanyResult        `json:"company,omitempty"`
 	Reward               *economy.RewardResult         `json:"reward,omitempty"`
 	Slots                *economy.SlotsResult          `json:"slots,omitempty"`
 	CrateOpen            *economy.OpenCratesResult     `json:"crate_open,omitempty"`
@@ -450,6 +457,9 @@ func ValidateDefinition(definition Definition) error {
 		definition.UpgradeMaxLevel != 0 || definition.UpgradeBonusBPS != 0) {
 		return ErrInvalid
 	}
+	if definition.Kind != KindCompany && (definition.CompanyFoundingCost != 0 || definition.CompanyDailyRevenue != 0) {
+		return ErrInvalid
+	}
 	switch definition.Kind {
 	case KindDaily:
 		if definition.DailyReward <= 0 || definition.RewardAmount != 0 || len(definition.Products) != 0 || definition.CooldownMS < 1 ||
@@ -513,6 +523,12 @@ func ValidateDefinition(definition Definition) error {
 			MaxLevel: definition.UpgradeMaxLevel, BonusPerLevelBPS: definition.UpgradeBonusBPS,
 			DefinitionVersion: definition.Version,
 		}) != nil {
+			return ErrInvalid
+		}
+	case KindCompany:
+		if definition.Name != "firma" || definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 ||
+			len(definition.Products) != 0 || definition.CompanyFoundingCost <= 0 || definition.CompanyDailyRevenue <= 0 ||
+			definition.CompanyFoundingCost > 1_000_000_000 || definition.CompanyDailyRevenue > 1_000_000_000 {
 			return ErrInvalid
 		}
 	case KindSlots:
@@ -1083,6 +1099,9 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 	if definition.Kind != KindUpgrade && invocation.UpgradeAction != "" {
 		return Result{}, ErrInvalid
 	}
+	if definition.Kind != KindCompany && (invocation.CompanyAction != "" || invocation.CompanyName != "") {
+		return Result{}, ErrInvalid
+	}
 	if definition.Kind != KindPersonaResponse && (invocation.ResponseContext != "" || invocation.ResponseLocale != "" || invocation.SelectionKey != "") {
 		return Result{}, ErrInvalid
 	}
@@ -1650,6 +1669,25 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		result.DefinitionVersion = definition.Version
 		result.Duplicate, result.Upgrade = upgrade.Duplicate, &upgrade
+	case KindCompany:
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.BankAction != "" ||
+			invocation.PurchaseReference != "" || invocation.UpgradeAction != "" || invocation.StockAction != "" ||
+			invocation.LoanAction != "" || invocation.BountyAction != "" || invocation.BountyID != "" || invocation.BountyDescription != "" ||
+			(invocation.CompanyAction == "status" && (invocation.IdempotencyKey != "" || invocation.CompanyName != "")) ||
+			(invocation.CompanyAction == "found" && (invocation.IdempotencyKey == "" || invocation.CompanyName == "")) ||
+			(invocation.CompanyAction == "collect" && (invocation.IdempotencyKey == "" || invocation.CompanyName != "")) ||
+			(invocation.CompanyAction != "status" && invocation.CompanyAction != "found" && invocation.CompanyAction != "collect") {
+			return Result{}, ErrInvalid
+		}
+		company, err := economyEngine.Company(invocation.CompanyAction, invocation.GuildID, invocation.UserID,
+			invocation.CompanyName, invocation.IdempotencyKey,
+			economy.CompanyConfig{FoundingCost: definition.CompanyFoundingCost, DailyRevenue: definition.CompanyDailyRevenue,
+				DefinitionVersion: definition.Version})
+		if err != nil {
+			return Result{}, err
+		}
+		result.DefinitionVersion = definition.Version
+		result.Duplicate, result.Company = company.Duplicate, &company
 	case KindModerationCase:
 		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
 			return Result{}, ErrInvalid
