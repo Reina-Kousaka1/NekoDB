@@ -550,6 +550,8 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 			{ID: "star", Name: "Star", Weight: 1, PayoutMultiplier: 10_000}, {ID: "bell", Name: "Bell", Weight: 1}}}
 	coinflipDefinition := v1.CommandDefinition{Name: "coinflip", Version: 1, Kind: "economy.coinflip.v1", Enabled: true,
 		CooldownMS: 1_000, MaxBet: 50}
+	rpsDefinition := v1.CommandDefinition{Name: "rockpaperscissors", Version: 1, Kind: "economy.rockpaperscissors.v1", Enabled: true,
+		CooldownMS: 1_000, MaxBet: 50}
 	experienceDefinition := v1.CommandDefinition{Name: "experience", Version: 1, Kind: "economy.experience.v1", Enabled: true,
 		RewardAmount: 10, CooldownMS: int64(time.Minute / time.Millisecond)}
 	purchaseDefinition := v1.CommandDefinition{Name: "buy", Version: 1, Kind: "economy.purchase.v1", Enabled: true,
@@ -722,7 +724,7 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", transferDefinition); err != nil {
 		t.Fatal(err)
 	}
-	for _, definition := range []v1.CommandDefinition{weeklyDefinition, workDefinition, experienceDefinition, slotsDefinition, coinflipDefinition, robDefinition, stockDefinition, cryptoDefinition, loanDefinition, upgradeDefinition, companyDefinition, propertyDefinition} {
+	for _, definition := range []v1.CommandDefinition{weeklyDefinition, workDefinition, experienceDefinition, slotsDefinition, coinflipDefinition, rpsDefinition, robDefinition, stockDefinition, cryptoDefinition, loanDefinition, upgradeDefinition, companyDefinition, propertyDefinition} {
 		if _, err := admin.RegisterCommand(ctx, "nekotori", "test", definition); err != nil {
 			t.Fatalf("register %s: %v", definition.Name, err)
 		}
@@ -1061,6 +1063,19 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil || !coinflipReplay.OK || coinflipReplay.CommandResult == nil || !coinflipReplay.CommandResult.Duplicate ||
 		coinflipReplay.CommandResult.Coinflip == nil || coinflipReplay.CommandResult.Coinflip.Balance != coinflipResult.CommandResult.Coinflip.Balance {
 		t.Fatalf("coinflip replay over protocol=%+v err=%v", coinflipReplay, err)
+	}
+	rpsRequest := v1.Request{Version: v1.Version, RequestID: "rps-command-1", Operation: "command-execute",
+		Command: "rockpaperscissors", Namespace: "test", GuildID: "guild-command", UserID: "slots-user", ItemID: "rock", Amount: 10,
+		IdempotencyKey: "rps-command-1"}
+	rpsResult, err := db.Do(ctx, rpsRequest)
+	if err != nil || !rpsResult.OK || rpsResult.CommandResult == nil || rpsResult.CommandResult.RockPaperScissors == nil ||
+		rpsResult.CommandResult.RockPaperScissors.Bet != 10 || rpsResult.CommandResult.RockPaperScissors.Choice != "rock" {
+		t.Fatalf("rock-paper-scissors command over protocol=%+v err=%v", rpsResult, err)
+	}
+	rpsReplay, err := db.Do(ctx, rpsRequest)
+	if err != nil || !rpsReplay.OK || rpsReplay.CommandResult == nil || !rpsReplay.CommandResult.Duplicate ||
+		rpsReplay.CommandResult.RockPaperScissors == nil || rpsReplay.CommandResult.RockPaperScissors.Balance != rpsResult.CommandResult.RockPaperScissors.Balance {
+		t.Fatalf("rock-paper-scissors replay over protocol=%+v err=%v", rpsReplay, err)
 	}
 	catalog, err := db.ExecuteCatalog(ctx, "test", "buy", "guild-command", "user-command", "catalog-read-1")
 	if err != nil || len(catalog) != 4 || catalog[0].ID != "dynamic-cup" || catalog[0].Price != 10 ||

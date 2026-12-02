@@ -1189,6 +1189,13 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				Choice: item.Choice, Outcome: item.Outcome, Won: item.Won, Bet: item.Bet, Payout: item.Payout,
 				Net: item.Net, Balance: item.Balance, PlayedAt: item.PlayedAt, DefinitionVersion: item.DefinitionVersion}
 		}
+		if result.RockPaperScissors != nil {
+			item := result.RockPaperScissors
+			response.CommandResult.RockPaperScissors = &v1.RockPaperScissorsResult{GuildID: item.GuildID,
+				UserID: item.UserID, Choice: item.Choice, Outcome: item.Outcome, Won: item.Won, Tie: item.Tie,
+				Bet: item.Bet, Payout: item.Payout, Net: item.Net, Balance: item.Balance,
+				PlayedAt: item.PlayedAt, DefinitionVersion: item.DefinitionVersion}
+		}
 		if result.CrateOpen != nil {
 			item := result.CrateOpen
 			rewards := make([]v1.CrateReward, len(item.Rewards))
