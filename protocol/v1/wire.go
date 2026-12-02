@@ -468,65 +468,66 @@ type NailDesign struct {
 
 // CommandResult is the typed result of executing one stored command definition.
 type CommandResult struct {
-	Name                 string                  `json:"name"`
-	DefinitionVersion    uint64                  `json:"definition_version"`
-	Kind                 string                  `json:"kind"`
-	Duplicate            bool                    `json:"duplicate,omitempty"`
-	Daily                *DailyResult            `json:"daily,omitempty"`
-	Balance              *int64                  `json:"balance,omitempty"`
-	Transfer             *TransferResult         `json:"transfer,omitempty"`
-	Rob                  *RobResult              `json:"rob,omitempty"`
-	StockMarket          *StockMarketResult      `json:"stock_market,omitempty"`
-	CryptoMarket         *CryptoMarketResult     `json:"crypto_market,omitempty"`
-	Reward               *RewardResult           `json:"reward,omitempty"`
-	Slots                *SlotsResult            `json:"slots,omitempty"`
-	Coinflip             *CoinflipResult         `json:"coinflip,omitempty"`
-	CrateOpen            *CrateOpenResult        `json:"crate_open,omitempty"`
-	Profile              *ProfileResult          `json:"profile,omitempty"`
-	Purchase             *PurchaseResult         `json:"purchase,omitempty"`
-	MarketListings       []MarketListing         `json:"market_listings,omitempty"`
-	MarketCursor         string                  `json:"market_cursor,omitempty"`
-	MarketMore           bool                    `json:"market_more,omitempty"`
-	MarketListing        *MarketListingResult    `json:"market_listing,omitempty"`
-	MarketPurchase       *MarketPurchaseResult   `json:"market_purchase,omitempty"`
-	Refund               *RefundResult           `json:"refund,omitempty"`
-	Inventory            []InventoryItem         `json:"inventory,omitempty"`
-	Catalog              []CatalogProduct        `json:"catalog,omitempty"`
-	Experience           *ExperienceResult       `json:"experience,omitempty"`
-	ModerationCase       *ModerationCase         `json:"moderation_case,omitempty"`
-	Bank                 *BankResult             `json:"bank,omitempty"`
-	Loan                 *LoanResult             `json:"loan,omitempty"`
-	Bounty               *BountyResult           `json:"bounty,omitempty"`
-	Giveaway             *GiveawayResult         `json:"giveaway,omitempty"`
-	Upgrade              *UpgradeResult          `json:"upgrade,omitempty"`
-	Company              *CompanyResult          `json:"company,omitempty"`
-	Property             *PropertyResult         `json:"property,omitempty"`
-	MiningRig            *MiningRigResult        `json:"mining_rig,omitempty"`
-	Prestige             *PrestigeResult         `json:"prestige,omitempty"`
-	Achievements         *AchievementsResult     `json:"achievements,omitempty"`
-	Wardrobe             []WardrobeItem          `json:"wardrobe"`
-	WardrobeChange       *WardrobeResult         `json:"wardrobe_change,omitempty"`
-	WardrobePresets      []WardrobePreset        `json:"wardrobe_presets"`
-	WardrobePreset       *WardrobePresetResult   `json:"wardrobe_preset,omitempty"`
-	ActiveCollection     *ActiveCollection       `json:"active_collection,omitempty"`
-	Transformation       *Transformation         `json:"transformation,omitempty"`
-	TransformationActive bool                    `json:"transformation_active,omitempty"`
-	ModmailSession       *ModmailSession         `json:"modmail_session,omitempty"`
-	ModmailTranscript    *ModmailTranscriptPage  `json:"modmail_transcript,omitempty"`
-	TranscriptPruned     int                     `json:"transcript_pruned,omitempty"`
-	ModmailDelivery      *ModmailDeliveryItem    `json:"modmail_delivery,omitempty"`
-	ModmailAffected      int                     `json:"modmail_affected,omitempty"`
-	SuggestionDelivery   *SuggestionDeliveryItem `json:"suggestion_delivery,omitempty"`
-	SuggestionAffected   int                     `json:"suggestion_affected,omitempty"`
-	SocialConsent        *SocialConsentResult    `json:"social_consent,omitempty"`
-	SocialAction         *SocialActionResult     `json:"social_action,omitempty"`
-	Relationship         *RelationshipResult     `json:"relationship,omitempty"`
-	CareerProfile        *CareerProfile          `json:"career_profile,omitempty"`
-	Career               *CareerResult           `json:"career,omitempty"`
-	Reminder             *ReminderItem           `json:"reminder,omitempty"`
-	Reminders            []ReminderItem          `json:"reminders,omitempty"`
-	ReminderAffected     int                     `json:"reminder_affected,omitempty"`
-	PersonaResponse      string                  `json:"persona_response,omitempty"`
+	Name                 string                   `json:"name"`
+	DefinitionVersion    uint64                   `json:"definition_version"`
+	Kind                 string                   `json:"kind"`
+	Duplicate            bool                     `json:"duplicate,omitempty"`
+	Daily                *DailyResult             `json:"daily,omitempty"`
+	Balance              *int64                   `json:"balance,omitempty"`
+	Transfer             *TransferResult          `json:"transfer,omitempty"`
+	Rob                  *RobResult               `json:"rob,omitempty"`
+	StockMarket          *StockMarketResult       `json:"stock_market,omitempty"`
+	CryptoMarket         *CryptoMarketResult      `json:"crypto_market,omitempty"`
+	Reward               *RewardResult            `json:"reward,omitempty"`
+	Slots                *SlotsResult             `json:"slots,omitempty"`
+	Coinflip             *CoinflipResult          `json:"coinflip,omitempty"`
+	RockPaperScissors    *RockPaperScissorsResult `json:"rockpaperscissors,omitempty"`
+	CrateOpen            *CrateOpenResult         `json:"crate_open,omitempty"`
+	Profile              *ProfileResult           `json:"profile,omitempty"`
+	Purchase             *PurchaseResult          `json:"purchase,omitempty"`
+	MarketListings       []MarketListing          `json:"market_listings,omitempty"`
+	MarketCursor         string                   `json:"market_cursor,omitempty"`
+	MarketMore           bool                     `json:"market_more,omitempty"`
+	MarketListing        *MarketListingResult     `json:"market_listing,omitempty"`
+	MarketPurchase       *MarketPurchaseResult    `json:"market_purchase,omitempty"`
+	Refund               *RefundResult            `json:"refund,omitempty"`
+	Inventory            []InventoryItem          `json:"inventory,omitempty"`
+	Catalog              []CatalogProduct         `json:"catalog,omitempty"`
+	Experience           *ExperienceResult        `json:"experience,omitempty"`
+	ModerationCase       *ModerationCase          `json:"moderation_case,omitempty"`
+	Bank                 *BankResult              `json:"bank,omitempty"`
+	Loan                 *LoanResult              `json:"loan,omitempty"`
+	Bounty               *BountyResult            `json:"bounty,omitempty"`
+	Giveaway             *GiveawayResult          `json:"giveaway,omitempty"`
+	Upgrade              *UpgradeResult           `json:"upgrade,omitempty"`
+	Company              *CompanyResult           `json:"company,omitempty"`
+	Property             *PropertyResult          `json:"property,omitempty"`
+	MiningRig            *MiningRigResult         `json:"mining_rig,omitempty"`
+	Prestige             *PrestigeResult          `json:"prestige,omitempty"`
+	Achievements         *AchievementsResult      `json:"achievements,omitempty"`
+	Wardrobe             []WardrobeItem           `json:"wardrobe"`
+	WardrobeChange       *WardrobeResult          `json:"wardrobe_change,omitempty"`
+	WardrobePresets      []WardrobePreset         `json:"wardrobe_presets"`
+	WardrobePreset       *WardrobePresetResult    `json:"wardrobe_preset,omitempty"`
+	ActiveCollection     *ActiveCollection        `json:"active_collection,omitempty"`
+	Transformation       *Transformation          `json:"transformation,omitempty"`
+	TransformationActive bool                     `json:"transformation_active,omitempty"`
+	ModmailSession       *ModmailSession          `json:"modmail_session,omitempty"`
+	ModmailTranscript    *ModmailTranscriptPage   `json:"modmail_transcript,omitempty"`
+	TranscriptPruned     int                      `json:"transcript_pruned,omitempty"`
+	ModmailDelivery      *ModmailDeliveryItem     `json:"modmail_delivery,omitempty"`
+	ModmailAffected      int                      `json:"modmail_affected,omitempty"`
+	SuggestionDelivery   *SuggestionDeliveryItem  `json:"suggestion_delivery,omitempty"`
+	SuggestionAffected   int                      `json:"suggestion_affected,omitempty"`
+	SocialConsent        *SocialConsentResult     `json:"social_consent,omitempty"`
+	SocialAction         *SocialActionResult      `json:"social_action,omitempty"`
+	Relationship         *RelationshipResult      `json:"relationship,omitempty"`
+	CareerProfile        *CareerProfile           `json:"career_profile,omitempty"`
+	Career               *CareerResult            `json:"career,omitempty"`
+	Reminder             *ReminderItem            `json:"reminder,omitempty"`
+	Reminders            []ReminderItem           `json:"reminders,omitempty"`
+	ReminderAffected     int                      `json:"reminder_affected,omitempty"`
+	PersonaResponse      string                   `json:"persona_response,omitempty"`
 }
 
 // ReminderItem is a bounded, durable scheduled message owned by a guild member.
@@ -739,6 +740,23 @@ type CoinflipResult struct {
 	Choice            string    `json:"choice"`
 	Outcome           string    `json:"outcome"`
 	Won               bool      `json:"won"`
+	Bet               int64     `json:"bet"`
+	Payout            int64     `json:"payout"`
+	Net               int64     `json:"net"`
+	Balance           int64     `json:"balance"`
+	PlayedAt          time.Time `json:"played_at"`
+	DefinitionVersion uint64    `json:"definition_version"`
+}
+
+// RockPaperScissorsResult is the committed result of one configured,
+// guild-scoped virtual wager.
+type RockPaperScissorsResult struct {
+	GuildID           string    `json:"guild_id"`
+	UserID            string    `json:"user_id"`
+	Choice            string    `json:"choice"`
+	Outcome           string    `json:"outcome"`
+	Won               bool      `json:"won"`
+	Tie               bool      `json:"tie"`
 	Bet               int64     `json:"bet"`
 	Payout            int64     `json:"payout"`
 	Net               int64     `json:"net"`

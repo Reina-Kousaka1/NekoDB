@@ -317,6 +317,43 @@ func TestCoinflipDefinitionRequestAndResultRoundTrip(t *testing.T) {
 	}
 }
 
+func TestRPSDefinitionRequestAndResultRoundTrip(t *testing.T) {
+	definition := CommandDefinition{Name: "rockpaperscissors", Version: 2, Kind: "economy.rockpaperscissors.v1", Enabled: true,
+		CooldownMS: 60_000, MaxBet: 500}
+	encoded, err := json.Marshal(definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded CommandDefinition
+	if err := json.Unmarshal(encoded, &decoded); err != nil || decoded.Name != definition.Name || decoded.MaxBet != definition.MaxBet {
+		t.Fatalf("RPS definition round trip=%+v err=%v", decoded, err)
+	}
+	request := Request{Version: Version, RequestID: "rps-request", Operation: "command-execute", Command: "rockpaperscissors",
+		Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678", ItemID: "rock", Amount: 25,
+		IdempotencyKey: "rps-idempotency"}
+	var requestFrame bytes.Buffer
+	if err := WriteRequest(&requestFrame, request); err != nil {
+		t.Fatal(err)
+	}
+	decodedRequest, err := ReadRequest(&requestFrame)
+	if err != nil || decodedRequest.ItemID != "rock" || decodedRequest.Amount != 25 || decodedRequest.IdempotencyKey != request.IdempotencyKey {
+		t.Fatalf("RPS request round trip=%+v err=%v", decodedRequest, err)
+	}
+	response := Response{Version: Version, RequestID: request.RequestID, OK: true, CommandResult: &CommandResult{
+		Name: request.Command, DefinitionVersion: 2, Kind: definition.Kind, RockPaperScissors: &RockPaperScissorsResult{
+			GuildID: request.GuildID, UserID: request.UserID, Choice: "rock", Outcome: "scissors", Won: true, Bet: 25,
+			Payout: 50, Net: 25, Balance: 75, PlayedAt: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC), DefinitionVersion: 2}}}
+	var responseFrame bytes.Buffer
+	if err := WriteResponse(&responseFrame, response); err != nil {
+		t.Fatal(err)
+	}
+	decodedResponse, err := ReadResponse(&responseFrame)
+	if err != nil || decodedResponse.CommandResult == nil || decodedResponse.CommandResult.RockPaperScissors == nil ||
+		!decodedResponse.CommandResult.RockPaperScissors.Won || decodedResponse.CommandResult.RockPaperScissors.Payout != 50 {
+		t.Fatalf("RPS response round trip=%+v err=%v", decodedResponse.CommandResult, err)
+	}
+}
+
 func TestBankCommandFieldsRoundTrip(t *testing.T) {
 	request := Request{Version: Version, RequestID: "bank-request", Operation: "command-execute",
 		Command: "bank", Namespace: "nekotori", GuildID: "guild-1", UserID: "user-1",

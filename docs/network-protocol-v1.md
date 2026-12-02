@@ -130,6 +130,16 @@ are committed atomically. Exact retries return the stored result without a
 second wallet mutation; changing the choice or bet with the same key is
 rejected. This is a virtual game only and has no real-money or wallet function.
 
+The `economy.rockpaperscissors.v1` command kind uses the same bounded
+`max_bet` and `cooldown_ms` controls. The request supplies `item_id` as
+`rock`, `paper`, or `scissors`, a positive `amount`, and an idempotency key.
+NekoDB chooses its move with `crypto/rand`. A win pays twice the wager gross,
+a tie refunds the wager, and a loss pays nothing. The wallet update, cooldown,
+recorded moves, ledger row, and retry receipt are one atomic storage
+transaction. The persisted result makes duplicate interaction delivery
+replay-safe without drawing again. This is a virtual game and never uses real
+money or external assets.
+
 The `economy.opencrates.v1` command opens one to ten configured inventory
 crates per request. Definitions identify the crate item and contain at most 32
 unique weighted rewards, each granting a bounded positive item count. The
