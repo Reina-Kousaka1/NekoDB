@@ -42,6 +42,8 @@ const (
 	KindMining = "economy.mining.v1"
 	// KindSlots identifies the compiled, wager-backed slots operation.
 	KindSlots = "economy.slots.v1"
+	// KindOpenCrates identifies an atomic inventory crate-opening operation.
+	KindOpenCrates = "economy.opencrates.v1"
 	// KindBalance identifies the compiled balance-read operation.
 	KindBalance = "economy.balance.v1"
 	// KindProfile identifies the compiled guild-scoped economy profile read.
@@ -128,6 +130,9 @@ type Definition struct {
 	RewardOutcomes         []RewardOutcome          `json:"reward_outcomes,omitempty"`
 	MaxBet                 int64                    `json:"max_bet,omitempty"`
 	SlotSymbols            []economy.SlotSymbol     `json:"slot_symbols,omitempty"`
+	CrateID                string                   `json:"crate_id,omitempty"`
+	CrateName              string                   `json:"crate_name,omitempty"`
+	CrateOutcomes          []economy.CrateOutcome   `json:"crate_outcomes,omitempty"`
 	CareerSwitchCooldownMS int64                    `json:"career_switch_cooldown_ms,omitempty"`
 	Careers                []CareerTrack            `json:"careers,omitempty"`
 	TranscriptRetentionMS  int64                    `json:"transcript_retention_ms,omitempty"`
@@ -287,6 +292,7 @@ type Result struct {
 	Bank                 *economy.BankResult           `json:"bank,omitempty"`
 	Reward               *economy.RewardResult         `json:"reward,omitempty"`
 	Slots                *economy.SlotsResult          `json:"slots,omitempty"`
+	CrateOpen            *economy.OpenCratesResult     `json:"crate_open,omitempty"`
 	Profile              *economy.Profile              `json:"profile,omitempty"`
 	Purchase             *economy.PurchaseResult       `json:"purchase,omitempty"`
 	MarketListings       []economy.MarketListing       `json:"market_listings,omitempty"`
@@ -392,6 +398,9 @@ func ValidateDefinition(definition Definition) error {
 	if definition.Kind != KindSlots && (definition.MaxBet != 0 || len(definition.SlotSymbols) != 0) {
 		return ErrInvalid
 	}
+	if definition.Kind != KindOpenCrates && (definition.CrateID != "" || definition.CrateName != "" || len(definition.CrateOutcomes) != 0) {
+		return ErrInvalid
+	}
 	switch definition.Kind {
 	case KindDaily:
 		if definition.DailyReward <= 0 || definition.RewardAmount != 0 || len(definition.Products) != 0 || definition.CooldownMS < 1 ||
@@ -431,6 +440,18 @@ func ValidateDefinition(definition Definition) error {
 		if economy.ValidateSlotsConfig(economy.SlotsConfig{MaxBet: definition.MaxBet,
 			Cooldown: time.Duration(definition.CooldownMS) * time.Millisecond, DefinitionVersion: definition.Version,
 			Symbols: definition.SlotSymbols, SelectSymbols: func() ([3]string, error) { return [3]string{}, nil }}) != nil {
+			return ErrInvalid
+		}
+	case KindOpenCrates:
+		if definition.DailyReward != 0 || definition.RewardAmount != 0 || len(definition.Products) != 0 ||
+			len(definition.RewardOutcomes) != 0 || definition.MaxBet != 0 || len(definition.SlotSymbols) != 0 ||
+			definition.CooldownMS < int64(time.Second/time.Millisecond) ||
+			definition.CooldownMS > int64((365*24*time.Hour)/time.Millisecond) {
+			return ErrInvalid
+		}
+		if economy.ValidateCratesConfig(economy.CratesConfig{CrateID: definition.CrateID, CrateName: definition.CrateName,
+			Cooldown: time.Duration(definition.CooldownMS) * time.Millisecond, DefinitionVersion: definition.Version,
+			Outcomes: definition.CrateOutcomes, SelectOutcome: func() (economy.CrateOutcome, error) { return economy.CrateOutcome{}, nil }}) != nil {
 			return ErrInvalid
 		}
 	case KindExperience:
@@ -736,6 +757,31 @@ func selectRewardOutcome(engine *Engine, outcomes []RewardOutcome) (RewardOutcom
 	return RewardOutcome{}, ErrInvalid
 }
 
+func selectCrateOutcome(engine *Engine, outcomes []economy.CrateOutcome) (economy.CrateOutcome, error) {
+	var total uint32
+	for _, outcome := range outcomes {
+		total += uint32(outcome.Weight)
+	}
+	if total == 0 || engine == nil || engine.randomBelow == nil {
+		return economy.CrateOutcome{}, ErrInvalid
+	}
+	selection, err := engine.randomBelow(total)
+	if err != nil {
+		return economy.CrateOutcome{}, err
+	}
+	if selection >= total {
+		return economy.CrateOutcome{}, ErrInvalid
+	}
+	for _, outcome := range outcomes {
+		weight := uint32(outcome.Weight)
+		if selection < weight {
+			return outcome, nil
+		}
+		selection -= weight
+	}
+	return economy.CrateOutcome{}, ErrInvalid
+}
+
 func selectSlotsSymbols(engine *Engine, symbols []economy.SlotSymbol) ([3]string, error) {
 	var selected [3]string
 	var total uint32
@@ -970,8 +1016,11 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 	if definition.Kind != KindBank && invocation.BankAction != "" {
 		return Result{}, ErrInvalid
 	}
-	if definition.Kind != KindMarketplace && (invocation.MarketplaceAction != "" || invocation.ListingID != "" ||
+	if definition.Kind != KindMarketplace && definition.Kind != KindOpenCrates && (invocation.MarketplaceAction != "" || invocation.ListingID != "" ||
 		invocation.MarketplaceCursor != "" || invocation.Quantity != 0) {
+		return Result{}, ErrInvalid
+	}
+	if definition.Kind != KindOpenCrates && definition.Kind != KindMarketplace && invocation.Quantity != 0 {
 		return Result{}, ErrInvalid
 	}
 	result := Result{Name: definition.Name, DefinitionVersion: definition.Version, Kind: definition.Kind}
@@ -1695,6 +1744,24 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		result.DefinitionVersion = spin.DefinitionVersion
 		result.Duplicate, result.Slots = spin.Duplicate, &spin
+	case KindOpenCrates:
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.Slot != "" ||
+			invocation.PurchaseReference != "" || invocation.BankAction != "" || invocation.MarketplaceAction != "" ||
+			invocation.ListingID != "" || invocation.MarketplaceCursor != "" || invocation.Quantity < 1 ||
+			invocation.Quantity > 10 || !identifier.MatchString(invocation.IdempotencyKey) {
+			return Result{}, ErrInvalid
+		}
+		opened, err := economyEngine.OpenCrates(invocation.GuildID, invocation.UserID, invocation.IdempotencyKey,
+			invocation.Quantity, economy.CratesConfig{CrateID: definition.CrateID, CrateName: definition.CrateName,
+				Cooldown: time.Duration(definition.CooldownMS) * time.Millisecond, DefinitionVersion: definition.Version,
+				Outcomes: definition.CrateOutcomes, SelectOutcome: func() (economy.CrateOutcome, error) {
+					return selectCrateOutcome(e, definition.CrateOutcomes)
+				}})
+		if err != nil {
+			return Result{}, err
+		}
+		result.DefinitionVersion = opened.DefinitionVersion
+		result.Duplicate, result.CrateOpen = opened.Duplicate, &opened
 	case KindSocial:
 		if invocation.ItemID != "" || invocation.Amount != 0 || invocation.BankAction != "" || invocation.PurchaseReference != "" ||
 			invocation.TransformationAction != "" || invocation.ModerationAction != "" || invocation.ModmailAction != "" ||

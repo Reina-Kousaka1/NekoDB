@@ -184,6 +184,9 @@ type CommandDefinition struct {
 	CooldownMS             int64                    `json:"cooldown_ms,omitempty"`
 	MaxBet                 int64                    `json:"max_bet,omitempty"`
 	SlotSymbols            []SlotSymbol             `json:"slot_symbols,omitempty"`
+	CrateID                string                   `json:"crate_id,omitempty"`
+	CrateName              string                   `json:"crate_name,omitempty"`
+	CrateOutcomes          []CrateOutcome           `json:"crate_outcomes,omitempty"`
 	Products               []CatalogProduct         `json:"products,omitempty"`
 	Rotation               *CatalogRotation         `json:"rotation,omitempty"`
 	CalendarCommand        string                   `json:"calendar_command,omitempty"`
@@ -202,6 +205,14 @@ type SlotSymbol struct {
 	Name             string `json:"name"`
 	Weight           uint16 `json:"weight"`
 	PayoutMultiplier uint32 `json:"payout_multiplier_bps"`
+}
+
+// CrateOutcome defines a bounded weighted inventory reward for one crate.
+type CrateOutcome struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Count  int64  `json:"count"`
+	Weight uint16 `json:"weight"`
 }
 
 // CatalogRotation selects a stable, weighted subset of a purchase catalog for
@@ -381,6 +392,7 @@ type CommandResult struct {
 	Transfer             *TransferResult        `json:"transfer,omitempty"`
 	Reward               *RewardResult          `json:"reward,omitempty"`
 	Slots                *SlotsResult           `json:"slots,omitempty"`
+	CrateOpen            *CrateOpenResult       `json:"crate_open,omitempty"`
 	Profile              *ProfileResult         `json:"profile,omitempty"`
 	Purchase             *PurchaseResult        `json:"purchase,omitempty"`
 	MarketListings       []MarketListing        `json:"market_listings,omitempty"`
@@ -425,6 +437,25 @@ type SlotsResult struct {
 	Symbols           [3]string `json:"symbols"`
 	PlayedAt          time.Time `json:"played_at"`
 	DefinitionVersion uint64    `json:"definition_version"`
+}
+
+// CrateReward is an aggregated configured item reward.
+type CrateReward struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Count int64  `json:"count"`
+}
+
+// CrateOpenResult is the committed result of one crate-opening request.
+type CrateOpenResult struct {
+	GuildID           string        `json:"guild_id"`
+	UserID            string        `json:"user_id"`
+	CrateID           string        `json:"crate_id"`
+	CrateName         string        `json:"crate_name"`
+	Opened            int64         `json:"opened"`
+	Rewards           []CrateReward `json:"rewards"`
+	OpenedAt          time.Time     `json:"opened_at"`
+	DefinitionVersion uint64        `json:"definition_version"`
 }
 
 // CareerProfile is a consistent guild-scoped view of configured career progress.

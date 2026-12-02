@@ -768,6 +768,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			Name: definition.Name, Version: definition.Version, Kind: definition.Kind, Enabled: definition.Enabled,
 			DailyReward: definition.DailyReward, RewardAmount: definition.RewardAmount, CooldownMS: definition.CooldownMS,
 			MaxBet: definition.MaxBet, SlotSymbols: commandSlotSymbols(definition.SlotSymbols),
+			CrateID: definition.CrateID, CrateName: definition.CrateName, CrateOutcomes: commandCrateOutcomes(definition.CrateOutcomes),
 			Products: commandProducts(definition.Products), Rotation: commandRotation(definition.Rotation),
 			CalendarCommand: definition.CalendarCommand, Calendar: commandCalendar(definition.Calendar),
 			Transformations: commandTransformations(definition.Transformations), ResponseVariants: commandPersonaResponseVariants(definition.ResponseVariants),
@@ -969,6 +970,16 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			response.CommandResult.Slots = &v1.SlotsResult{GuildID: item.GuildID, UserID: item.UserID, Bet: item.Bet,
 				Payout: item.Payout, Net: item.Net, Balance: item.Balance, Symbols: item.Symbols,
 				PlayedAt: item.PlayedAt, DefinitionVersion: item.DefinitionVersion}
+		}
+		if result.CrateOpen != nil {
+			item := result.CrateOpen
+			rewards := make([]v1.CrateReward, len(item.Rewards))
+			for i, reward := range item.Rewards {
+				rewards[i] = v1.CrateReward{ID: reward.ID, Name: reward.Name, Count: reward.Count}
+			}
+			response.CommandResult.CrateOpen = &v1.CrateOpenResult{GuildID: item.GuildID, UserID: item.UserID,
+				CrateID: item.CrateID, CrateName: item.CrateName, Opened: item.Opened, Rewards: rewards,
+				OpenedAt: item.OpenedAt, DefinitionVersion: item.DefinitionVersion}
 		}
 		if result.Profile != nil {
 			response.CommandResult.Profile = &v1.ProfileResult{GuildID: result.Profile.GuildID, UserID: result.Profile.UserID,
@@ -2024,6 +2035,17 @@ func commandSlotSymbols(values []v1.SlotSymbol) []economy.SlotSymbol {
 	result := make([]economy.SlotSymbol, len(values))
 	for i, value := range values {
 		result[i] = economy.SlotSymbol{ID: value.ID, Name: value.Name, Weight: value.Weight, PayoutMultiplier: value.PayoutMultiplier}
+	}
+	return result
+}
+
+func commandCrateOutcomes(values []v1.CrateOutcome) []economy.CrateOutcome {
+	if values == nil {
+		return nil
+	}
+	result := make([]economy.CrateOutcome, len(values))
+	for i, value := range values {
+		result[i] = economy.CrateOutcome{ID: value.ID, Name: value.Name, Count: value.Count, Weight: value.Weight}
 	}
 	return result
 }

@@ -108,6 +108,17 @@ returns the original symbols and balance without generating a new spin;
 reusing the key with a different wager is rejected. This operation has no
 real-money or external cryptocurrency functionality.
 
+The `economy.opencrates.v1` command opens one to ten configured inventory
+crates per request. Definitions identify the crate item and contain at most 32
+unique weighted rewards, each granting a bounded positive item count. The
+total weight is at most 65,535 and the crate cannot reward itself. NekoDB
+checks the user's guild-scoped inventory, selects rewards with `crypto/rand`,
+and atomically consumes the crates, grants all selected items, records the
+result and cooldown, and persists an idempotency receipt. An identical retry
+returns the stored rewards without consuming inventory again; reuse of the
+same key with a different quantity is rejected. No wallet coins are created
+or debited by this operation.
+
 The `economy.fishing.v1` and `economy.mining.v1` command kinds accept between
 1 and 32 configured outcomes. Each outcome has a unique bounded ID, a safe
 display name, a positive integer Ribbon amount, and a positive relative weight;
