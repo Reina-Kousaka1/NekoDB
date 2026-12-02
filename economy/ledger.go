@@ -305,7 +305,7 @@ func validLedgerKind(kind string) bool {
 		"stock-buy", "stock-sell", "stock-dividend", "crypto-buy", "crypto-sell",
 		"market-list", "market-cancel", "market-buy", "market-sale", "loan-borrow", "loan-repay", "work-upgrade",
 		"bounty-escrow", "bounty-award", "bounty-release", "giveaway-escrow", "giveaway-award", "giveaway-release", "company-found", "company-revenue", "company-upgrade",
-		"property-purchase", "property-income", "mining-rig-buy", "mining-electricity":
+		"property-purchase", "property-income", "mining-rig-buy", "mining-electricity", "achievement-reward":
 		return true
 	default:
 		return false

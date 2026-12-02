@@ -68,6 +68,8 @@ type Request struct {
 	PropertyAction          string                  `json:"property_action,omitempty"`
 	MiningRigAction         string                  `json:"mining_rig_action,omitempty"`
 	PrestigeAction          string                  `json:"prestige_action,omitempty"`
+	AchievementAction       string                  `json:"achievement_action,omitempty"`
+	AchievementID           string                  `json:"achievement_id,omitempty"`
 	ReminderAction          string                  `json:"reminder_action,omitempty"`
 	ReminderID              string                  `json:"reminder_id,omitempty"`
 	ReminderText            string                  `json:"reminder_text,omitempty"`
@@ -199,6 +201,16 @@ type SortedSetEntry struct {
 
 // CommandDefinition is the bounded, data-only command schema accepted by the
 // native command engine. Its Kind must match a compiled operation.
+type AchievementDefinition struct {
+	ID                    string `json:"id"`
+	Name                  string `json:"name"`
+	RequiredExperience    int64  `json:"required_experience,omitempty"`
+	RequiredDailyStreak   uint64 `json:"required_daily_streak,omitempty"`
+	RequiredWalletBalance int64  `json:"required_wallet_balance,omitempty"`
+	RequiredLevel         uint64 `json:"required_level,omitempty"`
+	RewardNekoCoins       int64  `json:"reward_nekocoins"`
+}
+
 type CommandDefinition struct {
 	Name                   string                   `json:"name"`
 	Version                uint64                   `json:"version"`
@@ -246,6 +258,7 @@ type CommandDefinition struct {
 	SocialCooldownMS       int64                    `json:"social_cooldown_ms,omitempty"`
 	CareerSwitchCooldownMS int64                    `json:"career_switch_cooldown_ms,omitempty"`
 	Careers                []CareerTrack            `json:"careers,omitempty"`
+	Achievements           []AchievementDefinition  `json:"achievements,omitempty"`
 }
 
 // SlotSymbol defines a weighted slot reel symbol and its gross three-match payout.
@@ -484,6 +497,7 @@ type CommandResult struct {
 	Property             *PropertyResult        `json:"property,omitempty"`
 	MiningRig            *MiningRigResult       `json:"mining_rig,omitempty"`
 	Prestige             *PrestigeResult        `json:"prestige,omitempty"`
+	Achievements         *AchievementsResult    `json:"achievements,omitempty"`
 	Wardrobe             []WardrobeItem         `json:"wardrobe"`
 	WardrobeChange       *WardrobeResult        `json:"wardrobe_change,omitempty"`
 	WardrobePresets      []WardrobePreset       `json:"wardrobe_presets"`
@@ -597,6 +611,28 @@ type PrestigeResult struct {
 	Prestige           uint64    `json:"prestige"`
 	ClaimedAt          time.Time `json:"claimed_at"`
 	DefinitionVersion  uint64    `json:"definition_version"`
+}
+
+// AchievementItem is one configured guild milestone and its current status.
+type AchievementItem struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	RewardNekoCoins int64  `json:"reward_nekocoins"`
+	Unlocked        bool   `json:"unlocked"`
+	Claimed         bool   `json:"claimed"`
+}
+
+// AchievementsResult reports bounded milestone status or a durable reward claim.
+type AchievementsResult struct {
+	Action            string            `json:"action"`
+	GuildID           string            `json:"guild_id"`
+	UserID            string            `json:"user_id"`
+	AchievementID     string            `json:"achievement_id,omitempty"`
+	RewardNekoCoins   int64             `json:"reward_nekocoins,omitempty"`
+	Balance           int64             `json:"balance"`
+	ClaimedAt         time.Time         `json:"claimed_at,omitempty"`
+	Items             []AchievementItem `json:"items,omitempty"`
+	DefinitionVersion uint64            `json:"definition_version,omitempty"`
 }
 
 // RobResult is the durable result of one guild-scoped robbery attempt.
@@ -1244,6 +1280,7 @@ func ValidateRequest(req Request) error {
 		len(req.GiveawayAction) > 8 || len(req.GiveawayID) > 16 || len(req.GiveawayTitle) > 160 ||
 		len(req.BountyDescription) > 1024 || req.Quantity < 0 || len(req.UpgradeAction) > 8 ||
 		len(req.CompanyAction) > 16 || len(req.CompanyName) > 256 || len(req.PropertyAction) > 16 || len(req.MiningRigAction) > 16 || len(req.PrestigeAction) > 16 ||
+		len(req.AchievementAction) > 8 || len(req.AchievementID) > 32 ||
 		len(req.ReminderAction) > 16 || len(req.ReminderID) > maxIDBytes || len(req.ReminderText) > 500 || len(req.ReminderClaimID) > 64 || req.ReminderLimit < 0 || req.ReminderLimit > 64 ||
 		len(req.Slot) > 16 || len(req.PresetAction) > 8 || len(req.PresetName) > 24 || len(req.DataTypeAction) > 16 ||
 		len(req.Member) > 192 || len(req.BankAction) > 8 ||
@@ -1279,6 +1316,9 @@ func ValidateRequest(req Request) error {
 		return ErrInvalidFrame
 	}
 	if req.PrestigeAction != "" && req.Operation != "command-execute" {
+		return ErrInvalidFrame
+	}
+	if (req.AchievementAction != "" || req.AchievementID != "") && req.Operation != "command-execute" {
 		return ErrInvalidFrame
 	}
 	if (req.ReminderAction != "" || req.ReminderID != "" || req.ReminderText != "" || req.ReminderDueAt != nil || req.ReminderClaimID != "" || req.ReminderLimit != 0) && req.Operation != "command-execute" {

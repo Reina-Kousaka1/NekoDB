@@ -1364,6 +1364,48 @@ func TestPrestigeCommandResetsGuildXPOnceWithoutChangingCareerOrWallet(t *testin
 	}
 }
 
+func TestAchievementsCommandListsAndClaimsDurableGuildScopedRewards(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "achievements-command.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definitions := []economy.AchievementDefinition{{ID: "first-steps", Name: "First Steps", RequiredExperience: 10, RewardNekoCoins: 40}}
+	if _, err := engine.PutDefinition("nekotori", "economy", Definition{Name: "achievements", Version: 2,
+		Kind: KindAchievements, Enabled: true, Achievements: definitions}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.PutDefinition("nekotori", "economy", Definition{Name: "experience", Version: 1,
+		Kind: KindExperience, Enabled: true, RewardAmount: 10, CooldownMS: 60_000}); err != nil {
+		t.Fatal(err)
+	}
+	base := Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "experience", GuildID: "guild-a",
+		UserID: "member", IdempotencyKey: "xp-achievement"}
+	if _, err := engine.Execute(base); err != nil {
+		t.Fatal(err)
+	}
+	base.Name, base.IdempotencyKey = "achievements", ""
+	base.AchievementAction = "list"
+	listed, err := engine.Execute(base)
+	if err != nil || listed.Achievements == nil || len(listed.Achievements.Items) != 1 || !listed.Achievements.Items[0].Unlocked {
+		t.Fatalf("achievement list=%+v err=%v", listed, err)
+	}
+	base.AchievementAction, base.AchievementID, base.IdempotencyKey = "claim", "first-steps", "discord-request-1"
+	claimed, err := engine.Execute(base)
+	if err != nil || claimed.Achievements == nil || claimed.Achievements.RewardNekoCoins != 40 || claimed.Achievements.Balance != 40 {
+		t.Fatalf("achievement claim=%+v err=%v", claimed, err)
+	}
+	replay, err := engine.Execute(base)
+	if err != nil || !replay.Duplicate || replay.Achievements == nil || replay.Achievements.Balance != 40 {
+		t.Fatalf("achievement replay=%+v err=%v", replay, err)
+	}
+	base.GuildID, base.IdempotencyKey = "guild-b", "guild-b-request"
+	if _, err := engine.Execute(base); !errors.Is(err, economy.ErrAchievementLocked) {
+		t.Fatalf("other guild claim unexpectedly succeeded: %v", err)
+	}
+}
+
 func TestConfiguredCareerCommandIsGuildScopedAtomicAndIdempotent(t *testing.T) {
 	store := openCommandStore(t, filepath.Join(t.TempDir(), "career-command.wal"))
 	defer store.Close()

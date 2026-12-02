@@ -87,6 +87,8 @@ const (
 	KindMiningRig = "economy.mining-rig.v1"
 	// KindPrestige identifies a guild-scoped, idempotent XP-reset operation.
 	KindPrestige = "economy.prestige.v1"
+	// KindAchievements identifies guild-scoped milestone reads and one-time rewards.
+	KindAchievements = "economy.achievements.v1"
 	// KindModerationCase identifies an immutable guild-scoped case record.
 	KindModerationCase = "moderation.case.v1"
 	// KindRefund identifies an idempotent reversal of a user's own purchase.
@@ -141,55 +143,56 @@ var nailColor = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
 // Definition describes a supported business operation without executable code.
 // Version must increase whenever a stored definition changes.
 type Definition struct {
-	Name                   string                     `json:"name"`
-	Version                uint64                     `json:"version"`
-	Kind                   string                     `json:"kind"`
-	Enabled                bool                       `json:"enabled"`
-	DailyReward            int64                      `json:"daily_reward,omitempty"`
-	RewardAmount           int64                      `json:"reward_amount,omitempty"`
-	CooldownMS             int64                      `json:"cooldown_ms,omitempty"`
-	Products               []Product                  `json:"products,omitempty"`
-	Rotation               *CatalogRotation           `json:"rotation,omitempty"`
-	CalendarCommand        string                     `json:"calendar_command,omitempty"`
-	Calendar               *FashionCalendar           `json:"calendar,omitempty"`
-	Transformations        []TransformationVariant    `json:"transformations,omitempty"`
-	ResponseVariants       []PersonaResponseVariant   `json:"response_variants,omitempty"`
-	RewardOutcomes         []RewardOutcome            `json:"reward_outcomes,omitempty"`
-	MaxBet                 int64                      `json:"max_bet,omitempty"`
-	RobSuccessBPS          uint16                     `json:"rob_success_bps,omitempty"`
-	RobMaxAmount           int64                      `json:"rob_max_amount,omitempty"`
-	LoanLimit              int64                      `json:"loan_limit,omitempty"`
-	LoanInterestBPS        uint16                     `json:"loan_interest_bps,omitempty"`
-	BountyMaxReward        int64                      `json:"bounty_max_reward,omitempty"`
-	GiveawayMaxReward      int64                      `json:"giveaway_max_reward,omitempty"`
-	UpgradeBaseCost        int64                      `json:"upgrade_base_cost,omitempty"`
-	UpgradeCostStep        int64                      `json:"upgrade_cost_step,omitempty"`
-	UpgradeMaxLevel        uint16                     `json:"upgrade_max_level,omitempty"`
-	UpgradeBonusBPS        uint16                     `json:"upgrade_bonus_bps,omitempty"`
-	CompanyFoundingCost    int64                      `json:"company_founding_cost,omitempty"`
-	CompanyDailyRevenue    int64                      `json:"company_daily_revenue,omitempty"`
-	CompanyUpgradeBaseCost int64                      `json:"company_upgrade_base_cost,omitempty"`
-	CompanyUpgradeCostStep int64                      `json:"company_upgrade_cost_step,omitempty"`
-	CompanyRevenuePerLevel int64                      `json:"company_revenue_per_level,omitempty"`
-	CompanyMaxLevel        uint16                     `json:"company_max_level,omitempty"`
-	PropertyPurchaseCost   int64                      `json:"property_purchase_cost,omitempty"`
-	PropertyDailyIncome    int64                      `json:"property_daily_income,omitempty"`
-	MiningRigPurchaseCost  int64                      `json:"mining_rig_purchase_cost,omitempty"`
-	MiningRigPowerCost     int64                      `json:"mining_rig_power_cost,omitempty"`
-	MiningRigAssetID       string                     `json:"mining_rig_asset_id,omitempty"`
-	MiningRigUnits         int64                      `json:"mining_rig_units,omitempty"`
-	PrestigeRequiredLevel  uint64                     `json:"prestige_required_level,omitempty"`
-	StockAssets            []economy.StockDefinition  `json:"stock_assets,omitempty"`
-	CryptoAssets           []economy.CryptoDefinition `json:"crypto_assets,omitempty"`
-	SlotSymbols            []economy.SlotSymbol       `json:"slot_symbols,omitempty"`
-	CrateID                string                     `json:"crate_id,omitempty"`
-	CrateName              string                     `json:"crate_name,omitempty"`
-	CrateOutcomes          []economy.CrateOutcome     `json:"crate_outcomes,omitempty"`
-	CareerSwitchCooldownMS int64                      `json:"career_switch_cooldown_ms,omitempty"`
-	Careers                []CareerTrack              `json:"careers,omitempty"`
-	TranscriptRetentionMS  int64                      `json:"transcript_retention_ms,omitempty"`
-	DeliveryRetentionMS    int64                      `json:"delivery_retention_ms,omitempty"`
-	SocialCooldownMS       int64                      `json:"social_cooldown_ms,omitempty"`
+	Name                   string                          `json:"name"`
+	Version                uint64                          `json:"version"`
+	Kind                   string                          `json:"kind"`
+	Enabled                bool                            `json:"enabled"`
+	DailyReward            int64                           `json:"daily_reward,omitempty"`
+	RewardAmount           int64                           `json:"reward_amount,omitempty"`
+	CooldownMS             int64                           `json:"cooldown_ms,omitempty"`
+	Products               []Product                       `json:"products,omitempty"`
+	Rotation               *CatalogRotation                `json:"rotation,omitempty"`
+	CalendarCommand        string                          `json:"calendar_command,omitempty"`
+	Calendar               *FashionCalendar                `json:"calendar,omitempty"`
+	Transformations        []TransformationVariant         `json:"transformations,omitempty"`
+	ResponseVariants       []PersonaResponseVariant        `json:"response_variants,omitempty"`
+	RewardOutcomes         []RewardOutcome                 `json:"reward_outcomes,omitempty"`
+	MaxBet                 int64                           `json:"max_bet,omitempty"`
+	RobSuccessBPS          uint16                          `json:"rob_success_bps,omitempty"`
+	RobMaxAmount           int64                           `json:"rob_max_amount,omitempty"`
+	LoanLimit              int64                           `json:"loan_limit,omitempty"`
+	LoanInterestBPS        uint16                          `json:"loan_interest_bps,omitempty"`
+	BountyMaxReward        int64                           `json:"bounty_max_reward,omitempty"`
+	GiveawayMaxReward      int64                           `json:"giveaway_max_reward,omitempty"`
+	UpgradeBaseCost        int64                           `json:"upgrade_base_cost,omitempty"`
+	UpgradeCostStep        int64                           `json:"upgrade_cost_step,omitempty"`
+	UpgradeMaxLevel        uint16                          `json:"upgrade_max_level,omitempty"`
+	UpgradeBonusBPS        uint16                          `json:"upgrade_bonus_bps,omitempty"`
+	CompanyFoundingCost    int64                           `json:"company_founding_cost,omitempty"`
+	CompanyDailyRevenue    int64                           `json:"company_daily_revenue,omitempty"`
+	CompanyUpgradeBaseCost int64                           `json:"company_upgrade_base_cost,omitempty"`
+	CompanyUpgradeCostStep int64                           `json:"company_upgrade_cost_step,omitempty"`
+	CompanyRevenuePerLevel int64                           `json:"company_revenue_per_level,omitempty"`
+	CompanyMaxLevel        uint16                          `json:"company_max_level,omitempty"`
+	PropertyPurchaseCost   int64                           `json:"property_purchase_cost,omitempty"`
+	PropertyDailyIncome    int64                           `json:"property_daily_income,omitempty"`
+	MiningRigPurchaseCost  int64                           `json:"mining_rig_purchase_cost,omitempty"`
+	MiningRigPowerCost     int64                           `json:"mining_rig_power_cost,omitempty"`
+	MiningRigAssetID       string                          `json:"mining_rig_asset_id,omitempty"`
+	MiningRigUnits         int64                           `json:"mining_rig_units,omitempty"`
+	PrestigeRequiredLevel  uint64                          `json:"prestige_required_level,omitempty"`
+	Achievements           []economy.AchievementDefinition `json:"achievements,omitempty"`
+	StockAssets            []economy.StockDefinition       `json:"stock_assets,omitempty"`
+	CryptoAssets           []economy.CryptoDefinition      `json:"crypto_assets,omitempty"`
+	SlotSymbols            []economy.SlotSymbol            `json:"slot_symbols,omitempty"`
+	CrateID                string                          `json:"crate_id,omitempty"`
+	CrateName              string                          `json:"crate_name,omitempty"`
+	CrateOutcomes          []economy.CrateOutcome          `json:"crate_outcomes,omitempty"`
+	CareerSwitchCooldownMS int64                           `json:"career_switch_cooldown_ms,omitempty"`
+	Careers                []CareerTrack                   `json:"careers,omitempty"`
+	TranscriptRetentionMS  int64                           `json:"transcript_retention_ms,omitempty"`
+	DeliveryRetentionMS    int64                           `json:"delivery_retention_ms,omitempty"`
+	SocialCooldownMS       int64                           `json:"social_cooldown_ms,omitempty"`
 }
 
 // CareerTrack is a data-only member career with bounded practice actions.
@@ -302,6 +305,8 @@ type Invocation struct {
 	PropertyAction          string
 	MiningRigAction         string
 	PrestigeAction          string
+	AchievementAction       string
+	AchievementID           string
 	Quantity                int64
 	Slot                    string
 	PresetAction            string
@@ -374,6 +379,7 @@ type Result struct {
 	Property             *economy.PropertyResult       `json:"property,omitempty"`
 	MiningRig            *economy.MiningRigResult      `json:"mining_rig,omitempty"`
 	Prestige             *economy.PrestigeResult       `json:"prestige,omitempty"`
+	Achievements         *economy.AchievementResult    `json:"achievements,omitempty"`
 	Reward               *economy.RewardResult         `json:"reward,omitempty"`
 	Slots                *economy.SlotsResult          `json:"slots,omitempty"`
 	CrateOpen            *economy.OpenCratesResult     `json:"crate_open,omitempty"`
@@ -525,6 +531,9 @@ func ValidateDefinition(definition Definition) error {
 	if definition.Kind != KindPrestige && definition.PrestigeRequiredLevel != 0 {
 		return ErrInvalid
 	}
+	if definition.Kind != KindAchievements && len(definition.Achievements) != 0 {
+		return ErrInvalid
+	}
 	switch definition.Kind {
 	case KindDaily:
 		if definition.DailyReward <= 0 || definition.RewardAmount != 0 || len(definition.Products) != 0 || definition.CooldownMS < 1 ||
@@ -624,6 +633,11 @@ func ValidateDefinition(definition Definition) error {
 	case KindPrestige:
 		if definition.Name != "prestige" || definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 ||
 			len(definition.Products) != 0 || definition.PrestigeRequiredLevel < 2 || definition.PrestigeRequiredLevel > 1_000_000 {
+			return ErrInvalid
+		}
+	case KindAchievements:
+		if definition.Name != "achievements" || definition.DailyReward != 0 || definition.RewardAmount != 0 ||
+			definition.CooldownMS != 0 || len(definition.Products) != 0 || !economy.ValidateAchievementDefinitions(definition.Achievements) {
 			return ErrInvalid
 		}
 	case KindSlots:
@@ -1225,6 +1239,9 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindPrestige && invocation.PrestigeAction != "" {
+		return Result{}, ErrInvalid
+	}
+	if definition.Kind != KindAchievements && (invocation.AchievementAction != "" || invocation.AchievementID != "") {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindPersonaResponse && (invocation.ResponseContext != "" || invocation.ResponseLocale != "" || invocation.SelectionKey != "") {
@@ -1906,6 +1923,28 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		result.DefinitionVersion = definition.Version
 		result.Duplicate, result.Prestige = prestige.Duplicate, &prestige
+	case KindAchievements:
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.BankAction != "" ||
+			invocation.PurchaseReference != "" || invocation.IdempotencyKey != "" && invocation.AchievementAction != "claim" ||
+			invocation.AchievementAction != "list" && invocation.AchievementAction != "claim" ||
+			(invocation.AchievementAction == "list" && (invocation.AchievementID != "" || invocation.IdempotencyKey != "")) ||
+			(invocation.AchievementAction == "claim" && (!productID.MatchString(invocation.AchievementID) || invocation.IdempotencyKey == "")) {
+			return Result{}, ErrInvalid
+		}
+		var achievementResult economy.AchievementResult
+		var achievementErr error
+		if invocation.AchievementAction == "claim" {
+			achievementResult, achievementErr = economyEngine.ClaimAchievement(invocation.GuildID, invocation.UserID,
+				invocation.AchievementID, invocation.IdempotencyKey, definition.Achievements, definition.Version)
+		} else {
+			achievementResult, achievementErr = economyEngine.Achievements(invocation.GuildID, invocation.UserID,
+				definition.Achievements, definition.Version)
+		}
+		if achievementErr != nil {
+			return Result{}, achievementErr
+		}
+		result.DefinitionVersion = definition.Version
+		result.Duplicate, result.Achievements = achievementResult.Duplicate, &achievementResult
 	case KindModerationCase:
 		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
 			return Result{}, ErrInvalid

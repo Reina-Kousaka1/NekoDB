@@ -497,6 +497,52 @@ func TestPrestigeCommandRequestIsBoundedToCommandExecution(t *testing.T) {
 	}
 }
 
+func TestAchievementsCommandRequestDefinitionAndResponseRoundTrip(t *testing.T) {
+	request := Request{Version: Version, RequestID: "achievement-request", Operation: "command-execute", Command: "achievements",
+		Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678",
+		AchievementAction: "claim", AchievementID: "first-steps", IdempotencyKey: "achievement-request"}
+	var frame bytes.Buffer
+	if err := WriteRequest(&frame, request); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadRequest(&frame)
+	if err != nil || decoded.AchievementAction != "claim" || decoded.AchievementID != "first-steps" {
+		t.Fatalf("achievement request=%+v err=%v", decoded, err)
+	}
+	frame.Reset()
+	definition := CommandDefinition{Name: "achievements", Version: 2, Kind: "economy.achievements.v1", Enabled: true,
+		Achievements: []AchievementDefinition{{ID: "first-steps", Name: "First Steps", RequiredExperience: 10, RewardNekoCoins: 40}}}
+	encodedDefinition, err := json.Marshal(definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteRequest(&frame, Request{Version: Version, RequestID: "register-achievements", Operation: "command-register",
+		TargetApplicationID: "nekotori", Namespace: "economy", Command: "achievements", Value: encodedDefinition}); err != nil {
+		t.Fatal(err)
+	}
+	decodedDefinition, err := ReadRequest(&frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got CommandDefinition
+	if err := json.Unmarshal(decodedDefinition.Value, &got); err != nil || len(got.Achievements) != 1 || got.Achievements[0].ID != "first-steps" {
+		t.Fatalf("achievement definition=%+v err=%v", got, err)
+	}
+	frame.Reset()
+	response := Response{Version: Version, RequestID: request.RequestID, OK: true, CommandResult: &CommandResult{
+		Name: "achievements", Kind: "economy.achievements.v1", Achievements: &AchievementsResult{Action: "claim",
+			GuildID: request.GuildID, UserID: request.UserID, AchievementID: "first-steps", RewardNekoCoins: 40, Balance: 40,
+			DefinitionVersion: 2}}}
+	if err := WriteResponse(&frame, response); err != nil {
+		t.Fatal(err)
+	}
+	decodedResponse, err := ReadResponse(&frame)
+	if err != nil || decodedResponse.CommandResult == nil || decodedResponse.CommandResult.Achievements == nil ||
+		decodedResponse.CommandResult.Achievements.Balance != 40 {
+		t.Fatalf("achievement response=%+v err=%v", decodedResponse.CommandResult, err)
+	}
+}
+
 func TestMarketplaceRequestAndResponseRoundTripAndBounds(t *testing.T) {
 	request := Request{Version: Version, RequestID: "market-buy", Operation: "command-execute", Command: "market",
 		Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678",
