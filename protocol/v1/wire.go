@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"strings"
 	"time"
@@ -16,6 +17,10 @@ import (
 const (
 	Version       = 1
 	MaxFrameBytes = 1 << 20
+	// MaxVectorDimensions limits vector values accepted by protocol v1.
+	MaxVectorDimensions = 2048
+	// MaxVectorTopK limits vector search results accepted by protocol v1.
+	MaxVectorTopK = 100
 	maxIDBytes    = 128
 	maxNameBytes  = 64
 	maxKeyBytes   = 256
@@ -120,6 +125,12 @@ type Request struct {
 	PurgeLimit                 int                        `json:"purge_limit,omitempty"`
 	Value                      []byte                     `json:"value,omitempty"`
 	IdempotencyKey             string                     `json:"idempotency_key,omitempty"`
+	VectorCollection           string                     `json:"vector_collection,omitempty"`
+	VectorID                   string                     `json:"vector_id,omitempty"`
+	Vector                     []float32                  `json:"vector,omitempty"`
+	VectorDimensions           int                        `json:"vector_dimensions,omitempty"`
+	VectorMetric               string                     `json:"vector_metric,omitempty"`
+	VectorTopK                 int                        `json:"vector_top_k,omitempty"`
 }
 
 type Response struct {
@@ -153,6 +164,32 @@ type Response struct {
 	Members           *[]string           `json:"members,omitempty"`
 	Changed           *bool               `json:"changed,omitempty"`
 	ListLength        *int                `json:"list_length,omitempty"`
+	VectorCollection  *VectorCollection   `json:"vector_collection,omitempty"`
+	VectorRecord      *VectorRecord       `json:"vector_record,omitempty"`
+	VectorResults     []VectorResult      `json:"vector_results,omitempty"`
+}
+
+// VectorCollection describes the fixed dimension and bounded size of one
+// application-, namespace-, and guild-scoped collection.
+type VectorCollection struct {
+	Name       string `json:"name"`
+	GuildID    string `json:"guild_id"`
+	Dimensions int    `json:"dimensions"`
+	Count      int    `json:"count"`
+}
+
+// VectorRecord contains one persisted dense vector and its last update time.
+type VectorRecord struct {
+	ID        string    `json:"id"`
+	Values    []float32 `json:"values"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// VectorResult contains one exact top-k match. Scores are ordered descending
+// for cosine similarity and dot product, and ascending for L2 distance.
+type VectorResult struct {
+	ID    string  `json:"id"`
+	Score float64 `json:"score"`
 }
 
 // Capabilities is the bounded, authenticated protocol-v1 capability payload.
@@ -1444,6 +1481,23 @@ func ValidateRequest(req Request) error {
 		len(req.Value) > maxValueBytes || len(req.IdempotencyKey) > maxIDBytes {
 		return ErrInvalidFrame
 	}
+	if len(req.VectorCollection) > 32 || len(req.VectorID) > 64 || len(req.VectorMetric) > 16 || req.VectorDimensions < 0 || req.VectorDimensions > MaxVectorDimensions ||
+		req.VectorTopK < 0 || req.VectorTopK > MaxVectorTopK || len(req.Vector) > MaxVectorDimensions {
+		return ErrInvalidFrame
+	}
+	vectorOperation := req.Operation == "vector-collection-create" || req.Operation == "vector-upsert" || req.Operation == "vector-get" ||
+		req.Operation == "vector-delete" || req.Operation == "vector-search"
+	if !vectorOperation && (req.VectorCollection != "" || req.VectorID != "" || len(req.Vector) != 0 || req.VectorDimensions != 0 ||
+		req.VectorMetric != "" || req.VectorTopK != 0) {
+		return ErrInvalidFrame
+	}
+	if vectorOperation {
+		for _, value := range req.Vector {
+			if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
+				return ErrInvalidFrame
+			}
+		}
+	}
 	if req.StockAction != "" && req.Operation != "command-execute" {
 		return ErrInvalidFrame
 	}
@@ -1555,7 +1609,7 @@ func WriteRequest(w io.Writer, request Request) error {
 }
 
 func WriteResponse(w io.Writer, response Response) error {
-	if response.Version != Version || response.RequestID == "" || len(response.RequestID) > maxIDBytes {
+	if !ValidateResponse(response) {
 		return ErrInvalidFrame
 	}
 	payload, err := json.Marshal(response)
@@ -1593,11 +1647,43 @@ func ReadResponse(r io.Reader) (Response, error) {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
 	var response Response
-	if decoder.Decode(&response) != nil || decoder.Decode(new(any)) != io.EOF || response.Version != Version ||
-		response.RequestID == "" || len(response.RequestID) > maxIDBytes {
+	if decoder.Decode(&response) != nil || decoder.Decode(new(any)) != io.EOF || !ValidateResponse(response) {
 		return Response{}, ErrInvalidFrame
 	}
 	return response, nil
+}
+
+// ValidateResponse enforces the protocol envelope and bounds vector payloads
+// before callers accept or emit them.
+func ValidateResponse(response Response) bool {
+	if response.Version != Version || response.RequestID == "" || len(response.RequestID) > maxIDBytes ||
+		len(response.VectorResults) > MaxVectorTopK {
+		return false
+	}
+	if response.VectorCollection != nil {
+		collection := response.VectorCollection
+		if collection.Name == "" || len(collection.Name) > 32 || collection.GuildID == "" || len(collection.GuildID) > maxNameBytes ||
+			collection.Dimensions < 1 || collection.Dimensions > MaxVectorDimensions || collection.Count < 0 || collection.Count > 1000 {
+			return false
+		}
+	}
+	if response.VectorRecord != nil {
+		record := response.VectorRecord
+		if record.ID == "" || len(record.ID) > 64 || len(record.Values) == 0 || len(record.Values) > MaxVectorDimensions || record.UpdatedAt.IsZero() {
+			return false
+		}
+		for _, value := range record.Values {
+			if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
+				return false
+			}
+		}
+	}
+	for _, result := range response.VectorResults {
+		if result.ID == "" || len(result.ID) > 64 || math.IsNaN(result.Score) || math.IsInf(result.Score, 0) {
+			return false
+		}
+	}
+	return true
 }
 
 func writeFull(w io.Writer, data []byte) error {

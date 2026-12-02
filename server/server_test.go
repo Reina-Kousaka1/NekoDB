@@ -375,7 +375,7 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	cfg.RequestsPerMinute = 1000
 	cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile = certs.serverCert, certs.serverKey, certs.caFile
 	cfg.Principals["nekotori"] = Principal{Role: RoleApplication, Namespaces: []string{"test", "other"},
-		Operations: []string{"capabilities", "health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance", "economy-history", "economy-reconcile", "economy-transfer", "economy-adjust", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
+		Operations: []string{"capabilities", "health", "readiness", "stats", "get", "put", "economy-daily", "economy-balance", "economy-history", "economy-reconcile", "economy-transfer", "economy-adjust", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write", "vector-collection-create", "vector-upsert", "vector-get", "vector-delete", "vector-search"}}
 	cfg.Principals["otherapp"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"get", "economy-balance", "command-execute", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
 	cfg.Principals["ungranted"] = Principal{Role: RoleApplication, Namespaces: []string{"test"}, Operations: []string{"sorted-set-read", "counter-read"}}
 	cfg.Principals["nekoadmin"] = Principal{Role: RoleAdmin, Namespaces: []string{"test"},
@@ -383,7 +383,7 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	cfg.Principals["observer"] = Principal{Role: RoleReadOnly, Namespaces: []string{"test"},
 		Operations: []string{"metrics", "get", "put", "economy-balance", "economy-history", "economy-reconcile", "economy-daily", "moderation-history", "command-execute", "command-register", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
 	cfg.Principals["jc-monitor"] = Principal{Role: RoleController, Namespaces: []string{"controller-test"},
-		Operations: []string{"capabilities", "health", "stats", "get", "put", "economy-balance", "economy-daily"}}
+		Operations: []string{"capabilities", "health", "stats", "get", "put", "economy-balance", "economy-daily", "vector-get", "vector-search", "vector-upsert"}}
 	server, err := New(cfg, store)
 	if err != nil {
 		t.Fatal(err)
@@ -447,8 +447,15 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	controllerCapabilities, err := controllerDB.Capabilities(ctx, "jc-controller-capabilities")
 	if err != nil || controllerCapabilities.ProtocolVersion != v1.Version ||
 		!contains(controllerCapabilities.Operations, "get") || !contains(controllerCapabilities.Operations, "economy-balance") ||
-		contains(controllerCapabilities.Operations, "put") || contains(controllerCapabilities.Operations, "economy-daily") {
+		contains(controllerCapabilities.Operations, "put") || contains(controllerCapabilities.Operations, "economy-daily") ||
+		!contains(controllerCapabilities.Operations, "vector-get") || !contains(controllerCapabilities.Operations, "vector-search") ||
+		contains(controllerCapabilities.Operations, "vector-upsert") {
 		t.Fatalf("controller capabilities=%+v err=%v", controllerCapabilities, err)
+	}
+	vectorWriteResponse, err := controllerDB.Do(ctx, v1.Request{Version: v1.Version, RequestID: "jc-vector-write-denied", Operation: "vector-upsert",
+		Namespace: "controller-test", GuildID: "123456789012345678", VectorCollection: "items", VectorID: "blocked", Vector: []float32{1, 0}, IdempotencyKey: "jc-vector-write"})
+	if err != nil || vectorWriteResponse.OK || vectorWriteResponse.Code != "FORBIDDEN" {
+		t.Fatalf("controller vector mutation response=%+v err=%v", vectorWriteResponse, err)
 	}
 	writeResponse, err := controllerDB.Do(ctx, v1.Request{Version: v1.Version, RequestID: "jc-controller-write-denied", Operation: "put",
 		Namespace: "controller-test", Key: "must-not-write", Value: []byte("synthetic"), IdempotencyKey: "controller-write"})
@@ -2092,6 +2099,39 @@ func TestReloadPrincipalsRejectsInvalidPolicyAndCopiesValidPolicy(t *testing.T) 
 	}
 	if _, ok := server.principal("removed-app"); ok {
 		t.Fatal("unknown application matched active principal policy")
+	}
+}
+
+func TestVectorProtocolRequestValidationAndReadOnlyRoles(t *testing.T) {
+	valid := v1.Request{Version: v1.Version, RequestID: "vector-request", Operation: "vector-upsert", Namespace: "nekotori",
+		GuildID: "123456789012345678", VectorCollection: "embeddings", VectorID: "doc-1", Vector: []float32{1, 0},
+		IdempotencyKey: "vector-write"}
+	if !validVectorRequest(valid) {
+		t.Fatal("valid vector upsert request was rejected")
+	}
+	withUnexpected := valid
+	withUnexpected.Value = []byte("not a vector field")
+	if validVectorRequest(withUnexpected) {
+		t.Fatal("vector request accepted unrelated generic payload")
+	}
+	invalidOperation := valid
+	invalidOperation.Operation = "health"
+	if validVectorRequest(invalidOperation) {
+		t.Fatal("non-vector operation passed vector request validation")
+	}
+
+	server := &Server{}
+	controller := Principal{Role: RoleController, Namespaces: []string{"nekotori"},
+		Operations: []string{"vector-get", "vector-search", "vector-upsert"}}
+	if !server.authorized(controller, "vector-search", "nekotori") || !server.authorized(controller, "vector-get", "nekotori") {
+		t.Fatal("controller could not receive explicitly granted vector reads")
+	}
+	if server.authorized(controller, "vector-upsert", "nekotori") {
+		t.Fatal("controller received vector write access despite an explicit write grant")
+	}
+	readOnly := Principal{Role: RoleReadOnly, Namespaces: []string{"nekotori"}, Operations: []string{"vector-upsert"}}
+	if server.authorized(readOnly, "vector-upsert", "nekotori") {
+		t.Fatal("read-only role received vector write access")
 	}
 }
 

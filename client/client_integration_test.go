@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"path/filepath"
 	"slices"
@@ -114,7 +115,7 @@ func TestOfficialClientMTLSCommandIdempotencyPoolingAndIdentityReload(t *testing
 			"capabilities", "stats", "metrics", "command-execute", "economy-daily", "economy-balance", "economy-transfer",
 			"economy-history", "economy-reconcile",
 			"counter-read", "counter-write", "sorted-set-read", "sorted-set-write", "hash-read", "hash-write",
-			"set-read", "set-write", "list-read", "list-write",
+			"set-read", "set-write", "list-read", "list-write", "vector-collection-create", "vector-upsert", "vector-get", "vector-delete", "vector-search",
 		}},
 		"nekodb-admin": {Role: nekodbserver.RoleAdmin, Namespaces: []string{"nekotori"}, Operations: []string{
 			"command-register", "economy-adjust", "economy-balance",
@@ -167,6 +168,11 @@ func TestOfficialClientMTLSCommandIdempotencyPoolingAndIdentityReload(t *testing
 		!slices.Contains(capabilities.Operations, "economy-daily") {
 		t.Fatalf("authenticated capability discovery=%+v err=%v", capabilities, err)
 	}
+	for _, operation := range []string{"vector-collection-create", "vector-upsert", "vector-get", "vector-delete", "vector-search"} {
+		if !slices.Contains(capabilities.Operations, operation) {
+			t.Fatalf("capability discovery omitted explicitly granted vector operation %q", operation)
+		}
+	}
 	stats, err := client.StorageStats(ctx, "stats-1")
 	if err != nil || !stats.Ready || stats.MaxWALBytes <= 0 {
 		t.Fatalf("authenticated storage stats=%+v err=%v", stats, err)
@@ -174,6 +180,51 @@ func TestOfficialClientMTLSCommandIdempotencyPoolingAndIdentityReload(t *testing
 	metrics, err := client.RuntimeMetrics(ctx, "metrics-1")
 	if err != nil || metrics.MaxConnections != serverConfig.MaxConnections || metrics.Goroutines < 1 {
 		t.Fatalf("authenticated aggregate metrics=%+v err=%v", metrics, err)
+	}
+
+	const vectorGuild = "111111111111111111"
+	collection, duplicate, _, err := client.CreateVectorCollection(ctx, "nekotori", vectorGuild, "embeddings", 2,
+		"vector-create-1", "vector-create-idem")
+	if err != nil || duplicate || collection.Count != 0 || collection.Dimensions != 2 {
+		t.Fatalf("create vector collection=%+v duplicate=%v err=%v", collection, duplicate, err)
+	}
+	firstVector, duplicate, _, err := client.UpsertVector(ctx, "nekotori", vectorGuild, "embeddings", "doc-a", []float32{1, 0},
+		"vector-upsert-a", "vector-upsert-idem-a")
+	if err != nil || duplicate || firstVector.ID != "doc-a" || len(firstVector.Values) != 2 {
+		t.Fatalf("upsert first vector=%+v duplicate=%v err=%v", firstVector, duplicate, err)
+	}
+	secondVector, duplicate, _, err := client.UpsertVector(ctx, "nekotori", vectorGuild, "embeddings", "doc-b", []float32{0.8, 0.6},
+		"vector-upsert-b", "vector-upsert-idem-b")
+	if err != nil || duplicate || secondVector.ID != "doc-b" {
+		t.Fatalf("upsert second vector=%+v duplicate=%v err=%v", secondVector, duplicate, err)
+	}
+	vectorReplay, duplicate, replayReceipt, err := client.UpsertVector(ctx, "nekotori", vectorGuild, "embeddings", "doc-a", []float32{1, 0},
+		"vector-upsert-a-retry", "vector-upsert-idem-a")
+	if err != nil || !duplicate || vectorReplay.UpdatedAt != firstVector.UpdatedAt || replayReceipt.Sequence == 0 {
+		t.Fatalf("vector idempotency replay=%+v duplicate=%v receipt=%+v err=%v", vectorReplay, duplicate, replayReceipt, err)
+	}
+	if _, _, _, err := client.UpsertVector(ctx, "nekotori", vectorGuild, "embeddings", "doc-a", []float32{0, 1},
+		"vector-upsert-conflict", "vector-upsert-idem-a"); err == nil || !strings.Contains(err.Error(), "IDEMPOTENCY_CONFLICT") {
+		t.Fatalf("conflicting vector replay error=%v", err)
+	}
+	storedVector, err := client.GetVector(ctx, "nekotori", vectorGuild, "embeddings", "doc-a", "vector-get-a")
+	if err != nil || storedVector.UpdatedAt != firstVector.UpdatedAt || storedVector.Values[0] != 1 {
+		t.Fatalf("read vector=%+v err=%v", storedVector, err)
+	}
+	search, err := client.SearchVectors(ctx, "nekotori", vectorGuild, "embeddings", []float32{1, 0}, "cosine", 2, "vector-search-a")
+	if err != nil || len(search) != 2 || search[0].ID != "doc-a" || search[1].ID != "doc-b" || math.Abs(search[1].Score-0.8) > 1e-6 {
+		t.Fatalf("exact cosine search=%+v err=%v", search, err)
+	}
+	if _, err := client.GetVector(ctx, "nekotori", "222222222222222222", "embeddings", "doc-a", "vector-cross-guild"); err == nil || !strings.Contains(err.Error(), "NOT_FOUND") {
+		t.Fatalf("cross-guild vector access error=%v", err)
+	}
+	deleted, duplicate, _, err := client.DeleteVector(ctx, "nekotori", vectorGuild, "embeddings", "doc-b", "vector-delete-b", "vector-delete-idem-b")
+	if err != nil || duplicate || !deleted {
+		t.Fatalf("delete vector deleted=%v duplicate=%v err=%v", deleted, duplicate, err)
+	}
+	deleted, duplicate, _, err = client.DeleteVector(ctx, "nekotori", vectorGuild, "embeddings", "doc-b", "vector-delete-b-retry", "vector-delete-idem-b")
+	if err != nil || !duplicate || !deleted {
+		t.Fatalf("delete replay deleted=%v duplicate=%v err=%v", deleted, duplicate, err)
 	}
 
 	const guildID, senderID, recipientID = "111111111111111111", "222222222222222222", "333333333333333333"

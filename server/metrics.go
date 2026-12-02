@@ -32,7 +32,9 @@ func validEmptyMonitoringRequest(req v1.Request) bool {
 		req.ModmailCursor == "" && req.ModmailDelivery == nil && req.ModmailClaimID == "" && req.ModmailChannelID == "" &&
 		req.ModmailChannelMessageID == "" && req.SuggestionAction == "" && req.SuggestionMessageID == "" && req.SuggestionDelivery == nil &&
 		req.SuggestionClaimID == "" && req.SuggestionDiscordMessageID == "" && req.SocialAction == "" && req.TargetID == "" && req.Reason == "" &&
-		req.DurationMS == 0 && req.PurgeLimit == 0 && len(req.Value) == 0 && req.IdempotencyKey == ""
+		req.DurationMS == 0 && req.PurgeLimit == 0 && len(req.Value) == 0 && req.IdempotencyKey == "" &&
+		req.VectorCollection == "" && req.VectorID == "" && len(req.Vector) == 0 && req.VectorDimensions == 0 &&
+		req.VectorMetric == "" && req.VectorTopK == 0
 }
 
 // RuntimeMetrics returns a process-wide aggregate snapshot without client,

@@ -60,6 +60,11 @@ virtual businesses with atomic founding, rename, daily revenue collection,
 upgrades, and idempotent wallet-ledger updates. Existing single-company records
 remain compatible and are not auto-migrated. See
 [`docs/company-portfolios.md`](docs/company-portfolios.md).
+The internal `vectordb` module stores bounded application-, namespace-, and
+guild-scoped vectors in the existing encrypted WAL store and provides exact
+cosine, dot-product, and L2 top-k search. It adds no external database or
+approximate index; access requires explicit protocol operation grants. See
+[`docs/vector-search.md`](docs/vector-search.md).
 The `economy.prestige.v1` command can reset guild-scoped profile XP after a
 configured level threshold. It increments a durable prestige count atomically
 with the reset and idempotency receipt; career progress and NekoCoins are not

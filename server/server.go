@@ -16,6 +16,7 @@ import (
 	"math/big"
 	"net"
 	"net/url"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -36,6 +37,7 @@ import (
 	"github.com/Reina-Kousaka1/NekoDB/social"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 	"github.com/Reina-Kousaka1/NekoDB/suggestion"
+	"github.com/Reina-Kousaka1/NekoDB/vectordb"
 )
 
 const (
@@ -608,6 +610,17 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			return response
 		}
 		return s.handleCollection(appID, req, response)
+	case "vector-collection-create", "vector-upsert", "vector-get", "vector-delete", "vector-search":
+		if !validVectorRequest(req) {
+			response.Code, response.Message = "INVALID_REQUEST", "vector request is invalid"
+			return response
+		}
+		writeOperation := req.Operation == "vector-collection-create" || req.Operation == "vector-upsert" || req.Operation == "vector-delete"
+		if writeOperation && principal.Role != RoleAdmin && principal.Role != RoleApplication {
+			response.Code, response.Message = "FORBIDDEN", "principal role cannot mutate vectors"
+			return response
+		}
+		return s.handleVector(appID, req, response)
 	case "health":
 		if req.Command != "" || req.TargetApplicationID != "" || req.Namespace != "" || req.Key != "" || req.GuildID != "" || req.UserID != "" || req.RecipientID != "" || req.ItemID != "" || req.Slot != "" || req.PresetAction != "" || req.PresetName != "" || req.Amount != 0 || len(req.Value) != 0 || req.IdempotencyKey != "" {
 			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
@@ -1624,7 +1637,7 @@ func (s *Server) authorized(principal Principal, operation, namespace string) bo
 	if principal.Role == RoleReadOnly || principal.Role == RoleController {
 		return operation == "capabilities" || operation == "health" || operation == "readiness" || operation == "stats" || operation == "metrics" || operation == "get" ||
 			operation == "economy-balance" || operation == "economy-history" || operation == "economy-reconcile" || operation == "sorted-set-read" || operation == "counter-read" ||
-			operation == "hash-read" || operation == "set-read" || operation == "list-read"
+			operation == "hash-read" || operation == "set-read" || operation == "list-read" || operation == "vector-get" || operation == "vector-search"
 	}
 	if principal.Role == RoleApplication || principal.Role == RoleAdmin {
 		return true // operations and namespaces still must be explicitly granted above
@@ -1707,7 +1720,132 @@ var protocolCapabilityOperations = []string{
 	"capabilities", "command-execute", "command-register", "counter-read", "counter-write", "delete", "economy-adjust",
 	"economy-balance", "economy-daily", "economy-history", "economy-reconcile", "economy-transfer", "get", "hash-read",
 	"hash-write", "health", "list-read", "list-write", "metrics", "moderation-automod", "moderation-history", "put",
-	"readiness", "set-read", "set-write", "sorted-set-read", "sorted-set-write", "stats",
+	"readiness", "set-read", "set-write", "sorted-set-read", "sorted-set-write", "stats", "vector-collection-create", "vector-delete",
+	"vector-get", "vector-search", "vector-upsert",
+}
+
+func validVectorRequest(req v1.Request) bool {
+	if !namespacePattern.MatchString(req.Namespace) || !economyIDPattern.MatchString(req.GuildID) {
+		return false
+	}
+	unexpected := req
+	unexpected.Version = 0
+	unexpected.RequestID = ""
+	unexpected.Operation = ""
+	unexpected.Namespace = ""
+	unexpected.GuildID = ""
+	unexpected.VectorCollection = ""
+	unexpected.VectorID = ""
+	unexpected.Vector = nil
+	unexpected.VectorDimensions = 0
+	unexpected.VectorMetric = ""
+	unexpected.VectorTopK = 0
+	unexpected.IdempotencyKey = ""
+	if !reflect.DeepEqual(unexpected, v1.Request{}) {
+		return false
+	}
+	switch req.Operation {
+	case "vector-collection-create":
+		return req.VectorCollection != "" && req.VectorDimensions >= 1 && req.VectorDimensions <= v1.MaxVectorDimensions &&
+			req.IdempotencyKey != "" && req.VectorID == "" && len(req.Vector) == 0 && req.VectorMetric == "" && req.VectorTopK == 0
+	case "vector-upsert":
+		return req.VectorCollection != "" && req.VectorID != "" && len(req.Vector) >= 1 && len(req.Vector) <= v1.MaxVectorDimensions &&
+			req.VectorDimensions == 0 && req.VectorMetric == "" && req.VectorTopK == 0 && req.IdempotencyKey != ""
+	case "vector-get":
+		return req.VectorCollection != "" && req.VectorID != "" && len(req.Vector) == 0 && req.VectorDimensions == 0 &&
+			req.VectorMetric == "" && req.VectorTopK == 0 && req.IdempotencyKey == ""
+	case "vector-delete":
+		return req.VectorCollection != "" && req.VectorID != "" && len(req.Vector) == 0 && req.VectorDimensions == 0 &&
+			req.VectorMetric == "" && req.VectorTopK == 0 && req.IdempotencyKey != ""
+	case "vector-search":
+		return req.VectorCollection != "" && req.VectorID == "" && len(req.Vector) >= 1 && len(req.Vector) <= v1.MaxVectorDimensions &&
+			req.VectorDimensions == 0 && (req.VectorMetric == string(vectordb.CosineSimilarity) || req.VectorMetric == string(vectordb.DotProduct) || req.VectorMetric == string(vectordb.L2Distance)) &&
+			req.VectorTopK >= 1 && req.VectorTopK <= v1.MaxVectorTopK && req.IdempotencyKey == ""
+	default:
+		return false
+	}
+}
+
+func (s *Server) handleVector(appID string, req v1.Request, response v1.Response) v1.Response {
+	engine, err := vectordb.New(s.store, appID, req.Namespace)
+	if err != nil {
+		response.Code, response.Message = "INVALID_REQUEST", "vector scope is invalid"
+		return response
+	}
+	setReceipt := func(receipt storage.Receipt) {
+		response.Duplicate = receipt.Duplicate
+		response.Receipt = &v1.Receipt{Sequence: receipt.Sequence, Digest: receipt.Digest}
+	}
+	mapError := func(operationErr error) v1.Response {
+		switch {
+		case errors.Is(operationErr, vectordb.ErrInvalidRequest), errors.Is(operationErr, vectordb.ErrInvalidVector):
+			response.Code, response.Message = "INVALID_REQUEST", "vector request is invalid"
+		case errors.Is(operationErr, vectordb.ErrDimensionMismatch):
+			response.Code, response.Message = "DIMENSION_MISMATCH", "vector dimensions do not match the collection"
+		case errors.Is(operationErr, vectordb.ErrNotFound):
+			response.Code, response.Message = "NOT_FOUND", "vector collection or record was not found"
+		case errors.Is(operationErr, vectordb.ErrCollectionExists):
+			response.Code, response.Message = "CONFLICT", "vector collection already exists"
+		case errors.Is(operationErr, vectordb.ErrLimit), errors.Is(operationErr, storage.ErrLimit):
+			response.Code, response.Message = "LIMIT_REACHED", "vector storage limit reached"
+		case errors.Is(operationErr, storage.ErrIdempotencyConflict):
+			response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "idempotency key was reused with a different vector operation"
+		case errors.Is(operationErr, storage.ErrOutcomeUnknown):
+			response.Code, response.Message = "COMMIT_UNKNOWN", "commit outcome is unknown; query the record before retrying with the same idempotency key"
+		case errors.Is(operationErr, storage.ErrTransactionConflict):
+			response.Code, response.Message = "TRANSACTION_CONFLICT", "concurrent vector update detected; retry with the same idempotency key"
+		case errors.Is(operationErr, vectordb.ErrCorrupt), errors.Is(operationErr, storage.ErrCorrupt):
+			response.Code, response.Message = "CORRUPT", "vector data failed integrity verification"
+		default:
+			response.Code, response.Message = "UNAVAILABLE", "vector operation is unavailable"
+		}
+		return response
+	}
+	switch req.Operation {
+	case "vector-collection-create":
+		collection, receipt, createErr := engine.CreateCollection(req.GuildID, req.VectorCollection, req.VectorDimensions, req.IdempotencyKey)
+		if createErr != nil {
+			return mapError(createErr)
+		}
+		response.VectorCollection = &v1.VectorCollection{Name: collection.Name, GuildID: collection.GuildID,
+			Dimensions: collection.Dimensions, Count: collection.Count}
+		setReceipt(receipt)
+	case "vector-upsert":
+		record, receipt, upsertErr := engine.Upsert(req.GuildID, req.VectorCollection, req.VectorID, req.Vector, req.IdempotencyKey)
+		if upsertErr != nil {
+			return mapError(upsertErr)
+		}
+		response.VectorRecord = &v1.VectorRecord{ID: record.ID, Values: record.Values, UpdatedAt: record.UpdatedAt}
+		setReceipt(receipt)
+	case "vector-get":
+		record, found, getErr := engine.Get(req.GuildID, req.VectorCollection, req.VectorID)
+		if getErr != nil {
+			return mapError(getErr)
+		}
+		if !found {
+			response.Code, response.Message = "NOT_FOUND", "vector record was not found"
+			return response
+		}
+		response.VectorRecord = &v1.VectorRecord{ID: record.ID, Values: record.Values, UpdatedAt: record.UpdatedAt}
+	case "vector-delete":
+		deleted, receipt, deleteErr := engine.Delete(req.GuildID, req.VectorCollection, req.VectorID, req.IdempotencyKey)
+		if deleteErr != nil {
+			return mapError(deleteErr)
+		}
+		response.Found = deleted
+		setReceipt(receipt)
+	case "vector-search":
+		results, searchErr := engine.Search(req.GuildID, req.VectorCollection, req.Vector, vectordb.Metric(req.VectorMetric), req.VectorTopK)
+		if searchErr != nil {
+			return mapError(searchErr)
+		}
+		response.VectorResults = make([]v1.VectorResult, len(results))
+		for i, result := range results {
+			response.VectorResults[i] = v1.VectorResult{ID: result.ID, Score: result.Score}
+		}
+	}
+	response.OK = true
+	return response
 }
 
 func (s *Server) capabilities(principal Principal) []string {
