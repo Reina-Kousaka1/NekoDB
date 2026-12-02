@@ -119,15 +119,16 @@ returns the stored rewards without consuming inventory again; reuse of the
 same key with a different quantity is rejected. No wallet coins are created
 or debited by this operation.
 
-The `economy.fishing.v1` and `economy.mining.v1` command kinds accept between
+The `economy.fishing.v1`, `economy.mining.v1`, and `economy.crime.v1` command kinds accept between
 1 and 32 configured outcomes. Each outcome has a unique bounded ID, a safe
-display name, a positive integer Ribbon amount, and a positive relative weight;
+display name, a positive integer NekoCoin amount, and a positive relative weight;
 the total weight is at most 65,535. NekoDB selects an outcome with
 `crypto/rand`, then atomically commits the selected outcome, wallet credit,
 rolling per-kind cooldown, history, and idempotency receipt. A retry returns
 the original committed outcome even if the command definition is later
-updated. The two activities have independent cooldowns. They are virtual
-rewards only and have no real-money conversion.
+updated. These activities have independent cooldowns. `economy.crime.v1` is a
+virtual, configured random reward: it does not target or debit another member
+and has no penalty outcome. It has no real-money conversion.
 
 Sorted-set operations derive their persistent identity from the authenticated
 application certificate, authorized namespace, guild ID, and set key. Clients

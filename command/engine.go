@@ -40,6 +40,8 @@ const (
 	KindFishing = "economy.fishing.v1"
 	// KindMining identifies the compiled weighted mining-reward operation.
 	KindMining = "economy.mining.v1"
+	// KindCrime identifies a weighted, virtual NekoCoin crime reward.
+	KindCrime = "economy.crime.v1"
 	// KindSlots identifies the compiled, wager-backed slots operation.
 	KindSlots = "economy.slots.v1"
 	// KindOpenCrates identifies an atomic inventory crate-opening operation.
@@ -392,7 +394,7 @@ func ValidateDefinition(definition Definition) error {
 	if definition.Kind != KindPersonaResponse && len(definition.ResponseVariants) != 0 {
 		return ErrInvalid
 	}
-	if definition.Kind != KindFishing && definition.Kind != KindMining && len(definition.RewardOutcomes) != 0 {
+	if definition.Kind != KindFishing && definition.Kind != KindMining && definition.Kind != KindCrime && len(definition.RewardOutcomes) != 0 {
 		return ErrInvalid
 	}
 	if definition.Kind != KindSlots && (definition.MaxBet != 0 || len(definition.SlotSymbols) != 0) {
@@ -412,7 +414,7 @@ func ValidateDefinition(definition Definition) error {
 			definition.CooldownMS > int64((365*24*time.Hour)/time.Millisecond) {
 			return ErrInvalid
 		}
-	case KindFishing, KindMining:
+	case KindFishing, KindMining, KindCrime:
 		if definition.DailyReward != 0 || definition.RewardAmount != 0 || len(definition.Products) != 0 || definition.CooldownMS < 1 ||
 			definition.CooldownMS > int64((365*24*time.Hour)/time.Millisecond) || len(definition.RewardOutcomes) == 0 || len(definition.RewardOutcomes) > 32 {
 			return ErrInvalid
@@ -1711,14 +1713,11 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		result.DefinitionVersion = reward.DefinitionVersion
 		result.Duplicate, result.Reward = reward.Duplicate, &reward
-	case KindFishing, KindMining:
+	case KindFishing, KindMining, KindCrime:
 		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.IdempotencyKey == "" {
 			return Result{}, ErrInvalid
 		}
-		rewardKind := "fishing"
-		if definition.Kind == KindMining {
-			rewardKind = "mining"
-		}
+		rewardKind := strings.TrimSuffix(strings.TrimPrefix(definition.Kind, "economy."), ".v1")
 		reward, err := economyEngine.ClaimReward(rewardKind, invocation.GuildID, invocation.UserID, invocation.IdempotencyKey,
 			economy.RewardConfig{Cooldown: time.Duration(definition.CooldownMS) * time.Millisecond,
 				DefinitionVersion: definition.Version, SelectOutcome: func() (int64, string, string, error) {

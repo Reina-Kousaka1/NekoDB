@@ -317,6 +317,33 @@ func TestWeightedEconomyGamesPersistOutcomeAndEnforceGuildScopedCooldowns(t *tes
 	if err != nil || recovered.Reward == nil || !recovered.Duplicate || recovered.Reward.OutcomeID != "rare-catch" || recovered.Reward.Amount != 20 {
 		t.Fatalf("recovered replay=%+v err=%v", recovered, err)
 	}
+	crime := Definition{Name: "crime", Version: 1, Kind: KindCrime, Enabled: true, CooldownMS: 60_000,
+		RewardOutcomes: []RewardOutcome{{ID: "clean-getaway", Name: "Clean Getaway", Amount: 35, Weight: 3},
+			{ID: "small-score", Name: "Small Score", Amount: 10, Weight: 2}}}
+	if _, err := recoveredEngine.PutDefinition("nekotori", "economy", crime); err != nil {
+		t.Fatal(err)
+	}
+	crimeInvocation := Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "crime", GuildID: "crime-guild",
+		UserID: "member-1", IdempotencyKey: "crime-1"}
+	recoveredEngine.randomBelow = func(limit uint32) (uint32, error) {
+		if limit != 5 {
+			return 0, ErrInvalid
+		}
+		return 0, nil
+	}
+	crimeResult, err := recoveredEngine.Execute(crimeInvocation)
+	if err != nil || crimeResult.Reward == nil || crimeResult.Reward.Kind != "crime" || crimeResult.Reward.Amount != 35 ||
+		crimeResult.Reward.Balance != 35 || crimeResult.Reward.OutcomeID != "clean-getaway" {
+		t.Fatalf("crime result=%+v err=%v", crimeResult, err)
+	}
+	crimeReplay, err := recoveredEngine.Execute(crimeInvocation)
+	if err != nil || !crimeReplay.Duplicate || crimeReplay.Reward == nil || crimeReplay.Reward.Amount != 35 {
+		t.Fatalf("crime replay=%+v err=%v", crimeReplay, err)
+	}
+	crimeInvocation.IdempotencyKey = "crime-cooldown"
+	if _, err := recoveredEngine.Execute(crimeInvocation); !errors.Is(err, economy.ErrCooldown) {
+		t.Fatalf("crime cooldown error=%v", err)
+	}
 }
 
 func TestSlotsCommandCommitsWagerOutcomeAndReplaysAcrossDefinitionChanges(t *testing.T) {
