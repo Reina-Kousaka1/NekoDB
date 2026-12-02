@@ -342,7 +342,8 @@ func TestCompanyCommandFieldsRoundTrip(t *testing.T) {
 	}
 	response := Response{Version: Version, RequestID: request.RequestID, OK: true, CommandResult: &CommandResult{
 		Name: "firma", Kind: "economy.company.v1", Company: &CompanyResult{Action: "found", GuildID: request.GuildID,
-			OwnerID: request.UserID, Name: "Moonlight Tea", FoundingCost: 250, Balance: 750,
+			OwnerID: request.UserID, Name: "Moonlight Tea", FoundingCost: 250, Balance: 750, DailyRevenue: 40,
+			Level: 1, UpgradeCost: 500, NextUpgradeCost: 600,
 			FoundedAt: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC), NextCollectionAt: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC), DefinitionVersion: 1}}}
 	frame.Reset()
 	if err := WriteResponse(&frame, response); err != nil {
@@ -350,7 +351,9 @@ func TestCompanyCommandFieldsRoundTrip(t *testing.T) {
 	}
 	decodedResponse, err := ReadResponse(&frame)
 	if err != nil || decodedResponse.CommandResult == nil || decodedResponse.CommandResult.Company == nil ||
-		decodedResponse.CommandResult.Company.Name != "Moonlight Tea" || decodedResponse.CommandResult.Company.Balance != 750 {
+		decodedResponse.CommandResult.Company.Name != "Moonlight Tea" || decodedResponse.CommandResult.Company.Balance != 750 ||
+		decodedResponse.CommandResult.Company.DailyRevenue != 40 || decodedResponse.CommandResult.Company.Level != 1 ||
+		decodedResponse.CommandResult.Company.UpgradeCost != 500 || decodedResponse.CommandResult.Company.NextUpgradeCost != 600 {
 		t.Fatalf("company response=%+v err=%v", decodedResponse.CommandResult, err)
 	}
 	request.Operation = "health"

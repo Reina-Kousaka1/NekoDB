@@ -736,6 +736,21 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		companyReplay.CommandResult.Company == nil || companyReplay.CommandResult.Company.Balance != 62 {
 		t.Fatalf("company collection replay over mTLS response=%+v err=%v", companyReplay, err)
 	}
+	companyUpgrade, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "company-upgrade-1", Operation: "command-execute",
+		Command: "firma", Namespace: "test", GuildID: "upgrade-guild", UserID: "upgrade-user",
+		CompanyAction: "upgrade", IdempotencyKey: "company-upgrade-key"})
+	if err != nil || !companyUpgrade.OK || companyUpgrade.CommandResult == nil || companyUpgrade.CommandResult.Company == nil ||
+		companyUpgrade.CommandResult.Company.Level != 1 || companyUpgrade.CommandResult.Company.DailyRevenue != 12 ||
+		companyUpgrade.CommandResult.Company.UpgradeCost != 10 || companyUpgrade.CommandResult.Company.Balance != 52 {
+		t.Fatalf("company upgrade over mTLS response=%+v err=%v", companyUpgrade, err)
+	}
+	companyUpgradeReplay, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "company-upgrade-retry", Operation: "command-execute",
+		Command: "firma", Namespace: "test", GuildID: "upgrade-guild", UserID: "upgrade-user",
+		CompanyAction: "upgrade", IdempotencyKey: "company-upgrade-key"})
+	if err != nil || !companyUpgradeReplay.OK || companyUpgradeReplay.CommandResult == nil || !companyUpgradeReplay.CommandResult.Duplicate ||
+		companyUpgradeReplay.CommandResult.Company == nil || companyUpgradeReplay.CommandResult.Company.Balance != 52 {
+		t.Fatalf("company upgrade replay over mTLS response=%+v err=%v", companyUpgradeReplay, err)
+	}
 	if _, err := db.ExecuteCommand(ctx, "test", "daily", "guild-command", "stock-user", "", 0,
 		"stock-user-fund", "stock-user-fund"); err != nil {
 		t.Fatalf("fund stock integration user: %v", err)
