@@ -767,6 +767,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		duplicate, err := s.commands.PutDefinition(req.TargetApplicationID, req.Namespace, command.Definition{
 			Name: definition.Name, Version: definition.Version, Kind: definition.Kind, Enabled: definition.Enabled,
 			DailyReward: definition.DailyReward, RewardAmount: definition.RewardAmount, CooldownMS: definition.CooldownMS,
+			MaxBet: definition.MaxBet, SlotSymbols: commandSlotSymbols(definition.SlotSymbols),
 			Products: commandProducts(definition.Products), Rotation: commandRotation(definition.Rotation),
 			CalendarCommand: definition.CalendarCommand, Calendar: commandCalendar(definition.Calendar),
 			Transformations: commandTransformations(definition.Transformations), ResponseVariants: commandPersonaResponseVariants(definition.ResponseVariants),
@@ -962,6 +963,12 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				UserID: result.Reward.UserID, Amount: result.Reward.Amount, OutcomeID: result.Reward.OutcomeID,
 				OutcomeName: result.Reward.OutcomeName, Balance: result.Reward.Balance,
 				ClaimedAt: result.Reward.ClaimedAt, DefinitionVersion: result.Reward.DefinitionVersion}
+		}
+		if result.Slots != nil {
+			item := result.Slots
+			response.CommandResult.Slots = &v1.SlotsResult{GuildID: item.GuildID, UserID: item.UserID, Bet: item.Bet,
+				Payout: item.Payout, Net: item.Net, Balance: item.Balance, Symbols: item.Symbols,
+				PlayedAt: item.PlayedAt, DefinitionVersion: item.DefinitionVersion}
 		}
 		if result.Profile != nil {
 			response.CommandResult.Profile = &v1.ProfileResult{GuildID: result.Profile.GuildID, UserID: result.Profile.UserID,
@@ -2006,6 +2013,17 @@ func commandTransformations(values []v1.TransformationVariant) []command.Transfo
 	result := make([]command.TransformationVariant, len(values))
 	for i, value := range values {
 		result[i] = command.TransformationVariant{ID: value.ID, Name: value.Name, Ears: value.Ears, Tail: value.Tail, Outfit: value.Outfit}
+	}
+	return result
+}
+
+func commandSlotSymbols(values []v1.SlotSymbol) []economy.SlotSymbol {
+	if len(values) == 0 {
+		return nil
+	}
+	result := make([]economy.SlotSymbol, len(values))
+	for i, value := range values {
+		result[i] = economy.SlotSymbol{ID: value.ID, Name: value.Name, Weight: value.Weight, PayoutMultiplier: value.PayoutMultiplier}
 	}
 	return result
 }

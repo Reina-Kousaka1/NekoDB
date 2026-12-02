@@ -34,6 +34,9 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 			RewardOutcomes: []RewardOutcome{{ID: "common-catch", Name: "Silver Minnow", Amount: 3, Weight: 8}, {ID: "rare-catch", Name: "Moon Carp", Amount: 20, Weight: 1}}},
 		{Name: "mining", Version: 1, Kind: KindMining, Enabled: true, CooldownMS: 60000,
 			RewardOutcomes: []RewardOutcome{{ID: "copper", Name: "Copper Ore", Amount: 5, Weight: 1}}},
+		{Name: "slots", Version: 1, Kind: KindSlots, Enabled: true, CooldownMS: 60000, MaxBet: 100,
+			SlotSymbols: []economy.SlotSymbol{{ID: "crown", Name: "Golden Crown", Weight: 2, PayoutMultiplier: 20000},
+				{ID: "moon", Name: "Moon", Weight: 3}, {ID: "bell", Name: "Silver Bell", Weight: 4}}},
 		{Name: "balance", Version: 1, Kind: KindBalance, Enabled: true},
 		{Name: "profile", Version: 1, Kind: KindProfile, Enabled: true},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "tea-cup", Name: "Tea Cup", Price: 25}}},
@@ -86,6 +89,14 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 			RewardOutcomes: []RewardOutcome{{ID: "zero-weight", Name: "Copper", Amount: 1, Weight: 0}}},
 		{Name: "mining", Version: 1, Kind: KindMining, Enabled: true, CooldownMS: 1000,
 			RewardOutcomes: []RewardOutcome{{ID: "too-heavy-a", Name: "Silver", Amount: 1, Weight: 65_535}, {ID: "too-heavy-b", Name: "Gold", Amount: 2, Weight: 1}}},
+		{Name: "slots", Version: 1, Kind: KindSlots, Enabled: true, CooldownMS: 60000,
+			SlotSymbols: []economy.SlotSymbol{{ID: "crown", Name: "Crown", Weight: 1, PayoutMultiplier: 10000}}},
+		{Name: "slots", Version: 1, Kind: KindSlots, Enabled: true, CooldownMS: 60000, MaxBet: 100,
+			SlotSymbols: []economy.SlotSymbol{{ID: "crown", Name: "@everyone", Weight: 1, PayoutMultiplier: 10000},
+				{ID: "moon", Name: "Moon", Weight: 1}, {ID: "bell", Name: "Bell", Weight: 1}}},
+		{Name: "slots", Version: 1, Kind: KindSlots, Enabled: true, CooldownMS: 60000, MaxBet: 100,
+			SlotSymbols: []economy.SlotSymbol{{ID: "crown", Name: "Crown", Weight: 65_535, PayoutMultiplier: 10000},
+				{ID: "moon", Name: "Moon", Weight: 1}, {ID: "bell", Name: "Bell", Weight: 1}}},
 		{Name: "balance", Version: 1, Kind: KindBalance, Enabled: true,
 			RewardOutcomes: []RewardOutcome{{ID: "unexpected", Name: "Unexpected", Amount: 1, Weight: 1}}},
 		{Name: "experience", Version: 1, Kind: KindExperience, Enabled: true, RewardAmount: 0, CooldownMS: 60000},
@@ -305,6 +316,69 @@ func TestWeightedEconomyGamesPersistOutcomeAndEnforceGuildScopedCooldowns(t *tes
 	recovered, err := recoveredEngine.Execute(fishClaim)
 	if err != nil || recovered.Reward == nil || !recovered.Duplicate || recovered.Reward.OutcomeID != "rare-catch" || recovered.Reward.Amount != 20 {
 		t.Fatalf("recovered replay=%+v err=%v", recovered, err)
+	}
+}
+
+func TestSlotsCommandCommitsWagerOutcomeAndReplaysAcrossDefinitionChanges(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "slots-command.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	engine.now = func() time.Time { return now }
+	daily := Definition{Name: "daily", Version: 1, Kind: KindDaily, Enabled: true, DailyReward: 100, CooldownMS: 86_400_000}
+	if _, err := engine.PutDefinition("nekotori", "economy", daily); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "daily",
+		GuildID: "guild", UserID: "user", IdempotencyKey: "daily-seed"}); err != nil {
+		t.Fatal(err)
+	}
+	slots := Definition{Name: "slots", Version: 1, Kind: KindSlots, Enabled: true, CooldownMS: 60_000, MaxBet: 50,
+		SlotSymbols: []economy.SlotSymbol{{ID: "crown", Name: "Golden Crown", Weight: 1, PayoutMultiplier: 20_000},
+			{ID: "moon", Name: "Moon", Weight: 2}, {ID: "bell", Name: "Silver Bell", Weight: 3}}}
+	if _, err := engine.PutDefinition("nekotori", "economy", slots); err != nil {
+		t.Fatal(err)
+	}
+	draws := 0
+	engine.randomBelow = func(limit uint32) (uint32, error) {
+		draws++
+		if limit == 0 {
+			return 0, ErrInvalid
+		}
+		return 0, nil
+	}
+	invocation := Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "slots", GuildID: "guild", UserID: "user",
+		Amount: 10, IdempotencyKey: "spin-1"}
+	first, err := engine.Execute(invocation)
+	if err != nil || first.Slots == nil || first.Slots.Bet != 10 || first.Slots.Payout != 20 || first.Slots.Net != 10 ||
+		first.Slots.Balance != 110 || first.Slots.Symbols != [3]string{"crown", "crown", "crown"} || first.Duplicate {
+		t.Fatalf("initial slots result=%+v err=%v", first, err)
+	}
+	updated := slots
+	updated.Version = 2
+	updated.SlotSymbols = []economy.SlotSymbol{{ID: "star", Name: "Star", Weight: 1, PayoutMultiplier: 10_000},
+		{ID: "moon", Name: "Moon", Weight: 1}, {ID: "bell", Name: "Bell", Weight: 1}}
+	if _, err := engine.PutDefinition("nekotori", "economy", updated); err != nil {
+		t.Fatal(err)
+	}
+	engine.randomBelow = func(uint32) (uint32, error) { return 0, errors.New("synthetic entropy failure") }
+	replay, err := engine.Execute(invocation)
+	if err != nil || replay.Slots == nil || !replay.Duplicate || replay.DefinitionVersion != 1 ||
+		replay.Slots.Payout != first.Slots.Payout || replay.Slots.Balance != first.Slots.Balance || draws != 3 {
+		t.Fatalf("slots replay=%+v draws=%d err=%v", replay, draws, err)
+	}
+	blocked := invocation
+	blocked.IdempotencyKey = "spin-cooldown"
+	if _, err := engine.Execute(blocked); !errors.Is(err, economy.ErrCooldown) {
+		t.Fatalf("slot cooldown error=%v", err)
+	}
+	tooLarge := invocation
+	tooLarge.IdempotencyKey, tooLarge.Amount = "spin-too-large", 51
+	if _, err := engine.Execute(tooLarge); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("over-limit wager error=%v", err)
 	}
 }
 

@@ -156,6 +156,35 @@ func TestCommandDefinitionRoundTripsCatalogRotation(t *testing.T) {
 	}
 }
 
+func TestSlotsDefinitionAndResultRoundTrip(t *testing.T) {
+	definition := CommandDefinition{Name: "slots", Version: 3, Kind: "economy.slots.v1", Enabled: true,
+		CooldownMS: 60_000, MaxBet: 250, SlotSymbols: []SlotSymbol{{ID: "moon", Name: "Moon", Weight: 2, PayoutMultiplier: 20_000},
+			{ID: "star", Name: "Star", Weight: 3, PayoutMultiplier: 10_000}, {ID: "bell", Name: "Bell", Weight: 1}}}
+	encoded, err := json.Marshal(definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded CommandDefinition
+	if err := json.Unmarshal(encoded, &decoded); err != nil || decoded.MaxBet != definition.MaxBet ||
+		len(decoded.SlotSymbols) != 3 || decoded.SlotSymbols[0] != definition.SlotSymbols[0] {
+		t.Fatalf("slots definition round trip=%+v err=%v", decoded, err)
+	}
+	response := Response{Version: Version, RequestID: "slots-result", OK: true, CommandResult: &CommandResult{
+		Name: "slots", DefinitionVersion: 3, Kind: "economy.slots.v1", Duplicate: true,
+		Slots: &SlotsResult{GuildID: "123456789012345678", UserID: "223456789012345678", Bet: 25, Payout: 50, Net: 25,
+			Balance: 75, Symbols: [3]string{"moon", "moon", "moon"}, PlayedAt: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC), DefinitionVersion: 3}}}
+	frame := bytes.Buffer{}
+	if err := WriteResponse(&frame, response); err != nil {
+		t.Fatal(err)
+	}
+	decodedResponse, err := ReadResponse(&frame)
+	if err != nil || decodedResponse.CommandResult == nil || decodedResponse.CommandResult.Slots == nil ||
+		!decodedResponse.CommandResult.Duplicate || decodedResponse.CommandResult.Slots.Payout != 50 ||
+		decodedResponse.CommandResult.Slots.Symbols != [3]string{"moon", "moon", "moon"} {
+		t.Fatalf("slots response round trip=%+v err=%v", decodedResponse.CommandResult, err)
+	}
+}
+
 func TestBankCommandFieldsRoundTrip(t *testing.T) {
 	request := Request{Version: Version, RequestID: "bank-request", Operation: "command-execute",
 		Command: "bank", Namespace: "nekotori", GuildID: "guild-1", UserID: "user-1",

@@ -40,6 +40,8 @@ const (
 	KindFishing = "economy.fishing.v1"
 	// KindMining identifies the compiled weighted mining-reward operation.
 	KindMining = "economy.mining.v1"
+	// KindSlots identifies the compiled, wager-backed slots operation.
+	KindSlots = "economy.slots.v1"
 	// KindBalance identifies the compiled balance-read operation.
 	KindBalance = "economy.balance.v1"
 	// KindProfile identifies the compiled guild-scoped economy profile read.
@@ -124,6 +126,8 @@ type Definition struct {
 	Transformations        []TransformationVariant  `json:"transformations,omitempty"`
 	ResponseVariants       []PersonaResponseVariant `json:"response_variants,omitempty"`
 	RewardOutcomes         []RewardOutcome          `json:"reward_outcomes,omitempty"`
+	MaxBet                 int64                    `json:"max_bet,omitempty"`
+	SlotSymbols            []economy.SlotSymbol     `json:"slot_symbols,omitempty"`
 	CareerSwitchCooldownMS int64                    `json:"career_switch_cooldown_ms,omitempty"`
 	Careers                []CareerTrack            `json:"careers,omitempty"`
 	TranscriptRetentionMS  int64                    `json:"transcript_retention_ms,omitempty"`
@@ -282,6 +286,7 @@ type Result struct {
 	Transfer             *economy.TransferResult       `json:"transfer,omitempty"`
 	Bank                 *economy.BankResult           `json:"bank,omitempty"`
 	Reward               *economy.RewardResult         `json:"reward,omitempty"`
+	Slots                *economy.SlotsResult          `json:"slots,omitempty"`
 	Profile              *economy.Profile              `json:"profile,omitempty"`
 	Purchase             *economy.PurchaseResult       `json:"purchase,omitempty"`
 	MarketListings       []economy.MarketListing       `json:"market_listings,omitempty"`
@@ -384,6 +389,9 @@ func ValidateDefinition(definition Definition) error {
 	if definition.Kind != KindFishing && definition.Kind != KindMining && len(definition.RewardOutcomes) != 0 {
 		return ErrInvalid
 	}
+	if definition.Kind != KindSlots && (definition.MaxBet != 0 || len(definition.SlotSymbols) != 0) {
+		return ErrInvalid
+	}
 	switch definition.Kind {
 	case KindDaily:
 		if definition.DailyReward <= 0 || definition.RewardAmount != 0 || len(definition.Products) != 0 || definition.CooldownMS < 1 ||
@@ -414,6 +422,16 @@ func ValidateDefinition(definition Definition) error {
 			if totalWeight > 65_535 {
 				return ErrInvalid
 			}
+		}
+	case KindSlots:
+		if definition.DailyReward != 0 || definition.RewardAmount != 0 || len(definition.Products) != 0 || len(definition.RewardOutcomes) != 0 ||
+			definition.CooldownMS < int64(time.Second/time.Millisecond) || definition.CooldownMS > int64((365*24*time.Hour)/time.Millisecond) {
+			return ErrInvalid
+		}
+		if economy.ValidateSlotsConfig(economy.SlotsConfig{MaxBet: definition.MaxBet,
+			Cooldown: time.Duration(definition.CooldownMS) * time.Millisecond, DefinitionVersion: definition.Version,
+			Symbols: definition.SlotSymbols, SelectSymbols: func() ([3]string, error) { return [3]string{}, nil }}) != nil {
+			return ErrInvalid
 		}
 	case KindExperience:
 		if definition.DailyReward != 0 || definition.RewardAmount <= 0 || len(definition.Products) != 0 || definition.CooldownMS < int64(time.Minute/time.Millisecond) ||
@@ -716,6 +734,34 @@ func selectRewardOutcome(engine *Engine, outcomes []RewardOutcome) (RewardOutcom
 		selection -= weight
 	}
 	return RewardOutcome{}, ErrInvalid
+}
+
+func selectSlotsSymbols(engine *Engine, symbols []economy.SlotSymbol) ([3]string, error) {
+	var selected [3]string
+	var total uint32
+	for _, symbol := range symbols {
+		total += uint32(symbol.Weight)
+	}
+	if total == 0 || engine == nil || engine.randomBelow == nil {
+		return selected, ErrInvalid
+	}
+	for reel := range selected {
+		value, err := engine.randomBelow(total)
+		if err != nil {
+			return [3]string{}, err
+		}
+		for _, symbol := range symbols {
+			if value < uint32(symbol.Weight) {
+				selected[reel] = symbol.ID
+				break
+			}
+			value -= uint32(symbol.Weight)
+		}
+		if selected[reel] == "" {
+			return [3]string{}, ErrInvalid
+		}
+	}
+	return selected, nil
 }
 
 func validNailEnum(value string, allowed ...string) bool {
@@ -1635,6 +1681,20 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		result.DefinitionVersion = reward.DefinitionVersion
 		result.Duplicate, result.Reward = reward.Duplicate, &reward
+	case KindSlots:
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.BankAction != "" ||
+			invocation.PurchaseReference != "" || invocation.Amount < 1 || invocation.Amount > definition.MaxBet || invocation.IdempotencyKey == "" {
+			return Result{}, ErrInvalid
+		}
+		spin, err := economyEngine.PlaySlots(invocation.GuildID, invocation.UserID, invocation.IdempotencyKey, invocation.Amount,
+			economy.SlotsConfig{MaxBet: definition.MaxBet, Cooldown: time.Duration(definition.CooldownMS) * time.Millisecond,
+				DefinitionVersion: definition.Version, Symbols: definition.SlotSymbols,
+				SelectSymbols: func() ([3]string, error) { return selectSlotsSymbols(e, definition.SlotSymbols) }})
+		if err != nil {
+			return Result{}, err
+		}
+		result.DefinitionVersion = spin.DefinitionVersion
+		result.Duplicate, result.Slots = spin.Duplicate, &spin
 	case KindSocial:
 		if invocation.ItemID != "" || invocation.Amount != 0 || invocation.BankAction != "" || invocation.PurchaseReference != "" ||
 			invocation.TransformationAction != "" || invocation.ModerationAction != "" || invocation.ModmailAction != "" ||

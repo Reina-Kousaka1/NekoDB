@@ -488,6 +488,9 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		RewardAmount: 500, CooldownMS: int64(7 * 24 * time.Hour / time.Millisecond)}
 	workDefinition := v1.CommandDefinition{Name: "work", Version: 1, Kind: "economy.work.v1", Enabled: true,
 		RewardAmount: 25, CooldownMS: int64(time.Hour / time.Millisecond)}
+	slotsDefinition := v1.CommandDefinition{Name: "slots", Version: 1, Kind: "economy.slots.v1", Enabled: true,
+		CooldownMS: 1_000, MaxBet: 50, SlotSymbols: []v1.SlotSymbol{{ID: "moon", Name: "Moon", Weight: 1, PayoutMultiplier: 20_000},
+			{ID: "star", Name: "Star", Weight: 1, PayoutMultiplier: 10_000}, {ID: "bell", Name: "Bell", Weight: 1}}}
 	experienceDefinition := v1.CommandDefinition{Name: "experience", Version: 1, Kind: "economy.experience.v1", Enabled: true,
 		RewardAmount: 10, CooldownMS: int64(time.Minute / time.Millisecond)}
 	purchaseDefinition := v1.CommandDefinition{Name: "buy", Version: 1, Kind: "economy.purchase.v1", Enabled: true,
@@ -660,7 +663,7 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", transferDefinition); err != nil {
 		t.Fatal(err)
 	}
-	for _, definition := range []v1.CommandDefinition{weeklyDefinition, workDefinition, experienceDefinition} {
+	for _, definition := range []v1.CommandDefinition{weeklyDefinition, workDefinition, experienceDefinition, slotsDefinition} {
 		if _, err := admin.RegisterCommand(ctx, "nekotori", "test", definition); err != nil {
 			t.Fatalf("register %s: %v", definition.Name, err)
 		}
@@ -741,6 +744,22 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		"work-command-1", "work-command-1")
 	if err != nil || work.Reward == nil || work.Reward.Amount != 25 || work.Reward.Balance != 525 {
 		t.Fatalf("independent work command=%+v err=%v", work, err)
+	}
+	if _, err := db.ExecuteCommand(ctx, "test", "daily", "guild-command", "slots-user", "", 0,
+		"slots-user-fund", "slots-user-fund"); err != nil {
+		t.Fatalf("fund slots test wallet: %v", err)
+	}
+	slots, err := db.ExecuteCommand(ctx, "test", "slots", "guild-command", "slots-user", "", 25,
+		"slots-command-1", "slots-command-1")
+	if err != nil || slots.Slots == nil || slots.Slots.Bet != 25 || slots.Slots.Balance < 125 || slots.Slots.Balance > 175 ||
+		slots.Slots.GuildID != "guild-command" || slots.Slots.UserID != "slots-user" || slots.DefinitionVersion != 1 {
+		t.Fatalf("slots command=%+v err=%v", slots, err)
+	}
+	slotsReplay, err := db.ExecuteCommand(ctx, "test", "slots", "guild-command", "slots-user", "", 25,
+		"slots-command-replay", "slots-command-1")
+	if err != nil || !slotsReplay.Duplicate || slotsReplay.Slots == nil || slotsReplay.Slots.Balance != slots.Slots.Balance ||
+		slotsReplay.Slots.Symbols != slots.Slots.Symbols {
+		t.Fatalf("slots replay=%+v err=%v", slotsReplay, err)
 	}
 	catalog, err := db.ExecuteCatalog(ctx, "test", "buy", "guild-command", "user-command", "catalog-read-1")
 	if err != nil || len(catalog) != 4 || catalog[0].ID != "dynamic-cup" || catalog[0].Price != 10 ||

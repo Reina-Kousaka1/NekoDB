@@ -98,6 +98,16 @@ reject insufficient funds and overflow, and cannot cross guild boundaries.
 Replaying a transfer with the same idempotency key returns the original result;
 reusing that key for a different transfer is rejected.
 
+The `economy.slots.v1` command kind configures a bounded three-reel Neko Coins
+game using `max_bet`, `cooldown_ms`, and weighted `slot_symbols`. Each symbol
+has an operator-defined gross payout multiplier in basis points; only three
+matching symbols pay, and non-matches lose the wager. A spin atomically debits
+the wager, credits any gross payout, writes its wallet ledger entry, records
+the result and cooldown, and stores an idempotency receipt. An exact replay
+returns the original symbols and balance without generating a new spin;
+reusing the key with a different wager is rejected. This operation has no
+real-money or external cryptocurrency functionality.
+
 The `economy.fishing.v1` and `economy.mining.v1` command kinds accept between
 1 and 32 configured outcomes. Each outcome has a unique bounded ID, a safe
 display name, a positive integer Ribbon amount, and a positive relative weight;

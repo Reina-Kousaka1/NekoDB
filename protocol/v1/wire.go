@@ -182,6 +182,8 @@ type CommandDefinition struct {
 	DailyReward            int64                    `json:"daily_reward,omitempty"`
 	RewardAmount           int64                    `json:"reward_amount,omitempty"`
 	CooldownMS             int64                    `json:"cooldown_ms,omitempty"`
+	MaxBet                 int64                    `json:"max_bet,omitempty"`
+	SlotSymbols            []SlotSymbol             `json:"slot_symbols,omitempty"`
 	Products               []CatalogProduct         `json:"products,omitempty"`
 	Rotation               *CatalogRotation         `json:"rotation,omitempty"`
 	CalendarCommand        string                   `json:"calendar_command,omitempty"`
@@ -192,6 +194,14 @@ type CommandDefinition struct {
 	SocialCooldownMS       int64                    `json:"social_cooldown_ms,omitempty"`
 	CareerSwitchCooldownMS int64                    `json:"career_switch_cooldown_ms,omitempty"`
 	Careers                []CareerTrack            `json:"careers,omitempty"`
+}
+
+// SlotSymbol defines a weighted slot reel symbol and its gross three-match payout.
+type SlotSymbol struct {
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	Weight           uint16 `json:"weight"`
+	PayoutMultiplier uint32 `json:"payout_multiplier_bps"`
 }
 
 // CatalogRotation selects a stable, weighted subset of a purchase catalog for
@@ -370,6 +380,7 @@ type CommandResult struct {
 	Balance              *int64                 `json:"balance,omitempty"`
 	Transfer             *TransferResult        `json:"transfer,omitempty"`
 	Reward               *RewardResult          `json:"reward,omitempty"`
+	Slots                *SlotsResult           `json:"slots,omitempty"`
 	Profile              *ProfileResult         `json:"profile,omitempty"`
 	Purchase             *PurchaseResult        `json:"purchase,omitempty"`
 	MarketListings       []MarketListing        `json:"market_listings,omitempty"`
@@ -401,6 +412,19 @@ type CommandResult struct {
 	CareerProfile        *CareerProfile         `json:"career_profile,omitempty"`
 	Career               *CareerResult          `json:"career,omitempty"`
 	PersonaResponse      string                 `json:"persona_response,omitempty"`
+}
+
+// SlotsResult is the committed result of one configured, guild-scoped spin.
+type SlotsResult struct {
+	GuildID           string    `json:"guild_id"`
+	UserID            string    `json:"user_id"`
+	Bet               int64     `json:"bet"`
+	Payout            int64     `json:"payout"`
+	Net               int64     `json:"net"`
+	Balance           int64     `json:"balance"`
+	Symbols           [3]string `json:"symbols"`
+	PlayedAt          time.Time `json:"played_at"`
+	DefinitionVersion uint64    `json:"definition_version"`
 }
 
 // CareerProfile is a consistent guild-scoped view of configured career progress.
