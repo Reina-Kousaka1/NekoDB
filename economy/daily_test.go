@@ -1062,6 +1062,36 @@ func TestConcurrentPrestigeReplayDoesNotIncrementTwice(t *testing.T) {
 	}
 }
 
+func TestConcurrentDistinctPrestigeClaimsHaveOneWinner(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "distinct-prestige.wal"), &now)
+	defer store.Close()
+	if _, err := engine.AwardExperience("guild", "user", "xp", RewardConfig{Amount: 100, Cooldown: time.Minute, DefinitionVersion: 1}); err != nil {
+		t.Fatal(err)
+	}
+	const callers = 8
+	var wg sync.WaitGroup
+	var winners atomic.Int64
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func(index int) {
+			defer wg.Done()
+			_, err := engine.ClaimPrestige("guild", "user", fmt.Sprintf("claim-%d", index),
+				PrestigeConfig{RequiredLevel: 2, DefinitionVersion: 1})
+			if err == nil {
+				winners.Add(1)
+			} else if !errors.Is(err, ErrPrestigeLevel) {
+				t.Errorf("unexpected concurrent claim error: %v", err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	profile, err := engine.GetProfile("guild", "user")
+	if err != nil || winners.Load() != 1 || profile.Prestige != 1 || profile.Experience != 0 {
+		t.Fatalf("profile=%+v winners=%d err=%v", profile, winners.Load(), err)
+	}
+}
+
 func TestConcurrentExperienceRetryCommitsOnce(t *testing.T) {
 	now := time.Date(2026, 11, 28, 13, 0, 0, 0, time.UTC)
 	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "experience-concurrent.wal"), &now)
