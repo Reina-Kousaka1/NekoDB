@@ -18,8 +18,6 @@ and compatibility references only.
   the authenticated application, authorized namespace, and explicit guild ID.
   Protocol counters support compare-and-swap writes so clients can serialize
   state transitions across concurrent requests without read-then-add races.
-  Protocol counters support compare-and-swap writes so clients can serialize
-  state transitions across concurrent requests without read-then-add races.
 - AES-256-GCM encrypted records and HKDF-SHA-256-derived encryption and header
   authentication keys using Go's standard cryptography packages.
 - Each WAL frame stores one batch transaction. The sequence is authenticated
