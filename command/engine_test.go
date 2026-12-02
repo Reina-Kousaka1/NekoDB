@@ -61,6 +61,8 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "loan", Version: 1, Kind: KindLoan, Enabled: true, LoanLimit: 10_000, LoanInterestBPS: 250},
 		{Name: "bounty", Version: 1, Kind: KindBounty, Enabled: true, BountyMaxReward: 1_000},
 		{Name: "giveaway", Version: 1, Kind: KindGiveaway, Enabled: true, GiveawayMaxReward: 1_000},
+		{Name: "crypto", Version: 1, Kind: KindCrypto, Enabled: true,
+			CryptoAssets: []economy.CryptoDefinition{{ID: "moonstone", Name: "Moonstone", PriceNekoCoins: 25}}},
 		{Name: "upgrade", Version: 1, Kind: KindUpgrade, Enabled: true, UpgradeBaseCost: 250,
 			UpgradeCostStep: 100, UpgradeMaxLevel: 5, UpgradeBonusBPS: 500},
 		{Name: "moderation-case", Version: 1, Kind: KindModerationCase, Enabled: true},
@@ -149,6 +151,49 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		if err := ValidateDefinition(definition); !errors.Is(err, ErrInvalid) {
 			t.Errorf("invalid definition %+v error=%v", definition, err)
 		}
+	}
+}
+
+func TestCryptoCommandKeepsVirtualAssetsSeparateAndIdempotent(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "crypto-command.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := "nekotori\x00nekotori"
+	economyEngine, err := economy.NewScoped(store, economy.DailyConfig{Reward: 100, Cooldown: 24 * time.Hour}, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := economyEngine.AdjustWallet("guild", "member", "admin", 500, "synthetic test funding", "fund-crypto-command"); err != nil {
+		t.Fatal(err)
+	}
+	definition := Definition{Name: "crypto", Version: 1, Kind: KindCrypto, Enabled: true,
+		CryptoAssets: []economy.CryptoDefinition{{ID: "moonstone", Name: "Moonstone", PriceNekoCoins: 25}}}
+	if _, err := engine.PutDefinition("nekotori", "nekotori", definition); err != nil {
+		t.Fatal(err)
+	}
+	request := Invocation{ApplicationID: "nekotori", Namespace: "nekotori", Name: "crypto", GuildID: "guild", UserID: "member",
+		CryptoAction: "buy", ItemID: "moonstone", Quantity: 4, IdempotencyKey: "crypto-buy-1"}
+	first, err := engine.Execute(request)
+	if err != nil || first.CryptoMarket == nil || first.CryptoMarket.NekoCoinBalance != 400 || first.CryptoMarket.Holding != 4 {
+		t.Fatalf("crypto buy=%+v err=%v", first, err)
+	}
+	replay, err := engine.Execute(request)
+	if err != nil || !replay.Duplicate || replay.CryptoMarket == nil || replay.CryptoMarket.Holding != 4 {
+		t.Fatalf("crypto replay=%+v err=%v", replay, err)
+	}
+	request.CryptoAction, request.ItemID, request.Quantity, request.IdempotencyKey = "wallet", "", 0, ""
+	wallet, err := engine.Execute(request)
+	if err != nil || wallet.CryptoMarket == nil || len(wallet.CryptoMarket.Holdings) != 1 ||
+		wallet.CryptoMarket.Holdings[0].Units != 4 || wallet.CryptoMarket.NekoCoinBalance != 400 {
+		t.Fatalf("virtual wallet=%+v err=%v", wallet, err)
+	}
+	request.GuildID = "other-guild"
+	other, err := engine.Execute(request)
+	if err != nil || other.CryptoMarket == nil || len(other.CryptoMarket.Holdings) != 0 {
+		t.Fatalf("cross-guild crypto wallet=%+v err=%v", other, err)
 	}
 }
 

@@ -172,7 +172,20 @@ receipts, wallet changes, and trade or dividend ledger entries commit atomically
 Retrying the same action returns its original result, while reusing the key with
 a different action or payload is rejected. A separate dividend request after
 the daily payout is rejected. This is a fictional simulation using NekoCoins;
-it does not represent securities, real cryptocurrency, or cash.
+it does not represent securities or cash.
+
+The separate `economy.crypto.v1` command kind provides 1–16 guild-scoped
+virtual token assets with a stable ID, safe display name, and fixed positive
+exchange rate in whole NekoCoins. `crypto_action` is `market`, `wallet`, `buy`,
+or `sell`; `buy` and `sell` use `item_id` and `quantity` for the asset and whole
+token units. A trade updates the NekoCoin wallet, token holding, ledger, and
+durable idempotency receipt in one transaction. Each member can hold up to 16
+configured token types and at most 1,000,000,000 units of each. The exchange
+rate remains fixed until an operator publishes a new version; changing that
+rate also changes the redemption value of existing holdings, so it requires
+operator review. The feature has no real-money conversion, blockchain,
+external price feed, or external wallet. Its product limits and example JSON
+are documented in [`virtual-crypto.md`](virtual-crypto.md).
 
 The `economy.company.v1` command kind uses a positive configured founding cost
 and a fixed positive daily NekoCoin revenue, each bounded at 1,000,000,000.

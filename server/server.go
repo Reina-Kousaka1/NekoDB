@@ -525,7 +525,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		response.Code, response.Message = "FORBIDDEN", "operation is not authorized"
 		return response
 	}
-	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.LoanAction != "" || req.BountyAction != "" || req.BountyID != "" || req.BountyDescription != "" || req.GiveawayAction != "" || req.GiveawayID != "" || req.GiveawayTitle != "" || req.UpgradeAction != "" || req.CompanyAction != "" || req.CompanyName != "" || req.PropertyAction != "" || req.MiningRigAction != "" || req.PrestigeAction != "" || req.ReminderAction != "" || req.ReminderID != "" || req.ReminderText != "" || req.ReminderDueAt != nil || req.ReminderClaimID != "" || req.ReminderLimit != 0 || req.StockAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.RelationshipAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
+	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.LoanAction != "" || req.BountyAction != "" || req.BountyID != "" || req.BountyDescription != "" || req.GiveawayAction != "" || req.GiveawayID != "" || req.GiveawayTitle != "" || req.UpgradeAction != "" || req.CompanyAction != "" || req.CompanyName != "" || req.PropertyAction != "" || req.MiningRigAction != "" || req.PrestigeAction != "" || req.ReminderAction != "" || req.ReminderID != "" || req.ReminderText != "" || req.ReminderDueAt != nil || req.ReminderClaimID != "" || req.ReminderLimit != 0 || req.StockAction != "" || req.CryptoAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.RelationshipAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
 		req.ModmailMessageID != "" || req.ModmailDirection != "" || req.ModmailContent != "" || req.ModmailGeneration != 0 || req.ModmailCursor != "" || req.ModerationPhase != "" ||
 		req.ModmailDelivery != nil || req.ModmailClaimID != "" || req.ModmailChannelID != "" || req.ModmailChannelMessageID != "" ||
 		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0 ||
@@ -779,7 +779,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			PropertyPurchaseCost: definition.PropertyPurchaseCost, PropertyDailyIncome: definition.PropertyDailyIncome,
 			MiningRigPurchaseCost: definition.MiningRigPurchaseCost, MiningRigPowerCost: definition.MiningRigPowerCost,
 			MiningRigAssetID: definition.MiningRigAssetID, MiningRigUnits: definition.MiningRigUnits,
-			SlotSymbols: commandSlotSymbols(definition.SlotSymbols), StockAssets: commandStockAssets(definition.StockAssets),
+			SlotSymbols: commandSlotSymbols(definition.SlotSymbols), StockAssets: commandStockAssets(definition.StockAssets), CryptoAssets: commandCryptoAssets(definition.CryptoAssets),
 			CrateID: definition.CrateID, CrateName: definition.CrateName, CrateOutcomes: commandCrateOutcomes(definition.CrateOutcomes),
 			Products: commandProducts(definition.Products), Rotation: commandRotation(definition.Rotation),
 			CalendarCommand: definition.CalendarCommand, Calendar: commandCalendar(definition.Calendar),
@@ -813,7 +813,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		result, err := s.commands.Execute(command.Invocation{ApplicationID: appID, Namespace: req.Namespace,
 			Name: req.Command, GuildID: req.GuildID, UserID: req.UserID, RecipientID: req.RecipientID, ItemID: req.ItemID,
 			ListingID: req.ListingID, MarketplaceCursor: req.MarketplaceCursor, MarketplaceAction: req.MarketplaceAction,
-			StockAction: req.StockAction, Quantity: req.Quantity,
+			StockAction: req.StockAction, CryptoAction: req.CryptoAction, Quantity: req.Quantity,
 			Slot: req.Slot, PresetAction: req.PresetAction, PresetName: req.PresetName, TransformationAction: req.TransformationAction,
 			SocialAction: req.SocialAction, RelationshipAction: req.RelationshipAction,
 			CareerAction: req.CareerAction, CareerCode: req.CareerCode, CareerActivity: req.CareerActivity,
@@ -904,6 +904,8 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				response.Code, response.Message = "MARKET_LIMIT_REACHED", "this server's marketplace listing limit has been reached"
 			case errors.Is(err, economy.ErrMarketInsufficientShares):
 				response.Code, response.Message = "INSUFFICIENT_SHARES", "share balance is insufficient"
+			case errors.Is(err, economy.ErrCryptoInsufficientUnits):
+				response.Code, response.Message = "INSUFFICIENT_VIRTUAL_ASSETS", "virtual token balance is insufficient"
 			case errors.Is(err, economy.ErrDividendAlreadyClaimed):
 				response.Code, response.Message = "DIVIDEND_ALREADY_CLAIMED", "daily portfolio dividend was already claimed"
 			case errors.Is(err, economy.ErrNoDividend):
@@ -1059,6 +1061,9 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		}
 		if result.StockMarket != nil {
 			response.CommandResult.StockMarket = stockMarketToProtocol(result.StockMarket)
+		}
+		if result.CryptoMarket != nil {
+			response.CommandResult.CryptoMarket = cryptoMarketToProtocol(result.CryptoMarket)
 		}
 		if result.Bank != nil {
 			response.CommandResult.Bank = &v1.BankResult{Action: result.Bank.Action, GuildID: result.Bank.GuildID,
@@ -2154,7 +2159,7 @@ func validEconomyTransferRequest(req v1.Request) bool {
 func validCommandRegistration(req v1.Request) bool {
 	return appIDPattern.MatchString(req.TargetApplicationID) && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) &&
 		req.MiningRigAction == "" && req.PrestigeAction == "" && req.ReminderAction == "" && req.ReminderID == "" && req.ReminderText == "" && req.ReminderDueAt == nil && req.ReminderClaimID == "" && req.ReminderLimit == 0 &&
-		req.ResponseLocale == "" && req.TransformationAction == "" && req.SocialAction == "" && req.RelationshipAction == "" && req.CareerAction == "" && req.CareerCode == "" && req.CareerActivity == "" && req.StockAction == "" &&
+		req.ResponseLocale == "" && req.TransformationAction == "" && req.SocialAction == "" && req.RelationshipAction == "" && req.CareerAction == "" && req.CareerCode == "" && req.CareerActivity == "" && req.StockAction == "" && req.CryptoAction == "" &&
 		req.BountyAction == "" && req.BountyID == "" && req.BountyDescription == "" &&
 		req.ItemID == "" && req.Slot == "" && req.PresetAction == "" && req.PresetName == "" && req.Key == "" && req.GuildID == "" && req.UserID == "" && req.RecipientID == "" && req.Amount == 0 &&
 		req.ModerationAction == "" && req.TargetID == "" && req.Reason == "" && req.DurationMS == 0 && req.PurgeLimit == 0 &&
@@ -2176,6 +2181,7 @@ func validCommandExecution(req v1.Request) bool {
 		req.RelationshipAction == "accept" || req.RelationshipAction == "decline" || req.RelationshipAction == "cancel" || req.RelationshipAction == "divorce"
 	return req.TargetApplicationID == "" && (req.ItemID == "" || productIDPattern.MatchString(req.ItemID)) && len(req.Slot) <= 16 && len(req.PresetAction) <= 8 && len(req.PresetName) <= 24 && len(req.TransformationAction) <= 8 && namespacePattern.MatchString(req.Namespace) && commandNamePattern.MatchString(req.Command) && req.Key == "" && len(req.Value) == 0 &&
 		(req.StockAction == "" || req.StockAction == "quote" || req.StockAction == "portfolio" || req.StockAction == "buy" || req.StockAction == "sell" || req.StockAction == "dividend") &&
+		(req.CryptoAction == "" || req.CryptoAction == "market" || req.CryptoAction == "wallet" || req.CryptoAction == "buy" || req.CryptoAction == "sell") &&
 		(req.LoanAction == "" || req.LoanAction == "status" || req.LoanAction == "borrow" || req.LoanAction == "repay") &&
 		(req.BountyAction == "" || req.BountyAction == "list" || req.BountyAction == "status" || req.BountyAction == "create" ||
 			req.BountyAction == "claim" || req.BountyAction == "approve" || req.BountyAction == "decline" || req.BountyAction == "cancel") &&
@@ -2373,6 +2379,17 @@ func commandStockAssets(assets []v1.StockDefinition) []economy.StockDefinition {
 	return result
 }
 
+func commandCryptoAssets(assets []v1.CryptoDefinition) []economy.CryptoDefinition {
+	if assets == nil {
+		return nil
+	}
+	result := make([]economy.CryptoDefinition, len(assets))
+	for i, asset := range assets {
+		result[i] = economy.CryptoDefinition{ID: asset.ID, Name: asset.Name, PriceNekoCoins: asset.PriceNekoCoins}
+	}
+	return result
+}
+
 func stockMarketToProtocol(value *economy.StockResult) *v1.StockMarketResult {
 	if value == nil {
 		return nil
@@ -2392,6 +2409,29 @@ func stockMarketToProtocol(value *economy.StockResult) *v1.StockMarketResult {
 		result.Portfolio = make([]v1.StockPosition, len(value.Portfolio))
 		for i, position := range value.Portfolio {
 			result.Portfolio[i] = v1.StockPosition{AssetID: position.AssetID, Name: position.Name, Shares: position.Shares}
+		}
+	}
+	return result
+}
+
+func cryptoMarketToProtocol(value *economy.CryptoResult) *v1.CryptoMarketResult {
+	if value == nil {
+		return nil
+	}
+	result := &v1.CryptoMarketResult{Action: value.Action, GuildID: value.GuildID, UserID: value.UserID,
+		AssetID: value.AssetID, Units: value.Units, UnitPrice: value.UnitPrice, Total: value.Total,
+		NekoCoinBalance: value.NekoCoinBalance, Holding: value.Holding, TransactedAt: value.TransactedAt,
+		DefinitionVersion: value.DefinitionVersion}
+	if value.Holdings != nil {
+		result.Holdings = make([]v1.CryptoHolding, len(value.Holdings))
+		for i, holding := range value.Holdings {
+			result.Holdings[i] = v1.CryptoHolding{AssetID: holding.AssetID, Name: holding.Name, Units: holding.Units}
+		}
+	}
+	if value.Quotes != nil {
+		result.Quotes = make([]v1.CryptoQuote, len(value.Quotes))
+		for i, quote := range value.Quotes {
+			result.Quotes[i] = v1.CryptoQuote{AssetID: quote.AssetID, Name: quote.Name, PriceNekoCoins: quote.PriceNekoCoins}
 		}
 	}
 	return result

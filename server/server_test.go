@@ -534,6 +534,8 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	stockDefinition := v1.CommandDefinition{Name: "stocks", Version: 1, Kind: "economy.stockmarket.v1", Enabled: true,
 		StockAssets: []v1.StockDefinition{{ID: "moon", Name: "Moonlight Co.", InitialPrice: 100,
 			MinimumPrice: 50, MaximumPrice: 200, MaxDailyMoveBPS: 0, DividendBPS: 1_000}}}
+	cryptoDefinition := v1.CommandDefinition{Name: "crypto", Version: 1, Kind: "economy.crypto.v1", Enabled: true,
+		CryptoAssets: []v1.CryptoDefinition{{ID: "moonstone", Name: "Moonstone", PriceNekoCoins: 25}}}
 	workDefinition := v1.CommandDefinition{Name: "work", Version: 1, Kind: "economy.work.v1", Enabled: true,
 		RewardAmount: 25, CooldownMS: int64(time.Hour / time.Millisecond)}
 	upgradeDefinition := v1.CommandDefinition{Name: "upgrade", Version: 1, Kind: "economy.upgrade.v1", Enabled: true,
@@ -718,7 +720,7 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", transferDefinition); err != nil {
 		t.Fatal(err)
 	}
-	for _, definition := range []v1.CommandDefinition{weeklyDefinition, workDefinition, experienceDefinition, slotsDefinition, robDefinition, stockDefinition, loanDefinition, upgradeDefinition, companyDefinition, propertyDefinition} {
+	for _, definition := range []v1.CommandDefinition{weeklyDefinition, workDefinition, experienceDefinition, slotsDefinition, robDefinition, stockDefinition, cryptoDefinition, loanDefinition, upgradeDefinition, companyDefinition, propertyDefinition} {
 		if _, err := admin.RegisterCommand(ctx, "nekotori", "test", definition); err != nil {
 			t.Fatalf("register %s: %v", definition.Name, err)
 		}
@@ -888,6 +890,38 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		"market-portfolio-other-guild", "market-portfolio-other-guild")
 	if err != nil || marketOtherGuild.StockMarket == nil || len(marketOtherGuild.StockMarket.Portfolio) != 0 {
 		t.Fatalf("stock portfolio crossed guild boundary: %+v err=%v", marketOtherGuild, err)
+	}
+	if _, err := db.ExecuteCommand(ctx, "test", "daily", "guild-crypto", "crypto-user", "", 0,
+		"crypto-user-fund", "crypto-user-fund"); err != nil {
+		t.Fatalf("fund virtual crypto integration user: %v", err)
+	}
+	cryptoBuyRequest := v1.Request{Version: v1.Version, RequestID: "crypto-buy-1", Operation: "command-execute",
+		Command: "crypto", Namespace: "test", GuildID: "guild-crypto", UserID: "crypto-user", CryptoAction: "buy",
+		ItemID: "moonstone", Quantity: 2, IdempotencyKey: "crypto-buy-key"}
+	cryptoBuy, err := db.Do(ctx, cryptoBuyRequest)
+	if err != nil || !cryptoBuy.OK || cryptoBuy.CommandResult == nil || cryptoBuy.CommandResult.CryptoMarket == nil ||
+		cryptoBuy.CommandResult.CryptoMarket.NekoCoinBalance != 100 || cryptoBuy.CommandResult.CryptoMarket.Holding != 2 {
+		t.Fatalf("virtual crypto purchase over mTLS response=%+v err=%v", cryptoBuy, err)
+	}
+	cryptoReplayRequest := cryptoBuyRequest
+	cryptoReplayRequest.RequestID = "crypto-buy-replay"
+	cryptoReplay, err := db.Do(ctx, cryptoReplayRequest)
+	if err != nil || !cryptoReplay.OK || cryptoReplay.CommandResult == nil || !cryptoReplay.CommandResult.Duplicate ||
+		cryptoReplay.CommandResult.CryptoMarket == nil || cryptoReplay.CommandResult.CryptoMarket.NekoCoinBalance != 100 {
+		t.Fatalf("virtual crypto replay over mTLS response=%+v err=%v", cryptoReplay, err)
+	}
+	cryptoWallet, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "crypto-wallet-1", Operation: "command-execute",
+		Command: "crypto", Namespace: "test", GuildID: "guild-crypto", UserID: "crypto-user", CryptoAction: "wallet"})
+	if err != nil || !cryptoWallet.OK || cryptoWallet.CommandResult == nil || cryptoWallet.CommandResult.CryptoMarket == nil ||
+		len(cryptoWallet.CommandResult.CryptoMarket.Holdings) != 1 || cryptoWallet.CommandResult.CryptoMarket.Holdings[0].Units != 2 {
+		t.Fatalf("virtual crypto wallet over mTLS response=%+v err=%v", cryptoWallet, err)
+	}
+	cryptoSell, err := db.Do(ctx, v1.Request{Version: v1.Version, RequestID: "crypto-sell-1", Operation: "command-execute",
+		Command: "crypto", Namespace: "test", GuildID: "guild-crypto", UserID: "crypto-user", CryptoAction: "sell",
+		ItemID: "moonstone", Quantity: 1, IdempotencyKey: "crypto-sell-key"})
+	if err != nil || !cryptoSell.OK || cryptoSell.CommandResult == nil || cryptoSell.CommandResult.CryptoMarket == nil ||
+		cryptoSell.CommandResult.CryptoMarket.NekoCoinBalance != 125 || cryptoSell.CommandResult.CryptoMarket.Holding != 1 {
+		t.Fatalf("virtual crypto sale over mTLS response=%+v err=%v", cryptoSell, err)
 	}
 	for _, userID := range []string{"rob-actor", "rob-target"} {
 		if _, err := db.ExecuteCommand(ctx, "test", "daily", "guild-rob", userID, "", 0,

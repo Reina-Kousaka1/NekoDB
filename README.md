@@ -50,8 +50,11 @@ cancellation; see [`docs/marketplace.md`](docs/marketplace.md).
 The `economy.stockmarket.v1` command adds a separate virtual NekoCoin share
 market with bounded UTC-day price changes, guild-specific quotes, atomic buys
 and sells, share positions, wallet ledger entries, and durable idempotency.
-It is a fictional simulation, not real securities or cryptocurrency; details
-are in [`docs/network-protocol-v1.md`](docs/network-protocol-v1.md).
+It is a fictional simulation, not real securities. The separate
+`economy.crypto.v1` command supports operator-priced virtual token holdings and
+atomic NekoCoin trades; it has no external crypto connection. See
+[`docs/network-protocol-v1.md`](docs/network-protocol-v1.md) and
+[`docs/virtual-crypto.md`](docs/virtual-crypto.md).
 The `economy.prestige.v1` command can reset guild-scoped profile XP after a
 configured level threshold. It increments a durable prestige count atomically
 with the reset and idempotency receipt; career progress and NekoCoins are not

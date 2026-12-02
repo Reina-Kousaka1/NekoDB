@@ -88,6 +88,37 @@ func TestStockMarketRequestAndResponseRoundTrip(t *testing.T) {
 	}
 }
 
+func TestCryptoMarketRequestAndResponseRoundTrip(t *testing.T) {
+	request := Request{Version: Version, RequestID: "crypto-buy", Operation: "command-execute", Command: "crypto",
+		Namespace: "nekotori", GuildID: "guild-1", UserID: "user-1", CryptoAction: "buy", ItemID: "moonstone",
+		Quantity: 3, IdempotencyKey: "crypto-buy-key"}
+	var frame bytes.Buffer
+	if err := WriteRequest(&frame, request); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadRequest(&frame)
+	if err != nil || decoded.CryptoAction != "buy" || decoded.ItemID != "moonstone" || decoded.Quantity != 3 {
+		t.Fatalf("crypto request=%+v err=%v", decoded, err)
+	}
+	response := Response{Version: Version, RequestID: request.RequestID, OK: true, CommandResult: &CommandResult{
+		Name: "crypto", Kind: "economy.crypto.v1", CryptoMarket: &CryptoMarketResult{Action: "buy", GuildID: "guild-1",
+			UserID: "user-1", AssetID: "moonstone", Units: 3, UnitPrice: 10, Total: 30, NekoCoinBalance: 70,
+			Holding: 3, TransactedAt: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC), DefinitionVersion: 1}}}
+	frame.Reset()
+	if err := WriteResponse(&frame, response); err != nil {
+		t.Fatal(err)
+	}
+	decodedResponse, err := ReadResponse(&frame)
+	if err != nil || decodedResponse.CommandResult == nil || decodedResponse.CommandResult.CryptoMarket == nil ||
+		decodedResponse.CommandResult.CryptoMarket.NekoCoinBalance != 70 || decodedResponse.CommandResult.CryptoMarket.Holding != 3 {
+		t.Fatalf("crypto response=%+v err=%v", decodedResponse, err)
+	}
+	request.Operation = "health"
+	if err := ValidateRequest(request); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("non-command operation accepted crypto action: %v", err)
+	}
+}
+
 func TestWorkUpgradeRequestAndResponseRoundTrip(t *testing.T) {
 	request := Request{Version: Version, RequestID: "upgrade-buy", Operation: "command-execute", Command: "upgrade",
 		Namespace: "nekotori", GuildID: "guild-1", UserID: "user-1", UpgradeAction: "buy", IdempotencyKey: "upgrade-buy-key"}
@@ -332,7 +363,9 @@ func TestGiveawayCommandFieldsRoundTrip(t *testing.T) {
 	request := Request{Version: Version, RequestID: "giveaway-request", Operation: "command-execute", Command: "giveaway",
 		GiveawayAction: "create", GiveawayTitle: "A small community prize", Amount: 250, IdempotencyKey: "giveaway-create"}
 	var frame bytes.Buffer
-	if err := WriteRequest(&frame, request); err != nil { t.Fatal(err) }
+	if err := WriteRequest(&frame, request); err != nil {
+		t.Fatal(err)
+	}
 	decoded, err := ReadRequest(&frame)
 	if err != nil || decoded.GiveawayAction != request.GiveawayAction || decoded.GiveawayTitle != request.GiveawayTitle || decoded.Amount != request.Amount {
 		t.Fatalf("decoded=%+v err=%v", decoded, err)
@@ -341,7 +374,9 @@ func TestGiveawayCommandFieldsRoundTrip(t *testing.T) {
 		Name: "giveaway", Kind: "economy.giveaway.v1", Giveaway: &GiveawayResult{Action: "create", GuildID: "guild",
 			GiveawayID: "0123456789abcdef", State: "open", Reward: 250}}}
 	frame.Reset()
-	if err := WriteResponse(&frame, response); err != nil { t.Fatal(err) }
+	if err := WriteResponse(&frame, response); err != nil {
+		t.Fatal(err)
+	}
 	decodedResponse, err := ReadResponse(&frame)
 	if err != nil || decodedResponse.CommandResult == nil || decodedResponse.CommandResult.Giveaway == nil || decodedResponse.CommandResult.Giveaway.Reward != 250 {
 		t.Fatalf("response=%+v err=%v", decodedResponse, err)

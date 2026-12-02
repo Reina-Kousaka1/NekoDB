@@ -302,7 +302,7 @@ func ledgerKey(prefix string, sequence uint64) string {
 func validLedgerKind(kind string) bool {
 	switch kind {
 	case "daily", "reward", "career", "purchase", "refund", "transfer", "robbery", "bank", "slots", "adjustment",
-		"stock-buy", "stock-sell", "stock-dividend",
+		"stock-buy", "stock-sell", "stock-dividend", "crypto-buy", "crypto-sell",
 		"market-list", "market-cancel", "market-buy", "market-sale", "loan-borrow", "loan-repay", "work-upgrade",
 		"bounty-escrow", "bounty-award", "bounty-release", "giveaway-escrow", "giveaway-award", "giveaway-release", "company-found", "company-revenue", "company-upgrade",
 		"property-purchase", "property-income", "mining-rig-buy", "mining-electricity":
@@ -322,7 +322,7 @@ func validLedgerDetails(entry LedgerEntry) bool {
 	if entry.LoanDelta != 0 || entry.LoanBalance != 0 {
 		return false
 	}
-	if entry.Kind == "stock-buy" || entry.Kind == "stock-sell" {
+	if entry.Kind == "stock-buy" || entry.Kind == "stock-sell" || entry.Kind == "crypto-buy" || entry.Kind == "crypto-sell" {
 		return stockAssetID.MatchString(entry.AssetID) && entry.Shares > 0 && entry.Shares <= maxMarketShareCount &&
 			entry.ActorID == "" && entry.Reason == ""
 	}

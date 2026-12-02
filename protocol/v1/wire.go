@@ -45,6 +45,7 @@ type Request struct {
 	MarketplaceCursor       string                  `json:"marketplace_cursor,omitempty"`
 	MarketplaceAction       string                  `json:"marketplace_action,omitempty"`
 	StockAction             string                  `json:"stock_action,omitempty"`
+	CryptoAction            string                  `json:"crypto_action,omitempty"`
 	Quantity                int64                   `json:"quantity,omitempty"`
 	Slot                    string                  `json:"slot,omitempty"`
 	PresetAction            string                  `json:"preset_action,omitempty"`
@@ -235,6 +236,7 @@ type CommandDefinition struct {
 	CrateOutcomes          []CrateOutcome           `json:"crate_outcomes,omitempty"`
 	Products               []CatalogProduct         `json:"products,omitempty"`
 	StockAssets            []StockDefinition        `json:"stock_assets,omitempty"`
+	CryptoAssets           []CryptoDefinition       `json:"crypto_assets,omitempty"`
 	Rotation               *CatalogRotation         `json:"rotation,omitempty"`
 	CalendarCommand        string                   `json:"calendar_command,omitempty"`
 	Calendar               *FashionCalendar         `json:"calendar,omitempty"`
@@ -271,6 +273,13 @@ type StockDefinition struct {
 	MaximumPrice    int64  `json:"maximum_price"`
 	MaxDailyMoveBPS int64  `json:"max_daily_move_bps"`
 	DividendBPS     uint16 `json:"dividend_bps,omitempty"`
+}
+
+// CryptoDefinition configures one virtual token at a fixed NekoCoin exchange rate.
+type CryptoDefinition struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	PriceNekoCoins int64  `json:"price_nekocoins"`
 }
 
 // CatalogRotation selects a stable, weighted subset of a purchase catalog for
@@ -450,6 +459,7 @@ type CommandResult struct {
 	Transfer             *TransferResult        `json:"transfer,omitempty"`
 	Rob                  *RobResult             `json:"rob,omitempty"`
 	StockMarket          *StockMarketResult     `json:"stock_market,omitempty"`
+	CryptoMarket         *CryptoMarketResult    `json:"crypto_market,omitempty"`
 	Reward               *RewardResult          `json:"reward,omitempty"`
 	Slots                *SlotsResult           `json:"slots,omitempty"`
 	CrateOpen            *CrateOpenResult       `json:"crate_open,omitempty"`
@@ -634,6 +644,35 @@ type StockPosition struct {
 	AssetID string `json:"asset_id"`
 	Name    string `json:"name"`
 	Shares  int64  `json:"shares"`
+}
+
+// CryptoMarketResult is the bounded output of one virtual token operation.
+type CryptoMarketResult struct {
+	Action            string          `json:"action"`
+	GuildID           string          `json:"guild_id"`
+	UserID            string          `json:"user_id"`
+	AssetID           string          `json:"asset_id,omitempty"`
+	Units             int64           `json:"units,omitempty"`
+	UnitPrice         int64           `json:"unit_price_nekocoins,omitempty"`
+	Total             int64           `json:"total_nekocoins,omitempty"`
+	NekoCoinBalance   int64           `json:"nekocoins_balance,omitempty"`
+	Holding           int64           `json:"holding_units,omitempty"`
+	Holdings          []CryptoHolding `json:"holdings,omitempty"`
+	Quotes            []CryptoQuote   `json:"quotes,omitempty"`
+	TransactedAt      time.Time       `json:"transacted_at"`
+	DefinitionVersion uint64          `json:"definition_version,omitempty"`
+}
+
+type CryptoHolding struct {
+	AssetID string `json:"asset_id"`
+	Name    string `json:"name"`
+	Units   int64  `json:"units"`
+}
+
+type CryptoQuote struct {
+	AssetID        string `json:"asset_id"`
+	Name           string `json:"name"`
+	PriceNekoCoins int64  `json:"price_nekocoins"`
 }
 
 // SlotsResult is the committed result of one configured, guild-scoped spin.
@@ -1201,7 +1240,7 @@ func ValidateRequest(req Request) error {
 		len(req.Key) > maxKeyBytes || len(req.GuildID) > maxNameBytes || len(req.UserID) > maxNameBytes || len(req.ActorID) > maxNameBytes ||
 		len(req.RecipientID) > maxNameBytes ||
 		len(req.ItemID) > 32 || len(req.ListingID) > maxIDBytes || len(req.MarketplaceCursor) > maxIDBytes || len(req.MarketplaceAction) > 16 ||
-		len(req.StockAction) > 16 || len(req.LoanAction) > 8 || len(req.BountyAction) > 8 || len(req.BountyID) > 16 ||
+		len(req.StockAction) > 16 || len(req.CryptoAction) > 16 || len(req.LoanAction) > 8 || len(req.BountyAction) > 8 || len(req.BountyID) > 16 ||
 		len(req.GiveawayAction) > 8 || len(req.GiveawayID) > 16 || len(req.GiveawayTitle) > 160 ||
 		len(req.BountyDescription) > 1024 || req.Quantity < 0 || len(req.UpgradeAction) > 8 ||
 		len(req.CompanyAction) > 16 || len(req.CompanyName) > 256 || len(req.PropertyAction) > 16 || len(req.MiningRigAction) > 16 || len(req.PrestigeAction) > 16 ||
@@ -1219,6 +1258,9 @@ func ValidateRequest(req Request) error {
 		return ErrInvalidFrame
 	}
 	if req.StockAction != "" && req.Operation != "command-execute" {
+		return ErrInvalidFrame
+	}
+	if req.CryptoAction != "" && req.Operation != "command-execute" {
 		return ErrInvalidFrame
 	}
 	if req.LoanAction != "" && req.Operation != "command-execute" {
