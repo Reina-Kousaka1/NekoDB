@@ -39,6 +39,15 @@ fails closed rather than hiding or deleting its data. A member can own at most
 one company of each configured type and up to 16 types in a guild. Guilds and
 application namespaces are isolated by the existing NekoDB economy scope.
 
+Each member's sorted company IDs are maintained in an encrypted owner index in
+the same atomic commit as the company record, wallet, ledger, history, and
+receipt. Reads and later mutations use exact-key lookups rather than scanning
+the entire company keyspace. For records written by the earlier portfolio
+implementation without an index, the first access rebuilds the bounded index
+from the existing keyspace; the first subsequent mutation publishes it
+atomically. Invalid indexes or missing indexed records fail closed as corrupt
+state.
+
 This feature does not implement company sales, transfers between owners, or
 automatic payouts. Existing single-company operations are unchanged and are
 not automatically migrated. The command definition remains disabled until an

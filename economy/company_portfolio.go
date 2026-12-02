@@ -12,6 +12,7 @@ import (
 )
 
 const maxCompanyAssets = 16
+const companyPortfolioIndexVersion = 1
 
 // CompanyAssetDefinition configures one virtual company type in a guild's
 // bounded company catalog.
@@ -70,6 +71,11 @@ type persistedCompanyPortfolio struct {
 	Result      CompanyPortfolioResult `json:"result"`
 }
 
+type companyPortfolioIndex struct {
+	Version uint8    `json:"version"`
+	IDs     []string `json:"company_ids"`
+}
+
 // CompanyPortfolio reads or mutates a guild-scoped bounded company catalog.
 // The action set is catalog/status/found/rename/collect/upgrade. Existing
 // Company calls remain available and their stored records are not migrated.
@@ -109,6 +115,10 @@ func (e *Engine) CompanyPortfolio(action, guildID, ownerID, companyID, name, req
 	receipt, err := e.store.Transact(txID, fingerprint, func(tx storage.ReadTx) ([]storage.Mutation, error) {
 		if _, legacyExists := tx.Get(e.key("company:" + guildID + ":" + ownerID)); legacyExists {
 			return nil, ErrCompanyLegacyConflict
+		}
+		ownedIDs, err := companyPortfolioOwnedIDs(tx, e.key, guildID, ownerID, assets)
+		if err != nil {
+			return nil, err
 		}
 		definition := assets[companyID]
 		record, exists, err := readCompany(tx, companyKey)
@@ -195,7 +205,7 @@ func (e *Engine) CompanyPortfolio(action, guildID, ownerID, companyID, name, req
 		if marshalErr != nil {
 			return nil, storage.ErrCorrupt
 		}
-		result, err = companyPortfolioResult(tx, e.key, action, guildID, ownerID, companyID, current.Balance, config, assets)
+		result, err = companyPortfolioResult(tx, e.key, action, guildID, ownerID, companyID, current.Balance, config, assets, ownedIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -226,6 +236,14 @@ func (e *Engine) CompanyPortfolio(action, guildID, ownerID, companyID, name, req
 		if action == "upgrade" {
 			result.UpgradeCost = revenue
 		}
+		if action == "found" {
+			ownedIDs = append(ownedIDs, companyID)
+			sort.Strings(ownedIDs)
+		}
+		indexBytes, marshalErr := json.Marshal(companyPortfolioIndex{Version: companyPortfolioIndexVersion, IDs: ownedIDs})
+		if marshalErr != nil {
+			return nil, storage.ErrCorrupt
+		}
 		receiptBytes, marshalErr := json.Marshal(persistedCompanyPortfolio{Fingerprint: fingerprint, Result: result})
 		if marshalErr != nil {
 			return nil, storage.ErrCorrupt
@@ -234,7 +252,8 @@ func (e *Engine) CompanyPortfolio(action, guildID, ownerID, companyID, name, req
 		if marshalErr != nil {
 			return nil, storage.ErrCorrupt
 		}
-		mutations := []storage.Mutation{{Key: companyKey, Value: companyBytes}, {Key: accountKey, Value: accountBytes},
+		mutations := []storage.Mutation{{Key: companyKey, Value: companyBytes},
+			{Key: e.key("company-v2-index:" + guildID + ":" + ownerID), Value: indexBytes}, {Key: accountKey, Value: accountBytes},
 			{Key: receiptKey, Value: receiptBytes}, {Key: historyKey, Value: historyBytes}}
 		if kind != "" {
 			ledger, ledgerErr := e.ledgerMutations(tx, LedgerEntry{ID: hashID(txID), GuildID: guildID, UserID: ownerID,
@@ -315,29 +334,23 @@ func (e *Engine) readCompanyPortfolio(action, guildID, ownerID, selectedID strin
 		if invalidAccount(current) {
 			return storage.ErrCorrupt
 		}
-		var err error
-		result, err = companyPortfolioResult(tx, e.key, action, guildID, ownerID, selectedID, current.Balance, config, assets)
+		ownedIDs, err := companyPortfolioOwnedIDs(tx, e.key, guildID, ownerID, assets)
+		if err != nil {
+			return err
+		}
+		result, err = companyPortfolioResult(tx, e.key, action, guildID, ownerID, selectedID, current.Balance, config, assets, ownedIDs)
 		return err
 	})
 	return result, err
 }
 
 func companyPortfolioResult(tx storage.ReadTx, key func(string) string, action, guildID, ownerID, selectedID string,
-	balance int64, config CompanyPortfolioConfig, assets map[string]CompanyAssetDefinition) (CompanyPortfolioResult, error) {
-	ownedPrefix := key("company-v2:" + guildID + ":" + ownerID + ":")
-	owned, _, more, err := tx.Scan(ownedPrefix, "", maxCompanyAssets+1)
-	if err != nil || more || len(owned) > maxCompanyAssets {
-		return CompanyPortfolioResult{}, storage.ErrCorrupt
-	}
-	for _, row := range owned {
-		assetID := strings.TrimPrefix(row.Key, ownedPrefix)
-		if !stockAssetID.MatchString(assetID) || row.Key != ownedPrefix+assetID {
-			return CompanyPortfolioResult{}, storage.ErrCorrupt
-		}
+	balance int64, config CompanyPortfolioConfig, assets map[string]CompanyAssetDefinition, ownedIDs []string) (CompanyPortfolioResult, error) {
+	for _, assetID := range ownedIDs {
 		if _, configured := assets[assetID]; !configured {
 			return CompanyPortfolioResult{}, storage.ErrCorrupt
 		}
-		record, exists, readErr := readCompany(tx, row.Key)
+		record, exists, readErr := readCompany(tx, key("company-v2:"+guildID+":"+ownerID+":"+assetID))
 		if readErr != nil || !exists || record.FoundingCost <= 0 || record.DailyRevenue <= 0 ||
 			!validCompanyConfig(companyConfigForRecord(record, companyAssetConfig(assets[assetID], config.DefinitionVersion))) {
 			return CompanyPortfolioResult{}, storage.ErrCorrupt
@@ -380,4 +393,40 @@ func companyPortfolioResult(tx storage.ReadTx, key func(string) string, action, 
 		result.CompanyID = selectedID
 	}
 	return result, nil
+}
+
+func companyPortfolioOwnedIDs(tx storage.ReadTx, key func(string) string, guildID, ownerID string,
+	assets map[string]CompanyAssetDefinition) ([]string, error) {
+	indexKey := key("company-v2-index:" + guildID + ":" + ownerID)
+	if encoded, exists := tx.Get(indexKey); exists {
+		var index companyPortfolioIndex
+		if json.Unmarshal(encoded, &index) != nil || index.Version != companyPortfolioIndexVersion ||
+			index.IDs == nil || len(index.IDs) > maxCompanyAssets {
+			return nil, storage.ErrCorrupt
+		}
+		for i, id := range index.IDs {
+			if !stockAssetID.MatchString(id) || (i > 0 && index.IDs[i-1] >= id) {
+				return nil, storage.ErrCorrupt
+			}
+		}
+		return append([]string(nil), index.IDs...), nil
+	}
+	ownedPrefix := key("company-v2:" + guildID + ":" + ownerID + ":")
+	owned, _, more, err := tx.Scan(ownedPrefix, "", maxCompanyAssets+1)
+	if err != nil {
+		return nil, err
+	}
+	if more || len(owned) > maxCompanyAssets {
+		return nil, storage.ErrCorrupt
+	}
+	ids := make([]string, 0, len(owned))
+	for _, row := range owned {
+		assetID := strings.TrimPrefix(row.Key, ownedPrefix)
+		if !stockAssetID.MatchString(assetID) || row.Key != ownedPrefix+assetID {
+			return nil, storage.ErrCorrupt
+		}
+		ids = append(ids, assetID)
+	}
+	sort.Strings(ids)
+	return ids, nil
 }

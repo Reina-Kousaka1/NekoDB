@@ -1,6 +1,7 @@
 package economy
 
 import (
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"sync"
@@ -33,6 +34,9 @@ func TestCompanyPortfolioIsGuildScopedAtomicAndDurable(t *testing.T) {
 	replay, err := engine.CompanyPortfolio("found", "guild-a", "owner", "tea-shop", "Moonlight Tea", "company-found-1", config)
 	if err != nil || !replay.Duplicate || replay.Balance != 900 {
 		t.Fatalf("found replay=%+v err=%v", replay, err)
+	}
+	if _, err := engine.CompanyPortfolio("found", "guild-a", "owner", "bakery", "Wonder Bakery", "company-found-1", config); !errors.Is(err, ErrIdempotency) {
+		t.Fatalf("company portfolio reused request ID with another payload: %v", err)
 	}
 	if _, err := engine.CompanyPortfolio("found", "guild-a", "owner", "tea-shop", "Another Name", "company-found-2", config); !errors.Is(err, ErrCompanyExists) {
 		t.Fatalf("duplicate company found err=%v", err)
@@ -167,5 +171,68 @@ func TestCompanyPortfolioFailsClosedForLegacyCompany(t *testing.T) {
 	unchanged, err := engine.Company("status", "guild", "owner", "", "", legacyConfig)
 	if err != nil || unchanged.Name != "Old Company" || unchanged.Balance != 10 {
 		t.Fatalf("legacy company changed after blocked portfolio access: %+v err=%v", unchanged, err)
+	}
+}
+
+func TestCompanyPortfolioIndexFallsBackForExistingRecordsAndRejectsCorruption(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	store, engine := openTestEngine(t, filepath.Join(t.TempDir(), "company-portfolio-index.wal"), &now)
+	defer store.Close()
+	config := CompanyPortfolioConfig{DefinitionVersion: 1, Assets: []CompanyAssetDefinition{{
+		ID: "tea-shop", Name: "Tea Shop", FoundingCost: 10, DailyRevenue: 2,
+	}}}
+	if _, err := engine.AdjustWallet("guild", "owner", "operator", 20, "synthetic company index funding", "company-index-fund"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.CompanyPortfolio("found", "guild", "owner", "tea-shop", "Night Owls", "company-index-found", config); err != nil {
+		t.Fatal(err)
+	}
+	indexKey := engine.key("company-v2-index:guild:owner")
+	if _, err := store.Commit("company-index-legacy-shape", []storage.Mutation{{Key: indexKey, Delete: true}}); err != nil {
+		t.Fatal(err)
+	}
+	status, err := engine.CompanyPortfolio("status", "guild", "owner", "", "", "", config)
+	if err != nil || len(status.Assets) != 1 || !status.Assets[0].Owned {
+		t.Fatalf("existing portfolio without index=%+v err=%v", status, err)
+	}
+	if _, err := engine.CompanyPortfolio("rename", "guild", "owner", "tea-shop", "Night Owls II", "company-index-rename", config); err != nil {
+		t.Fatal(err)
+	}
+	if encoded, exists, err := store.Get(indexKey); err != nil || !exists {
+		t.Fatalf("portfolio index was not recreated: exists=%t err=%v", exists, err)
+	} else {
+		var index companyPortfolioIndex
+		if json.Unmarshal(encoded, &index) != nil || index.Version != companyPortfolioIndexVersion ||
+			len(index.IDs) != 1 || index.IDs[0] != "tea-shop" {
+			t.Fatalf("rebuilt index=%+v", index)
+		}
+	}
+	if _, err := store.Commit("company-index-corrupt", []storage.Mutation{{Key: indexKey, Value: []byte("not-json")}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.CompanyPortfolio("status", "guild", "owner", "", "", "", config); !errors.Is(err, storage.ErrCorrupt) {
+		t.Fatalf("corrupt owner index status error=%v", err)
+	}
+}
+
+func TestCompanyPortfolioConfigIsBoundedAndUnique(t *testing.T) {
+	valid := CompanyAssetDefinition{ID: "tea-shop", Name: "Tea Shop", FoundingCost: 10, DailyRevenue: 2}
+	for name, config := range map[string]CompanyPortfolioConfig{
+		"zero version":  {Assets: []CompanyAssetDefinition{valid}},
+		"empty catalog": {DefinitionVersion: 1},
+		"duplicate ID":  {DefinitionVersion: 1, Assets: []CompanyAssetDefinition{valid, valid}},
+		"invalid ID": {DefinitionVersion: 1, Assets: []CompanyAssetDefinition{{
+			ID: "TeaShop", Name: "Tea Shop", FoundingCost: 10, DailyRevenue: 2,
+		}}},
+		"negative cost": {DefinitionVersion: 1, Assets: []CompanyAssetDefinition{{
+			ID: "tea-shop", Name: "Tea Shop", FoundingCost: -1, DailyRevenue: 2,
+		}}},
+		"too many assets": {DefinitionVersion: 1, Assets: make([]CompanyAssetDefinition, maxCompanyAssets+1)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := ValidateCompanyPortfolioConfig(config); !errors.Is(err, ErrInvalidRequest) {
+				t.Fatalf("invalid company catalog error=%v", err)
+			}
+		})
 	}
 }
