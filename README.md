@@ -66,6 +66,9 @@ Multiple command definitions can also be validated and committed atomically with
 An explicit admin identity registers allowlisted definitions; application identities can
 execute them only with `command-execute`. A transfer commits both wallets, history, the
 idempotency result, and the rule version in one WAL transaction.
+The opt-in `economy.giveaway.v1` command escrows guild-scoped NekoCoin prizes,
+records bounded member entries, and atomically pays one cryptographically
+selected winner; see [`docs/virtual-giveaways.md`](docs/virtual-giveaways.md).
 The explicitly granted `economy-history` operation provides bounded,
 newest-first wallet-specific NekoCoin history; new financial changes and
 their ledger entries commit atomically. Historical activity from before the

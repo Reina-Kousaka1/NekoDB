@@ -525,7 +525,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 		response.Code, response.Message = "FORBIDDEN", "operation is not authorized"
 		return response
 	}
-	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.LoanAction != "" || req.BountyAction != "" || req.BountyID != "" || req.BountyDescription != "" || req.UpgradeAction != "" || req.CompanyAction != "" || req.CompanyName != "" || req.PropertyAction != "" || req.MiningRigAction != "" || req.PrestigeAction != "" || req.ReminderAction != "" || req.ReminderID != "" || req.ReminderText != "" || req.ReminderDueAt != nil || req.ReminderClaimID != "" || req.ReminderLimit != 0 || req.StockAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.RelationshipAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
+	if req.Operation != "command-execute" && req.Operation != "economy-adjust" && (req.ResponseContext != "" || req.ResponseLocale != "" || req.BankAction != "" || req.LoanAction != "" || req.BountyAction != "" || req.BountyID != "" || req.BountyDescription != "" || req.GiveawayAction != "" || req.GiveawayID != "" || req.GiveawayTitle != "" || req.UpgradeAction != "" || req.CompanyAction != "" || req.CompanyName != "" || req.PropertyAction != "" || req.MiningRigAction != "" || req.PrestigeAction != "" || req.ReminderAction != "" || req.ReminderID != "" || req.ReminderText != "" || req.ReminderDueAt != nil || req.ReminderClaimID != "" || req.ReminderLimit != 0 || req.StockAction != "" || req.TransformationAction != "" || req.SocialAction != "" || req.RelationshipAction != "" || req.ModerationAction != "" || req.ModmailAction != "" ||
 		req.ModmailMessageID != "" || req.ModmailDirection != "" || req.ModmailContent != "" || req.ModmailGeneration != 0 || req.ModmailCursor != "" || req.ModerationPhase != "" ||
 		req.ModmailDelivery != nil || req.ModmailClaimID != "" || req.ModmailChannelID != "" || req.ModmailChannelMessageID != "" ||
 		req.ModerationOutcome != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0 ||
@@ -770,7 +770,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			DailyReward: definition.DailyReward, RewardAmount: definition.RewardAmount, CooldownMS: definition.CooldownMS,
 			MaxBet: definition.MaxBet, RobSuccessBPS: definition.RobSuccessBPS, RobMaxAmount: definition.RobMaxAmount,
 			LoanLimit: definition.LoanLimit, LoanInterestBPS: definition.LoanInterestBPS,
-			BountyMaxReward: definition.BountyMaxReward,
+			BountyMaxReward: definition.BountyMaxReward, GiveawayMaxReward: definition.GiveawayMaxReward,
 			UpgradeBaseCost: definition.UpgradeBaseCost, UpgradeCostStep: definition.UpgradeCostStep,
 			UpgradeMaxLevel: definition.UpgradeMaxLevel, UpgradeBonusBPS: definition.UpgradeBonusBPS,
 			CompanyFoundingCost: definition.CompanyFoundingCost, CompanyDailyRevenue: definition.CompanyDailyRevenue,
@@ -819,6 +819,7 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			CareerAction: req.CareerAction, CareerCode: req.CareerCode, CareerActivity: req.CareerActivity,
 			PurchaseReference: req.PurchaseReference,
 			BankAction:        req.BankAction, LoanAction: req.LoanAction, BountyAction: req.BountyAction,
+			GiveawayAction: req.GiveawayAction, GiveawayID: req.GiveawayID, GiveawayTitle: req.GiveawayTitle,
 			UpgradeAction: req.UpgradeAction, CompanyAction: req.CompanyAction, CompanyName: req.CompanyName, PropertyAction: req.PropertyAction,
 			MiningRigAction: req.MiningRigAction,
 			PrestigeAction:  req.PrestigeAction,
@@ -921,6 +922,16 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				response.Code, response.Message = "BOUNTY_SELF_CLAIM", "the bounty creator cannot claim their own task"
 			case errors.Is(err, economy.ErrBountyFull), errors.Is(err, economy.ErrBountyHistory):
 				response.Code, response.Message = "BOUNTY_LIMIT_REACHED", "bounty or transition limit reached"
+			case errors.Is(err, economy.ErrGiveawayNotFound):
+				response.Code, response.Message = "GIVEAWAY_NOT_FOUND", "giveaway does not exist in this server"
+			case errors.Is(err, economy.ErrGiveawayNotOpen):
+				response.Code, response.Message = "GIVEAWAY_NOT_OPEN", "giveaway is not open for this action"
+			case errors.Is(err, economy.ErrGiveawayNotOwner):
+				response.Code, response.Message = "GIVEAWAY_FORBIDDEN", "only the giveaway creator may perform this action"
+			case errors.Is(err, economy.ErrGiveawayJoined):
+				response.Code, response.Message = "GIVEAWAY_ALREADY_ENTERED", "member has already entered this giveaway"
+			case errors.Is(err, economy.ErrGiveawayFull), errors.Is(err, economy.ErrGiveawayEntries):
+				response.Code, response.Message = "GIVEAWAY_LIMIT_REACHED", "giveaway capacity limit reached"
 			case errors.Is(err, economy.ErrWardrobePresetNotFound):
 				response.Code, response.Message = "PRESET_NOT_FOUND", "wardrobe preset is not available for this user"
 			case errors.Is(err, economy.ErrWardrobePresetLimit):
@@ -1070,6 +1081,14 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			converted := bountyResultToProtocol(*item)
 			converted.Bounties = bounties
 			response.CommandResult.Bounty = &converted
+		}
+		if result.Giveaway != nil {
+			item := result.Giveaway
+			converted := giveawayResultToProtocol(*item)
+			for _, giveaway := range item.Giveaways {
+				converted.Giveaways = append(converted.Giveaways, giveawayResultToProtocol(giveaway))
+			}
+			response.CommandResult.Giveaway = &converted
 		}
 		if result.Upgrade != nil {
 			item := result.Upgrade
@@ -2161,6 +2180,8 @@ func validCommandExecution(req v1.Request) bool {
 		(req.BountyAction == "" || req.BountyAction == "list" || req.BountyAction == "status" || req.BountyAction == "create" ||
 			req.BountyAction == "claim" || req.BountyAction == "approve" || req.BountyAction == "decline" || req.BountyAction == "cancel") &&
 		len(req.BountyID) <= 16 && len(req.BountyDescription) <= 1024 &&
+		(req.GiveawayAction == "" || req.GiveawayAction == "list" || req.GiveawayAction == "status" || req.GiveawayAction == "create" || req.GiveawayAction == "enter" || req.GiveawayAction == "end" || req.GiveawayAction == "cancel") &&
+		len(req.GiveawayID) <= 16 && len(req.GiveawayTitle) <= 160 &&
 		(req.UpgradeAction == "" || req.UpgradeAction == "status" || req.UpgradeAction == "buy") &&
 		(req.CompanyAction == "" || req.CompanyAction == "status" || req.CompanyAction == "found" || req.CompanyAction == "collect" || req.CompanyAction == "upgrade") &&
 		len(req.CompanyName) <= 256 && (req.PropertyAction == "" || req.PropertyAction == "status" || req.PropertyAction == "buy" || req.PropertyAction == "collect") &&
@@ -2381,6 +2402,13 @@ func bountyResultToProtocol(value economy.BountyResult) v1.BountyResult {
 		CreatorID: value.CreatorID, ClaimantID: value.ClaimantID, Description: value.Description, State: value.State,
 		Reward: value.Reward, WalletBalance: value.WalletBalance, UpdatedAt: value.UpdatedAt,
 		DefinitionVersion: value.DefinitionVersion}
+}
+
+func giveawayResultToProtocol(value economy.GiveawayResult) v1.GiveawayResult {
+	return v1.GiveawayResult{Action: value.Action, GuildID: value.GuildID, GiveawayID: value.GiveawayID,
+		CreatorID: value.CreatorID, Title: value.Title, State: value.State, Reward: value.Reward,
+		Participants: value.Participants, WinnerID: value.WinnerID, WalletBalance: value.WalletBalance,
+		UpdatedAt: value.UpdatedAt, DefinitionVersion: value.DefinitionVersion}
 }
 
 func commandRotation(rotation *v1.CatalogRotation) *command.CatalogRotation {

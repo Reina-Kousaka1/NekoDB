@@ -58,6 +58,9 @@ type Request struct {
 	BountyAction            string                  `json:"bounty_action,omitempty"`
 	BountyID                string                  `json:"bounty_id,omitempty"`
 	BountyDescription       string                  `json:"bounty_description,omitempty"`
+	GiveawayAction          string                  `json:"giveaway_action,omitempty"`
+	GiveawayID              string                  `json:"giveaway_id,omitempty"`
+	GiveawayTitle           string                  `json:"giveaway_title,omitempty"`
 	UpgradeAction           string                  `json:"upgrade_action,omitempty"`
 	CompanyAction           string                  `json:"company_action,omitempty"`
 	CompanyName             string                  `json:"company_name,omitempty"`
@@ -209,6 +212,7 @@ type CommandDefinition struct {
 	LoanLimit              int64                    `json:"loan_limit,omitempty"`
 	LoanInterestBPS        uint16                   `json:"loan_interest_bps,omitempty"`
 	BountyMaxReward        int64                    `json:"bounty_max_reward,omitempty"`
+	GiveawayMaxReward      int64                    `json:"giveaway_max_reward,omitempty"`
 	UpgradeBaseCost        int64                    `json:"upgrade_base_cost,omitempty"`
 	UpgradeCostStep        int64                    `json:"upgrade_cost_step,omitempty"`
 	UpgradeMaxLevel        uint16                   `json:"upgrade_max_level,omitempty"`
@@ -464,6 +468,7 @@ type CommandResult struct {
 	Bank                 *BankResult            `json:"bank,omitempty"`
 	Loan                 *LoanResult            `json:"loan,omitempty"`
 	Bounty               *BountyResult          `json:"bounty,omitempty"`
+	Giveaway             *GiveawayResult        `json:"giveaway,omitempty"`
 	Upgrade              *UpgradeResult         `json:"upgrade,omitempty"`
 	Company              *CompanyResult         `json:"company,omitempty"`
 	Property             *PropertyResult        `json:"property,omitempty"`
@@ -996,6 +1001,23 @@ type BountyResult struct {
 	Bounties          []BountyResult `json:"bounties,omitempty"`
 }
 
+// GiveawayResult is one bounded guild-scoped, escrowed random-prize giveaway.
+type GiveawayResult struct {
+	Action            string           `json:"action"`
+	GuildID           string           `json:"guild_id"`
+	GiveawayID        string           `json:"giveaway_id,omitempty"`
+	CreatorID         string           `json:"creator_id,omitempty"`
+	Title             string           `json:"title,omitempty"`
+	State             string           `json:"state,omitempty"`
+	Reward            int64            `json:"reward,omitempty"`
+	Participants      uint32           `json:"participants,omitempty"`
+	WinnerID          string           `json:"winner_id,omitempty"`
+	WalletBalance     int64            `json:"wallet_balance,omitempty"`
+	UpdatedAt         time.Time        `json:"updated_at,omitempty"`
+	DefinitionVersion uint64           `json:"definition_version,omitempty"`
+	Giveaways         []GiveawayResult `json:"giveaways,omitempty"`
+}
+
 // ExperienceResult is one committed guild-scoped XP award.
 type ExperienceResult struct {
 	GuildID           string    `json:"guild_id"`
@@ -1180,6 +1202,7 @@ func ValidateRequest(req Request) error {
 		len(req.RecipientID) > maxNameBytes ||
 		len(req.ItemID) > 32 || len(req.ListingID) > maxIDBytes || len(req.MarketplaceCursor) > maxIDBytes || len(req.MarketplaceAction) > 16 ||
 		len(req.StockAction) > 16 || len(req.LoanAction) > 8 || len(req.BountyAction) > 8 || len(req.BountyID) > 16 ||
+		len(req.GiveawayAction) > 8 || len(req.GiveawayID) > 16 || len(req.GiveawayTitle) > 160 ||
 		len(req.BountyDescription) > 1024 || req.Quantity < 0 || len(req.UpgradeAction) > 8 ||
 		len(req.CompanyAction) > 16 || len(req.CompanyName) > 256 || len(req.PropertyAction) > 16 || len(req.MiningRigAction) > 16 || len(req.PrestigeAction) > 16 ||
 		len(req.ReminderAction) > 16 || len(req.ReminderID) > maxIDBytes || len(req.ReminderText) > 500 || len(req.ReminderClaimID) > 64 || req.ReminderLimit < 0 || req.ReminderLimit > 64 ||
@@ -1202,6 +1225,9 @@ func ValidateRequest(req Request) error {
 		return ErrInvalidFrame
 	}
 	if (req.BountyAction != "" || req.BountyID != "" || req.BountyDescription != "") && req.Operation != "command-execute" {
+		return ErrInvalidFrame
+	}
+	if (req.GiveawayAction != "" || req.GiveawayID != "" || req.GiveawayTitle != "") && req.Operation != "command-execute" {
 		return ErrInvalidFrame
 	}
 	if req.UpgradeAction != "" && req.Operation != "command-execute" {

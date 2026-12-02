@@ -328,6 +328,26 @@ func TestBountyCommandFieldsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestGiveawayCommandFieldsRoundTrip(t *testing.T) {
+	request := Request{Version: Version, RequestID: "giveaway-request", Operation: "command-execute", Command: "giveaway",
+		GiveawayAction: "create", GiveawayTitle: "A small community prize", Amount: 250, IdempotencyKey: "giveaway-create"}
+	var frame bytes.Buffer
+	if err := WriteRequest(&frame, request); err != nil { t.Fatal(err) }
+	decoded, err := ReadRequest(&frame)
+	if err != nil || decoded.GiveawayAction != request.GiveawayAction || decoded.GiveawayTitle != request.GiveawayTitle || decoded.Amount != request.Amount {
+		t.Fatalf("decoded=%+v err=%v", decoded, err)
+	}
+	response := Response{Version: Version, RequestID: request.RequestID, OK: true, CommandResult: &CommandResult{
+		Name: "giveaway", Kind: "economy.giveaway.v1", Giveaway: &GiveawayResult{Action: "create", GuildID: "guild",
+			GiveawayID: "0123456789abcdef", State: "open", Reward: 250}}}
+	frame.Reset()
+	if err := WriteResponse(&frame, response); err != nil { t.Fatal(err) }
+	decodedResponse, err := ReadResponse(&frame)
+	if err != nil || decodedResponse.CommandResult == nil || decodedResponse.CommandResult.Giveaway == nil || decodedResponse.CommandResult.Giveaway.Reward != 250 {
+		t.Fatalf("response=%+v err=%v", decodedResponse, err)
+	}
+}
+
 func TestCompanyCommandFieldsRoundTrip(t *testing.T) {
 	request := Request{Version: Version, RequestID: "company-request", Operation: "command-execute", Command: "firma",
 		Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678",

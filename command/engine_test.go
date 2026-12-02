@@ -60,6 +60,7 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "bank", Version: 1, Kind: KindBank, Enabled: true},
 		{Name: "loan", Version: 1, Kind: KindLoan, Enabled: true, LoanLimit: 10_000, LoanInterestBPS: 250},
 		{Name: "bounty", Version: 1, Kind: KindBounty, Enabled: true, BountyMaxReward: 1_000},
+		{Name: "giveaway", Version: 1, Kind: KindGiveaway, Enabled: true, GiveawayMaxReward: 1_000},
 		{Name: "upgrade", Version: 1, Kind: KindUpgrade, Enabled: true, UpgradeBaseCost: 250,
 			UpgradeCostStep: 100, UpgradeMaxLevel: 5, UpgradeBonusBPS: 500},
 		{Name: "moderation-case", Version: 1, Kind: KindModerationCase, Enabled: true},
@@ -84,6 +85,8 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "loan", Version: 1, Kind: KindLoan, Enabled: true, LoanLimit: 10, LoanInterestBPS: 10_001},
 		{Name: "bounty", Version: 1, Kind: KindBounty, Enabled: true},
 		{Name: "bounty", Version: 1, Kind: KindBounty, Enabled: true, BountyMaxReward: 1_000_000_001},
+		{Name: "giveaway", Version: 1, Kind: KindGiveaway, Enabled: true, GiveawayMaxReward: 0},
+		{Name: "giveaway", Version: 1, Kind: KindGiveaway, Enabled: true, GiveawayMaxReward: 1_000_000_001},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{
 			{ID: "duplicate", Name: "First", Price: 1}, {ID: "duplicate", Name: "Second", Price: 2},
 		}},
@@ -146,6 +149,38 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		if err := ValidateDefinition(definition); !errors.Is(err, ErrInvalid) {
 			t.Errorf("invalid definition %+v error=%v", definition, err)
 		}
+	}
+}
+
+func TestGiveawayCommandExecutesTypedAtomicDomainOperation(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "giveaway.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.PutDefinition("nekotori", "economy", Definition{Name: "giveaway", Version: 1,
+		Kind: KindGiveaway, Enabled: true, GiveawayMaxReward: 500}); err != nil {
+		t.Fatal(err)
+	}
+	wallet, err := economy.NewScoped(store, economy.DailyConfig{Reward: 1, Cooldown: time.Second}, "nekotori\x00economy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wallet.AdjustWallet("guild", "host", "operator", 500, "synthetic command test funding", "seed-giveaway-command"); err != nil {
+		t.Fatal(err)
+	}
+	create, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "giveaway",
+		GuildID: "guild", UserID: "host", GiveawayAction: "create", GiveawayTitle: "A small community prize",
+		Amount: 200, IdempotencyKey: "create-giveaway-command"})
+	if err != nil || create.Giveaway == nil || create.Giveaway.State != "open" {
+		t.Fatalf("create=%+v err=%v", create, err)
+	}
+	entry, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "giveaway",
+		GuildID: "guild", UserID: "member", GiveawayAction: "enter", GiveawayID: create.Giveaway.GiveawayID,
+		IdempotencyKey: "enter-giveaway-command"})
+	if err != nil || entry.Giveaway == nil || entry.Giveaway.Participants != 1 {
+		t.Fatalf("entry=%+v err=%v", entry, err)
 	}
 }
 

@@ -73,6 +73,8 @@ const (
 	KindLoan = "economy.loan.v1"
 	// KindBounty identifies guild-scoped escrowed task rewards.
 	KindBounty = "economy.bounty.v1"
+	// KindGiveaway identifies guild-scoped, escrowed random-prize giveaways.
+	KindGiveaway = "economy.giveaway.v1"
 	// KindUpgrade identifies the guild-scoped work-reward upgrade.
 	KindUpgrade = "economy.upgrade.v1"
 	// KindCompany identifies a guild-scoped virtual company.
@@ -157,6 +159,7 @@ type Definition struct {
 	LoanLimit              int64                     `json:"loan_limit,omitempty"`
 	LoanInterestBPS        uint16                    `json:"loan_interest_bps,omitempty"`
 	BountyMaxReward        int64                     `json:"bounty_max_reward,omitempty"`
+	GiveawayMaxReward      int64                     `json:"giveaway_max_reward,omitempty"`
 	UpgradeBaseCost        int64                     `json:"upgrade_base_cost,omitempty"`
 	UpgradeCostStep        int64                     `json:"upgrade_cost_step,omitempty"`
 	UpgradeMaxLevel        uint16                    `json:"upgrade_max_level,omitempty"`
@@ -306,6 +309,9 @@ type Invocation struct {
 	BountyAction            string
 	BountyID                string
 	BountyDescription       string
+	GiveawayAction          string
+	GiveawayID              string
+	GiveawayTitle           string
 	Amount                  int64
 	ModerationAction        string
 	ModerationPhase         string
@@ -357,6 +363,7 @@ type Result struct {
 	Bank                 *economy.BankResult           `json:"bank,omitempty"`
 	Loan                 *economy.LoanResult           `json:"loan,omitempty"`
 	Bounty               *economy.BountyResult         `json:"bounty,omitempty"`
+	Giveaway             *economy.GiveawayResult       `json:"giveaway,omitempty"`
 	Upgrade              *economy.UpgradeResult        `json:"upgrade,omitempty"`
 	Company              *economy.CompanyResult        `json:"company,omitempty"`
 	Property             *economy.PropertyResult       `json:"property,omitempty"`
@@ -488,6 +495,9 @@ func ValidateDefinition(definition Definition) error {
 	if definition.Kind != KindBounty && definition.BountyMaxReward != 0 {
 		return ErrInvalid
 	}
+	if definition.Kind != KindGiveaway && definition.GiveawayMaxReward != 0 {
+		return ErrInvalid
+	}
 	if definition.Kind != KindUpgrade && (definition.UpgradeBaseCost != 0 || definition.UpgradeCostStep != 0 ||
 		definition.UpgradeMaxLevel != 0 || definition.UpgradeBonusBPS != 0) {
 		return ErrInvalid
@@ -561,6 +571,11 @@ func ValidateDefinition(definition Definition) error {
 		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 ||
 			len(definition.Products) != 0 || len(definition.RewardOutcomes) != 0 || definition.BountyMaxReward < 1 ||
 			definition.BountyMaxReward > 1_000_000_000 {
+			return ErrInvalid
+		}
+	case KindGiveaway:
+		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 ||
+			len(definition.Products) != 0 || definition.GiveawayMaxReward < 1 || definition.GiveawayMaxReward > 1_000_000_000 {
 			return ErrInvalid
 		}
 	case KindUpgrade:
@@ -1232,6 +1247,9 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 	if definition.Kind != KindBounty && (invocation.BountyAction != "" || invocation.BountyID != "" || invocation.BountyDescription != "") {
 		return Result{}, ErrInvalid
 	}
+	if definition.Kind != KindGiveaway && (invocation.GiveawayAction != "" || invocation.GiveawayID != "" || invocation.GiveawayTitle != "") {
+		return Result{}, ErrInvalid
+	}
 	if definition.Kind != KindMarketplace && definition.Kind != KindOpenCrates && definition.Kind != KindStockMarket && (invocation.MarketplaceAction != "" || invocation.ListingID != "" ||
 		invocation.MarketplaceCursor != "" || invocation.Quantity != 0) {
 		return Result{}, ErrInvalid
@@ -1755,6 +1773,23 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		result.DefinitionVersion = definition.Version
 		result.Duplicate, result.Bounty = bounty.Duplicate, &bounty
+	case KindGiveaway:
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.PurchaseReference != "" ||
+			invocation.BankAction != "" || invocation.LoanAction != "" || invocation.StockAction != "" || invocation.BountyAction != "" {
+			return Result{}, ErrInvalid
+		}
+		mutating := invocation.GiveawayAction != "list" && invocation.GiveawayAction != "status"
+		if mutating && invocation.IdempotencyKey == "" || !mutating && invocation.IdempotencyKey != "" {
+			return Result{}, ErrInvalid
+		}
+		giveaway, err := economyEngine.Giveaway(invocation.GiveawayAction, invocation.GuildID, invocation.UserID,
+			invocation.GiveawayID, invocation.GiveawayTitle, invocation.Amount,
+			economy.GiveawayConfig{MaxReward: definition.GiveawayMaxReward, DefinitionVersion: definition.Version}, invocation.IdempotencyKey)
+		if err != nil {
+			return Result{}, err
+		}
+		result.DefinitionVersion = definition.Version
+		result.Duplicate, result.Giveaway = giveaway.Duplicate, &giveaway
 	case KindUpgrade:
 		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.BankAction != "" ||
 			invocation.PurchaseReference != "" || (invocation.UpgradeAction != "buy" && invocation.UpgradeAction != "status") ||
