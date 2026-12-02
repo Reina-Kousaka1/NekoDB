@@ -1161,6 +1161,12 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 				Payout: item.Payout, Net: item.Net, Balance: item.Balance, Symbols: item.Symbols,
 				PlayedAt: item.PlayedAt, DefinitionVersion: item.DefinitionVersion}
 		}
+		if result.Coinflip != nil {
+			item := result.Coinflip
+			response.CommandResult.Coinflip = &v1.CoinflipResult{GuildID: item.GuildID, UserID: item.UserID,
+				Choice: item.Choice, Outcome: item.Outcome, Won: item.Won, Bet: item.Bet, Payout: item.Payout,
+				Net: item.Net, Balance: item.Balance, PlayedAt: item.PlayedAt, DefinitionVersion: item.DefinitionVersion}
+		}
 		if result.CrateOpen != nil {
 			item := result.CrateOpen
 			rewards := make([]v1.CrateReward, len(item.Rewards))

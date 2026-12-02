@@ -47,6 +47,8 @@ const (
 	KindRob = "economy.rob.v1"
 	// KindSlots identifies the compiled, wager-backed slots operation.
 	KindSlots = "economy.slots.v1"
+	// KindCoinflip identifies the compiled, wager-backed coinflip operation.
+	KindCoinflip = "economy.coinflip.v1"
 	// KindOpenCrates identifies an atomic inventory crate-opening operation.
 	KindOpenCrates = "economy.opencrates.v1"
 	// KindStockMarket identifies the guild-scoped virtual stock market.
@@ -382,6 +384,7 @@ type Result struct {
 	Achievements         *economy.AchievementResult    `json:"achievements,omitempty"`
 	Reward               *economy.RewardResult         `json:"reward,omitempty"`
 	Slots                *economy.SlotsResult          `json:"slots,omitempty"`
+	Coinflip             *economy.CoinflipResult       `json:"coinflip,omitempty"`
 	CrateOpen            *economy.OpenCratesResult     `json:"crate_open,omitempty"`
 	Profile              *economy.Profile              `json:"profile,omitempty"`
 	Purchase             *economy.PurchaseResult       `json:"purchase,omitempty"`
@@ -488,7 +491,10 @@ func ValidateDefinition(definition Definition) error {
 	if definition.Kind != KindFishing && definition.Kind != KindMining && definition.Kind != KindCrime && len(definition.RewardOutcomes) != 0 {
 		return ErrInvalid
 	}
-	if definition.Kind != KindSlots && (definition.MaxBet != 0 || len(definition.SlotSymbols) != 0) {
+	if definition.Kind != KindSlots && definition.Kind != KindCoinflip && (definition.MaxBet != 0 || len(definition.SlotSymbols) != 0) {
+		return ErrInvalid
+	}
+	if definition.Kind == KindCoinflip && len(definition.SlotSymbols) != 0 {
 		return ErrInvalid
 	}
 	if definition.Kind != KindOpenCrates && (definition.CrateID != "" || definition.CrateName != "" || len(definition.CrateOutcomes) != 0) {
@@ -648,6 +654,15 @@ func ValidateDefinition(definition Definition) error {
 		if economy.ValidateSlotsConfig(economy.SlotsConfig{MaxBet: definition.MaxBet,
 			Cooldown: time.Duration(definition.CooldownMS) * time.Millisecond, DefinitionVersion: definition.Version,
 			Symbols: definition.SlotSymbols, SelectSymbols: func() ([3]string, error) { return [3]string{}, nil }}) != nil {
+			return ErrInvalid
+		}
+	case KindCoinflip:
+		if definition.Name != "coinflip" || definition.DailyReward != 0 || definition.RewardAmount != 0 ||
+			len(definition.Products) != 0 || len(definition.RewardOutcomes) != 0 || definition.CooldownMS < int64(time.Second/time.Millisecond) ||
+			definition.CooldownMS > int64((365*24*time.Hour)/time.Millisecond) ||
+			economy.ValidateCoinflipConfig(economy.CoinflipConfig{MaxBet: definition.MaxBet,
+				Cooldown: time.Duration(definition.CooldownMS) * time.Millisecond, DefinitionVersion: definition.Version,
+				SelectSide: func() (string, error) { return "heads", nil }}) != nil {
 			return ErrInvalid
 		}
 	case KindOpenCrates:
@@ -1034,6 +1049,20 @@ func selectSlotsSymbols(engine *Engine, symbols []economy.SlotSymbol) ([3]string
 		}
 	}
 	return selected, nil
+}
+
+func selectCoinflipSide(engine *Engine) (string, error) {
+	if engine == nil || engine.randomBelow == nil {
+		return "", ErrInvalid
+	}
+	selection, err := engine.randomBelow(2)
+	if err != nil {
+		return "", err
+	}
+	if selection >= 2 {
+		return "", ErrInvalid
+	}
+	return []string{"heads", "tails"}[selection], nil
 }
 
 func validNailEnum(value string, allowed ...string) bool {
@@ -2322,6 +2351,21 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		result.DefinitionVersion = spin.DefinitionVersion
 		result.Duplicate, result.Slots = spin.Duplicate, &spin
+	case KindCoinflip:
+		if invocation.RecipientID != "" || (invocation.ItemID != "heads" && invocation.ItemID != "tails") ||
+			invocation.BankAction != "" || invocation.PurchaseReference != "" || invocation.Amount < 1 ||
+			invocation.Amount > definition.MaxBet || invocation.IdempotencyKey == "" {
+			return Result{}, ErrInvalid
+		}
+		flip, err := economyEngine.PlayCoinflip(invocation.GuildID, invocation.UserID, invocation.IdempotencyKey,
+			invocation.ItemID, invocation.Amount, economy.CoinflipConfig{MaxBet: definition.MaxBet,
+				Cooldown: time.Duration(definition.CooldownMS) * time.Millisecond, DefinitionVersion: definition.Version,
+				SelectSide: func() (string, error) { return selectCoinflipSide(e) }})
+		if err != nil {
+			return Result{}, err
+		}
+		result.DefinitionVersion = flip.DefinitionVersion
+		result.Duplicate, result.Coinflip = flip.Duplicate, &flip
 	case KindOpenCrates:
 		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.Slot != "" ||
 			invocation.PurchaseReference != "" || invocation.BankAction != "" || invocation.MarketplaceAction != "" ||

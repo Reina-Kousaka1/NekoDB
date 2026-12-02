@@ -37,6 +37,7 @@ func TestValidateDefinitionAllowsOnlyTypedDataRules(t *testing.T) {
 		{Name: "slots", Version: 1, Kind: KindSlots, Enabled: true, CooldownMS: 60000, MaxBet: 100,
 			SlotSymbols: []economy.SlotSymbol{{ID: "crown", Name: "Golden Crown", Weight: 2, PayoutMultiplier: 20000},
 				{ID: "moon", Name: "Moon", Weight: 3}, {ID: "bell", Name: "Silver Bell", Weight: 4}}},
+		{Name: "coinflip", Version: 1, Kind: KindCoinflip, Enabled: true, CooldownMS: 60000, MaxBet: 100},
 		{Name: "balance", Version: 1, Kind: KindBalance, Enabled: true},
 		{Name: "profile", Version: 1, Kind: KindProfile, Enabled: true},
 		{Name: "buy", Version: 1, Kind: KindPurchase, Enabled: true, Products: []Product{{ID: "tea-cup", Name: "Tea Cup", Price: 25}}},
@@ -494,6 +495,64 @@ func TestSlotsCommandCommitsWagerOutcomeAndReplaysAcrossDefinitionChanges(t *tes
 	tooLarge.IdempotencyKey, tooLarge.Amount = "spin-too-large", 51
 	if _, err := engine.Execute(tooLarge); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("over-limit wager error=%v", err)
+	}
+}
+
+func TestCoinflipCommandCommitsWagerAndReplaysWithoutDuplicateCredit(t *testing.T) {
+	store := openCommandStore(t, filepath.Join(t.TempDir(), "coinflip-command.wal"))
+	defer store.Close()
+	engine, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine.now = func() time.Time { return time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC) }
+	if _, err := engine.PutDefinition("nekotori", "economy", Definition{Name: "daily", Version: 1, Kind: KindDaily,
+		Enabled: true, DailyReward: 100, CooldownMS: 86_400_000}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Execute(Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "daily",
+		GuildID: "guild", UserID: "user", IdempotencyKey: "daily-seed"}); err != nil {
+		t.Fatal(err)
+	}
+	definition := Definition{Name: "coinflip", Version: 1, Kind: KindCoinflip, Enabled: true, CooldownMS: 60_000, MaxBet: 50}
+	if _, err := engine.PutDefinition("nekotori", "economy", definition); err != nil {
+		t.Fatal(err)
+	}
+	draws := 0
+	engine.randomBelow = func(limit uint32) (uint32, error) {
+		draws++
+		if limit != 2 {
+			return 0, ErrInvalid
+		}
+		return 0, nil
+	}
+	invocation := Invocation{ApplicationID: "nekotori", Namespace: "economy", Name: "coinflip", GuildID: "guild", UserID: "user",
+		ItemID: "heads", Amount: 25, IdempotencyKey: "flip-1"}
+	first, err := engine.Execute(invocation)
+	if err != nil || first.Coinflip == nil || first.Coinflip.Outcome != "heads" || !first.Coinflip.Won ||
+		first.Coinflip.Payout != 50 || first.Coinflip.Net != 25 || first.Coinflip.Balance != 125 || first.Duplicate {
+		t.Fatalf("initial coinflip=%+v err=%v", first, err)
+	}
+	updated := definition
+	updated.Version = 2
+	if _, err := engine.PutDefinition("nekotori", "economy", updated); err != nil {
+		t.Fatal(err)
+	}
+	engine.randomBelow = func(uint32) (uint32, error) { return 0, errors.New("synthetic entropy failure") }
+	replay, err := engine.Execute(invocation)
+	if err != nil || replay.Coinflip == nil || !replay.Duplicate || replay.DefinitionVersion != 1 ||
+		replay.Coinflip.Balance != first.Coinflip.Balance || draws != 1 {
+		t.Fatalf("coinflip replay=%+v draws=%d err=%v", replay, draws, err)
+	}
+	changed := invocation
+	changed.ItemID, changed.IdempotencyKey = "tails", "flip-1"
+	if _, err := engine.Execute(changed); !errors.Is(err, economy.ErrIdempotency) {
+		t.Fatalf("changed payload with same key error=%v", err)
+	}
+	cooldown := invocation
+	cooldown.IdempotencyKey = "flip-cooldown"
+	if _, err := engine.Execute(cooldown); !errors.Is(err, economy.ErrCooldown) {
+		t.Fatalf("coinflip cooldown error=%v", err)
 	}
 }
 

@@ -475,6 +475,7 @@ type CommandResult struct {
 	CryptoMarket         *CryptoMarketResult    `json:"crypto_market,omitempty"`
 	Reward               *RewardResult          `json:"reward,omitempty"`
 	Slots                *SlotsResult           `json:"slots,omitempty"`
+	Coinflip             *CoinflipResult        `json:"coinflip,omitempty"`
 	CrateOpen            *CrateOpenResult       `json:"crate_open,omitempty"`
 	Profile              *ProfileResult         `json:"profile,omitempty"`
 	Purchase             *PurchaseResult        `json:"purchase,omitempty"`
@@ -720,6 +721,21 @@ type SlotsResult struct {
 	Net               int64     `json:"net"`
 	Balance           int64     `json:"balance"`
 	Symbols           [3]string `json:"symbols"`
+	PlayedAt          time.Time `json:"played_at"`
+	DefinitionVersion uint64    `json:"definition_version"`
+}
+
+// CoinflipResult is the committed result of one configured, guild-scoped wager.
+type CoinflipResult struct {
+	GuildID           string    `json:"guild_id"`
+	UserID            string    `json:"user_id"`
+	Choice            string    `json:"choice"`
+	Outcome           string    `json:"outcome"`
+	Won               bool      `json:"won"`
+	Bet               int64     `json:"bet"`
+	Payout            int64     `json:"payout"`
+	Net               int64     `json:"net"`
+	Balance           int64     `json:"balance"`
 	PlayedAt          time.Time `json:"played_at"`
 	DefinitionVersion uint64    `json:"definition_version"`
 }

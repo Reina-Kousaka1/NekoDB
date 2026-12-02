@@ -280,6 +280,43 @@ func TestSlotsDefinitionAndResultRoundTrip(t *testing.T) {
 	}
 }
 
+func TestCoinflipDefinitionRequestAndResultRoundTrip(t *testing.T) {
+	definition := CommandDefinition{Name: "coinflip", Version: 4, Kind: "economy.coinflip.v1", Enabled: true,
+		CooldownMS: 60_000, MaxBet: 500}
+	encoded, err := json.Marshal(definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded CommandDefinition
+	if err := json.Unmarshal(encoded, &decoded); err != nil || decoded.Name != definition.Name || decoded.MaxBet != definition.MaxBet {
+		t.Fatalf("coinflip definition round trip=%+v err=%v", decoded, err)
+	}
+	request := Request{Version: Version, RequestID: "coinflip-request", Operation: "command-execute", Command: "coinflip",
+		Namespace: "nekotori", GuildID: "123456789012345678", UserID: "223456789012345678", ItemID: "heads", Amount: 25,
+		IdempotencyKey: "coinflip-idempotency"}
+	var requestFrame bytes.Buffer
+	if err := WriteRequest(&requestFrame, request); err != nil {
+		t.Fatal(err)
+	}
+	decodedRequest, err := ReadRequest(&requestFrame)
+	if err != nil || decodedRequest.ItemID != request.ItemID || decodedRequest.Amount != request.Amount || decodedRequest.IdempotencyKey != request.IdempotencyKey {
+		t.Fatalf("coinflip request round trip=%+v err=%v", decodedRequest, err)
+	}
+	response := Response{Version: Version, RequestID: request.RequestID, OK: true, CommandResult: &CommandResult{
+		Name: "coinflip", DefinitionVersion: 4, Kind: "economy.coinflip.v1", Coinflip: &CoinflipResult{
+			GuildID: request.GuildID, UserID: request.UserID, Choice: "heads", Outcome: "heads", Won: true, Bet: 25,
+			Payout: 50, Net: 25, Balance: 75, PlayedAt: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC), DefinitionVersion: 4}}}
+	var responseFrame bytes.Buffer
+	if err := WriteResponse(&responseFrame, response); err != nil {
+		t.Fatal(err)
+	}
+	decodedResponse, err := ReadResponse(&responseFrame)
+	if err != nil || decodedResponse.CommandResult == nil || decodedResponse.CommandResult.Coinflip == nil ||
+		!decodedResponse.CommandResult.Coinflip.Won || decodedResponse.CommandResult.Coinflip.Payout != 50 {
+		t.Fatalf("coinflip response round trip=%+v err=%v", decodedResponse.CommandResult, err)
+	}
+}
+
 func TestBankCommandFieldsRoundTrip(t *testing.T) {
 	request := Request{Version: Version, RequestID: "bank-request", Operation: "command-execute",
 		Command: "bank", Namespace: "nekotori", GuildID: "guild-1", UserID: "user-1",

@@ -120,6 +120,16 @@ returns the original symbols and balance without generating a new spin;
 reusing the key with a different wager is rejected. This operation has no
 real-money or external cryptocurrency functionality.
 
+The `economy.coinflip.v1` command kind enables a guild-scoped Neko Coins wager.
+Its definition contains a positive `max_bet` and `cooldown_ms`; execution
+supplies `item_id` as `heads` or `tails`, a positive `amount`, and an
+idempotency key. NekoDB selects either outcome with `crypto/rand`. A correct
+guess receives a gross payout of twice the wager; an incorrect guess loses the
+wager. The wallet update, cooldown, result, ledger entry, and idempotency receipt
+are committed atomically. Exact retries return the stored result without a
+second wallet mutation; changing the choice or bet with the same key is
+rejected. This is a virtual game only and has no real-money or wallet function.
+
 The `economy.opencrates.v1` command opens one to ten configured inventory
 crates per request. Definitions identify the crate item and contain at most 32
 unique weighted rewards, each granting a bounded positive item count. The

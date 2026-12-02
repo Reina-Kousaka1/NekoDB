@@ -548,6 +548,8 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	slotsDefinition := v1.CommandDefinition{Name: "slots", Version: 1, Kind: "economy.slots.v1", Enabled: true,
 		CooldownMS: 1_000, MaxBet: 50, SlotSymbols: []v1.SlotSymbol{{ID: "moon", Name: "Moon", Weight: 1, PayoutMultiplier: 20_000},
 			{ID: "star", Name: "Star", Weight: 1, PayoutMultiplier: 10_000}, {ID: "bell", Name: "Bell", Weight: 1}}}
+	coinflipDefinition := v1.CommandDefinition{Name: "coinflip", Version: 1, Kind: "economy.coinflip.v1", Enabled: true,
+		CooldownMS: 1_000, MaxBet: 50}
 	experienceDefinition := v1.CommandDefinition{Name: "experience", Version: 1, Kind: "economy.experience.v1", Enabled: true,
 		RewardAmount: 10, CooldownMS: int64(time.Minute / time.Millisecond)}
 	purchaseDefinition := v1.CommandDefinition{Name: "buy", Version: 1, Kind: "economy.purchase.v1", Enabled: true,
@@ -720,7 +722,7 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if _, err := admin.RegisterCommand(ctx, "nekotori", "test", transferDefinition); err != nil {
 		t.Fatal(err)
 	}
-	for _, definition := range []v1.CommandDefinition{weeklyDefinition, workDefinition, experienceDefinition, slotsDefinition, robDefinition, stockDefinition, cryptoDefinition, loanDefinition, upgradeDefinition, companyDefinition, propertyDefinition} {
+	for _, definition := range []v1.CommandDefinition{weeklyDefinition, workDefinition, experienceDefinition, slotsDefinition, coinflipDefinition, robDefinition, stockDefinition, cryptoDefinition, loanDefinition, upgradeDefinition, companyDefinition, propertyDefinition} {
 		if _, err := admin.RegisterCommand(ctx, "nekotori", "test", definition); err != nil {
 			t.Fatalf("register %s: %v", definition.Name, err)
 		}
@@ -1046,6 +1048,19 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 	if err != nil || !slotsReplay.Duplicate || slotsReplay.Slots == nil || slotsReplay.Slots.Balance != slots.Slots.Balance ||
 		slotsReplay.Slots.Symbols != slots.Slots.Symbols {
 		t.Fatalf("slots replay=%+v err=%v", slotsReplay, err)
+	}
+	coinflipRequest := v1.Request{Version: v1.Version, RequestID: "coinflip-command-1", Operation: "command-execute",
+		Command: "coinflip", Namespace: "test", GuildID: "guild-command", UserID: "slots-user", ItemID: "heads", Amount: 10,
+		IdempotencyKey: "coinflip-command-1"}
+	coinflipResult, err := db.Do(ctx, coinflipRequest)
+	if err != nil || !coinflipResult.OK || coinflipResult.CommandResult == nil || coinflipResult.CommandResult.Coinflip == nil ||
+		coinflipResult.CommandResult.Coinflip.Bet != 10 || coinflipResult.CommandResult.Coinflip.Choice != "heads" {
+		t.Fatalf("coinflip command over protocol=%+v err=%v", coinflipResult, err)
+	}
+	coinflipReplay, err := db.Do(ctx, coinflipRequest)
+	if err != nil || !coinflipReplay.OK || coinflipReplay.CommandResult == nil || !coinflipReplay.CommandResult.Duplicate ||
+		coinflipReplay.CommandResult.Coinflip == nil || coinflipReplay.CommandResult.Coinflip.Balance != coinflipResult.CommandResult.Coinflip.Balance {
+		t.Fatalf("coinflip replay over protocol=%+v err=%v", coinflipReplay, err)
 	}
 	catalog, err := db.ExecuteCatalog(ctx, "test", "buy", "guild-command", "user-command", "catalog-read-1")
 	if err != nil || len(catalog) != 4 || catalog[0].ID != "dynamic-cup" || catalog[0].Price != 10 ||
