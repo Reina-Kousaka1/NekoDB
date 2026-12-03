@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
+	"github.com/Reina-Kousaka1/NekoDB/vectordb"
 )
 
 type runtimeCounters struct {
@@ -34,7 +35,8 @@ func validEmptyMonitoringRequest(req v1.Request) bool {
 		req.SuggestionClaimID == "" && req.SuggestionDiscordMessageID == "" && req.SocialAction == "" && req.TargetID == "" && req.Reason == "" &&
 		req.DurationMS == 0 && req.PurgeLimit == 0 && len(req.Value) == 0 && req.IdempotencyKey == "" &&
 		req.VectorCollection == "" && req.VectorID == "" && len(req.Vector) == 0 && req.VectorDimensions == 0 &&
-		req.VectorMetric == "" && req.VectorTopK == 0
+		req.VectorMetric == "" && req.VectorTopK == 0 && req.VectorMinScore == nil && req.VectorMaxDistance == nil &&
+		req.VectorUpdatedAfter == nil && req.VectorUpdatedBefore == nil && len(req.VectorMetadata) == 0 && len(req.VectorMetadataFilter) == 0
 }
 
 // RuntimeMetrics returns a process-wide aggregate snapshot without client,
@@ -64,6 +66,7 @@ func (s *Server) RuntimeMetrics() (v1.RuntimeMetrics, error) {
 	if !stats.LastTransactionCommitAt.IsZero() {
 		lastTransactionCommitAt = &stats.LastTransactionCommitAt
 	}
+	vectorMetrics := vectordb.Metrics()
 	return v1.RuntimeMetrics{
 		CollectedAt:                         time.Now().UTC(),
 		UptimeMilliseconds:                  max(int64(0), time.Since(s.startedAt).Milliseconds()),
@@ -73,6 +76,13 @@ func (s *Server) RuntimeMetrics() (v1.RuntimeMetrics, error) {
 		RequestsTotal:                       s.metrics.requestsTotal.Load(),
 		RequestsFailed:                      s.metrics.requestsFailed.Load(),
 		RequestDurationNanosTotal:           s.metrics.requestDurationNanosTotal.Load(),
+		VectorQueriesTotal:                  vectorMetrics.TotalQueries,
+		VectorQueriesFailed:                 vectorMetrics.FailedQueries,
+		VectorQueriesActive:                 vectorMetrics.ActiveQueries,
+		VectorQueryDurationNanosTotal:       vectorMetrics.DurationNanosTotal,
+		VectorQueryP50Milliseconds:          vectorMetrics.P50Milliseconds,
+		VectorQueryP95Milliseconds:          vectorMetrics.P95Milliseconds,
+		VectorQueryP99Milliseconds:          vectorMetrics.P99Milliseconds,
 		CommandExecutionsTotal:              s.metrics.commandsTotal.Load(),
 		CommandExecutionsFailed:             s.metrics.commandsFailed.Load(),
 		CommandDurationNanosTotal:           s.metrics.commandDurationNanosTotal.Load(),

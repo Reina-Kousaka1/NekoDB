@@ -258,6 +258,48 @@ func (tx ReadTx) Scan(prefix, after string, limit int) ([]Entry, string, bool, e
 	return entries, next, more, nil
 }
 
+// ScanEach visits values under prefix without copying their byte slices. The
+// callback runs synchronously while the view remains valid and must not retain
+// or mutate value. Map iteration order is unspecified. This is intended for
+// bounded read-only scans whose caller can consume each value immediately.
+func (tx ReadTx) ScanEach(prefix string, limit int, visit func(key string, value []byte) error) (int, error) {
+	if visit == nil || limit < 1 || limit > maxScanPage || len(prefix) > maxKeyBytes {
+		return 0, ErrLimit
+	}
+	if tx.tracker != nil {
+		entries, _, more, err := tx.Scan(prefix, "", limit)
+		if err != nil {
+			return 0, err
+		}
+		if more {
+			return 0, ErrLimit
+		}
+		for _, entry := range entries {
+			if err := visit(entry.Key, entry.Value); err != nil {
+				return 0, err
+			}
+		}
+		return len(entries), nil
+	}
+	count := 0
+	for key := range tx.values {
+		if strings.HasPrefix(key, prefix) {
+			count++
+			if count > limit {
+				return 0, ErrLimit
+			}
+		}
+	}
+	for key, value := range tx.values {
+		if strings.HasPrefix(key, prefix) {
+			if err := visit(key, value); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return count, nil
+}
+
 func (tracker *readTracker) observe(key string, value []byte, exists bool, version uint64) {
 	tracker.mu.Lock()
 	defer tracker.mu.Unlock()

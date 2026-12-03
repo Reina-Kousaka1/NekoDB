@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -20,11 +21,15 @@ const (
 	// MaxVectorDimensions limits vector values accepted by protocol v1.
 	MaxVectorDimensions = 2048
 	// MaxVectorTopK limits vector search results accepted by protocol v1.
-	MaxVectorTopK = 100
-	maxIDBytes    = 128
-	maxNameBytes  = 64
-	maxKeyBytes   = 256
-	maxValueBytes = 700 << 10
+	MaxVectorTopK               = 100
+	MaxVectorMetadataEntries    = 32
+	MaxVectorMetadataKeyBytes   = 64
+	MaxVectorMetadataValueBytes = 512
+	MaxVectorMetadataBytes      = 4 << 10
+	maxIDBytes                  = 128
+	maxNameBytes                = 64
+	maxKeyBytes                 = 256
+	maxValueBytes               = 700 << 10
 	// MaxEconomyAuditEntries caps complete per-wallet ledger audits.
 	MaxEconomyAuditEntries = 100_000
 )
@@ -131,6 +136,12 @@ type Request struct {
 	VectorDimensions           int                        `json:"vector_dimensions,omitempty"`
 	VectorMetric               string                     `json:"vector_metric,omitempty"`
 	VectorTopK                 int                        `json:"vector_top_k,omitempty"`
+	VectorMinScore             *float64                   `json:"vector_min_score,omitempty"`
+	VectorMaxDistance          *float64                   `json:"vector_max_distance,omitempty"`
+	VectorUpdatedAfter         *time.Time                 `json:"vector_updated_after,omitempty"`
+	VectorUpdatedBefore        *time.Time                 `json:"vector_updated_before,omitempty"`
+	VectorMetadata             map[string]string          `json:"vector_metadata,omitempty"`
+	VectorMetadataFilter       map[string]string          `json:"vector_metadata_filter,omitempty"`
 }
 
 type Response struct {
@@ -180,9 +191,10 @@ type VectorCollection struct {
 
 // VectorRecord contains one persisted dense vector and its last update time.
 type VectorRecord struct {
-	ID        string    `json:"id"`
-	Values    []float32 `json:"values"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID        string            `json:"id"`
+	Values    []float32         `json:"values"`
+	Metadata  map[string]string `json:"metadata,omitempty"`
+	UpdatedAt time.Time         `json:"updated_at"`
 }
 
 // VectorResult contains one exact top-k match. Scores are ordered descending
@@ -1413,6 +1425,13 @@ type RuntimeMetrics struct {
 	RequestsTotal                       uint64     `json:"requests_total"`
 	RequestsFailed                      uint64     `json:"requests_failed"`
 	RequestDurationNanosTotal           uint64     `json:"request_duration_ns_total"`
+	VectorQueriesTotal                  uint64     `json:"vector_queries_total"`
+	VectorQueriesFailed                 uint64     `json:"vector_queries_failed"`
+	VectorQueriesActive                 uint64     `json:"vector_queries_active"`
+	VectorQueryDurationNanosTotal       uint64     `json:"vector_query_duration_ns_total"`
+	VectorQueryP50Milliseconds          float64    `json:"vector_query_p50_ms"`
+	VectorQueryP95Milliseconds          float64    `json:"vector_query_p95_ms"`
+	VectorQueryP99Milliseconds          float64    `json:"vector_query_p99_ms"`
 	CommandExecutionsTotal              uint64     `json:"command_executions_total"`
 	CommandExecutionsFailed             uint64     `json:"command_executions_failed"`
 	CommandDurationNanosTotal           uint64     `json:"command_duration_ns_total"`
@@ -1485,10 +1504,30 @@ func ValidateRequest(req Request) error {
 		req.VectorTopK < 0 || req.VectorTopK > MaxVectorTopK || len(req.Vector) > MaxVectorDimensions {
 		return ErrInvalidFrame
 	}
-	vectorOperation := req.Operation == "vector-collection-create" || req.Operation == "vector-upsert" || req.Operation == "vector-get" ||
-		req.Operation == "vector-delete" || req.Operation == "vector-search"
+	vectorOperation := req.Operation == "vector-collection-create" || req.Operation == "vector-upsert" || req.Operation == "vector-upsert-metadata" ||
+		req.Operation == "vector-get" || req.Operation == "vector-delete" || req.Operation == "vector-search" || req.Operation == "vector-search-filtered"
+	if !validVectorMetadata(req.VectorMetadata) || !validVectorMetadata(req.VectorMetadataFilter) {
+		return ErrInvalidFrame
+	}
 	if !vectorOperation && (req.VectorCollection != "" || req.VectorID != "" || len(req.Vector) != 0 || req.VectorDimensions != 0 ||
-		req.VectorMetric != "" || req.VectorTopK != 0) {
+		req.VectorMetric != "" || req.VectorTopK != 0 || req.VectorMinScore != nil || req.VectorMaxDistance != nil ||
+		req.VectorUpdatedAfter != nil || req.VectorUpdatedBefore != nil || len(req.VectorMetadata) != 0 || len(req.VectorMetadataFilter) != 0) {
+		return ErrInvalidFrame
+	}
+	if req.Operation != "vector-search-filtered" && (req.VectorMinScore != nil || req.VectorMaxDistance != nil ||
+		req.VectorUpdatedAfter != nil || req.VectorUpdatedBefore != nil) {
+		return ErrInvalidFrame
+	}
+	if req.Operation != "vector-upsert-metadata" && len(req.VectorMetadata) != 0 ||
+		req.Operation != "vector-search-filtered" && len(req.VectorMetadataFilter) != 0 {
+		return ErrInvalidFrame
+	}
+	if req.VectorMinScore != nil && (req.VectorMetric == "l2" || math.IsNaN(*req.VectorMinScore) || math.IsInf(*req.VectorMinScore, 0)) ||
+		req.VectorMaxDistance != nil && (req.VectorMetric != "l2" || *req.VectorMaxDistance < 0 ||
+			math.IsNaN(*req.VectorMaxDistance) || math.IsInf(*req.VectorMaxDistance, 0)) ||
+		req.VectorUpdatedAfter != nil && req.VectorUpdatedAfter.IsZero() ||
+		req.VectorUpdatedBefore != nil && req.VectorUpdatedBefore.IsZero() ||
+		req.VectorUpdatedAfter != nil && req.VectorUpdatedBefore != nil && !req.VectorUpdatedAfter.Before(*req.VectorUpdatedBefore) {
 		return ErrInvalidFrame
 	}
 	if vectorOperation {
@@ -1573,6 +1612,24 @@ func ValidateRequest(req Request) error {
 		return ErrInvalidFrame
 	}
 	return nil
+}
+
+func validVectorMetadata(metadata map[string]string) bool {
+	if len(metadata) > MaxVectorMetadataEntries {
+		return false
+	}
+	total := 0
+	for key, value := range metadata {
+		if key == "" || len(key) > MaxVectorMetadataKeyBytes || !utf8.ValidString(key) ||
+			len(value) > MaxVectorMetadataValueBytes || !utf8.ValidString(value) {
+			return false
+		}
+		total += len(key) + len(value)
+		if total > MaxVectorMetadataBytes {
+			return false
+		}
+	}
+	return true
 }
 
 func ReadRequest(r io.Reader) (Request, error) {
@@ -1669,7 +1726,8 @@ func ValidateResponse(response Response) bool {
 	}
 	if response.VectorRecord != nil {
 		record := response.VectorRecord
-		if record.ID == "" || len(record.ID) > 64 || len(record.Values) == 0 || len(record.Values) > MaxVectorDimensions || record.UpdatedAt.IsZero() {
+		if record.ID == "" || len(record.ID) > 64 || len(record.Values) == 0 || len(record.Values) > MaxVectorDimensions ||
+			record.UpdatedAt.IsZero() || !validVectorMetadata(record.Metadata) {
 			return false
 		}
 		for _, value := range record.Values {

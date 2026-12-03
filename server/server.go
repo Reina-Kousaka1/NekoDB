@@ -513,12 +513,14 @@ func (s *Server) serveConnection(conn net.Conn) {
 
 func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Response {
 	started := time.Now()
-	response := s.handleRequest(appID, principal, req)
+	ctx, cancel := context.WithTimeout(context.Background(), s.config.ReadTimeout)
+	defer cancel()
+	response := s.handleRequest(ctx, appID, principal, req)
 	s.recordRequest(req.Operation, response.OK, time.Since(started))
 	return response
 }
 
-func (s *Server) handleRequest(appID string, principal Principal, req v1.Request) v1.Response {
+func (s *Server) handleRequest(ctx context.Context, appID string, principal Principal, req v1.Request) v1.Response {
 	response := v1.Response{Version: v1.Version, RequestID: req.RequestID}
 	if !s.allowRate(appID, time.Now()) {
 		response.Code, response.Message = "RATE_LIMITED", "request rate limit exceeded"
@@ -610,17 +612,18 @@ func (s *Server) handleRequest(appID string, principal Principal, req v1.Request
 			return response
 		}
 		return s.handleCollection(appID, req, response)
-	case "vector-collection-create", "vector-upsert", "vector-get", "vector-delete", "vector-search":
+	case "vector-collection-create", "vector-upsert", "vector-upsert-metadata", "vector-get", "vector-delete", "vector-search", "vector-search-filtered":
 		if !validVectorRequest(req) {
 			response.Code, response.Message = "INVALID_REQUEST", "vector request is invalid"
 			return response
 		}
-		writeOperation := req.Operation == "vector-collection-create" || req.Operation == "vector-upsert" || req.Operation == "vector-delete"
+		writeOperation := req.Operation == "vector-collection-create" || req.Operation == "vector-upsert" ||
+			req.Operation == "vector-upsert-metadata" || req.Operation == "vector-delete"
 		if writeOperation && principal.Role != RoleAdmin && principal.Role != RoleApplication {
 			response.Code, response.Message = "FORBIDDEN", "principal role cannot mutate vectors"
 			return response
 		}
-		return s.handleVector(appID, req, response)
+		return s.handleVector(ctx, appID, req, response)
 	case "health":
 		if req.Command != "" || req.TargetApplicationID != "" || req.Namespace != "" || req.Key != "" || req.GuildID != "" || req.UserID != "" || req.RecipientID != "" || req.ItemID != "" || req.Slot != "" || req.PresetAction != "" || req.PresetName != "" || req.Amount != 0 || len(req.Value) != 0 || req.IdempotencyKey != "" {
 			response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
@@ -1618,6 +1621,11 @@ func (s *Server) mutate(appID string, req v1.Request, response v1.Response) v1.R
 }
 
 func (s *Server) authorized(principal Principal, operation, namespace string) bool {
+	if operation == "vector-upsert-metadata" {
+		operation = "vector-upsert"
+	} else if operation == "vector-search-filtered" {
+		operation = "vector-search"
+	}
 	if !knownOperation(operation) || !contains(principal.Operations, operation) {
 		return false
 	}
@@ -1721,7 +1729,7 @@ var protocolCapabilityOperations = []string{
 	"economy-balance", "economy-daily", "economy-history", "economy-reconcile", "economy-transfer", "get", "hash-read",
 	"hash-write", "health", "list-read", "list-write", "metrics", "moderation-automod", "moderation-history", "put",
 	"readiness", "set-read", "set-write", "sorted-set-read", "sorted-set-write", "stats", "vector-collection-create", "vector-delete",
-	"vector-get", "vector-search", "vector-upsert",
+	"vector-get", "vector-search", "vector-search-filtered", "vector-upsert", "vector-upsert-metadata",
 }
 
 func validVectorRequest(req v1.Request) bool {
@@ -1740,24 +1748,39 @@ func validVectorRequest(req v1.Request) bool {
 	unexpected.VectorDimensions = 0
 	unexpected.VectorMetric = ""
 	unexpected.VectorTopK = 0
+	unexpected.VectorMinScore = nil
+	unexpected.VectorMaxDistance = nil
+	unexpected.VectorUpdatedAfter = nil
+	unexpected.VectorUpdatedBefore = nil
+	unexpected.VectorMetadata = nil
+	unexpected.VectorMetadataFilter = nil
 	unexpected.IdempotencyKey = ""
 	if !reflect.DeepEqual(unexpected, v1.Request{}) {
 		return false
 	}
+	noSearchFilters := req.VectorMinScore == nil && req.VectorMaxDistance == nil &&
+		req.VectorUpdatedAfter == nil && req.VectorUpdatedBefore == nil && len(req.VectorMetadataFilter) == 0
 	switch req.Operation {
 	case "vector-collection-create":
 		return req.VectorCollection != "" && req.VectorDimensions >= 1 && req.VectorDimensions <= v1.MaxVectorDimensions &&
-			req.IdempotencyKey != "" && req.VectorID == "" && len(req.Vector) == 0 && req.VectorMetric == "" && req.VectorTopK == 0
+			req.IdempotencyKey != "" && req.VectorID == "" && len(req.Vector) == 0 && req.VectorMetric == "" && req.VectorTopK == 0 && noSearchFilters && len(req.VectorMetadata) == 0
 	case "vector-upsert":
 		return req.VectorCollection != "" && req.VectorID != "" && len(req.Vector) >= 1 && len(req.Vector) <= v1.MaxVectorDimensions &&
-			req.VectorDimensions == 0 && req.VectorMetric == "" && req.VectorTopK == 0 && req.IdempotencyKey != ""
+			req.VectorDimensions == 0 && req.VectorMetric == "" && req.VectorTopK == 0 && req.IdempotencyKey != "" && noSearchFilters && len(req.VectorMetadata) == 0
+	case "vector-upsert-metadata":
+		return req.VectorCollection != "" && req.VectorID != "" && len(req.Vector) >= 1 && len(req.Vector) <= v1.MaxVectorDimensions &&
+			req.VectorDimensions == 0 && req.VectorMetric == "" && req.VectorTopK == 0 && req.IdempotencyKey != "" && noSearchFilters
 	case "vector-get":
 		return req.VectorCollection != "" && req.VectorID != "" && len(req.Vector) == 0 && req.VectorDimensions == 0 &&
-			req.VectorMetric == "" && req.VectorTopK == 0 && req.IdempotencyKey == ""
+			req.VectorMetric == "" && req.VectorTopK == 0 && req.IdempotencyKey == "" && noSearchFilters && len(req.VectorMetadata) == 0
 	case "vector-delete":
 		return req.VectorCollection != "" && req.VectorID != "" && len(req.Vector) == 0 && req.VectorDimensions == 0 &&
-			req.VectorMetric == "" && req.VectorTopK == 0 && req.IdempotencyKey != ""
+			req.VectorMetric == "" && req.VectorTopK == 0 && req.IdempotencyKey != "" && noSearchFilters && len(req.VectorMetadata) == 0
 	case "vector-search":
+		return req.VectorCollection != "" && req.VectorID == "" && len(req.Vector) >= 1 && len(req.Vector) <= v1.MaxVectorDimensions &&
+			req.VectorDimensions == 0 && (req.VectorMetric == string(vectordb.CosineSimilarity) || req.VectorMetric == string(vectordb.DotProduct) || req.VectorMetric == string(vectordb.L2Distance)) &&
+			req.VectorTopK >= 1 && req.VectorTopK <= v1.MaxVectorTopK && req.IdempotencyKey == "" && noSearchFilters && len(req.VectorMetadataFilter) == 0
+	case "vector-search-filtered":
 		return req.VectorCollection != "" && req.VectorID == "" && len(req.Vector) >= 1 && len(req.Vector) <= v1.MaxVectorDimensions &&
 			req.VectorDimensions == 0 && (req.VectorMetric == string(vectordb.CosineSimilarity) || req.VectorMetric == string(vectordb.DotProduct) || req.VectorMetric == string(vectordb.L2Distance)) &&
 			req.VectorTopK >= 1 && req.VectorTopK <= v1.MaxVectorTopK && req.IdempotencyKey == ""
@@ -1766,7 +1789,7 @@ func validVectorRequest(req v1.Request) bool {
 	}
 }
 
-func (s *Server) handleVector(appID string, req v1.Request, response v1.Response) v1.Response {
+func (s *Server) handleVector(ctx context.Context, appID string, req v1.Request, response v1.Response) v1.Response {
 	engine, err := vectordb.New(s.store, appID, req.Namespace)
 	if err != nil {
 		response.Code, response.Message = "INVALID_REQUEST", "vector scope is invalid"
@@ -1780,6 +1803,8 @@ func (s *Server) handleVector(appID string, req v1.Request, response v1.Response
 		switch {
 		case errors.Is(operationErr, vectordb.ErrInvalidRequest), errors.Is(operationErr, vectordb.ErrInvalidVector):
 			response.Code, response.Message = "INVALID_REQUEST", "vector request is invalid"
+		case errors.Is(operationErr, vectordb.ErrInvalidMetadata):
+			response.Code, response.Message = "INVALID_REQUEST", "vector metadata is invalid or exceeds configured limits"
 		case errors.Is(operationErr, vectordb.ErrDimensionMismatch):
 			response.Code, response.Message = "DIMENSION_MISMATCH", "vector dimensions do not match the collection"
 		case errors.Is(operationErr, vectordb.ErrNotFound):
@@ -1796,6 +1821,10 @@ func (s *Server) handleVector(appID string, req v1.Request, response v1.Response
 			response.Code, response.Message = "TRANSACTION_CONFLICT", "concurrent vector update detected; retry with the same idempotency key"
 		case errors.Is(operationErr, vectordb.ErrCorrupt), errors.Is(operationErr, storage.ErrCorrupt):
 			response.Code, response.Message = "CORRUPT", "vector data failed integrity verification"
+		case errors.Is(operationErr, context.DeadlineExceeded):
+			response.Code, response.Message = "TIMEOUT", "vector query exceeded the request timeout"
+		case errors.Is(operationErr, context.Canceled):
+			response.Code, response.Message = "CANCELED", "vector query was canceled"
 		default:
 			response.Code, response.Message = "UNAVAILABLE", "vector operation is unavailable"
 		}
@@ -1810,12 +1839,13 @@ func (s *Server) handleVector(appID string, req v1.Request, response v1.Response
 		response.VectorCollection = &v1.VectorCollection{Name: collection.Name, GuildID: collection.GuildID,
 			Dimensions: collection.Dimensions, Count: collection.Count}
 		setReceipt(receipt)
-	case "vector-upsert":
-		record, receipt, upsertErr := engine.Upsert(req.GuildID, req.VectorCollection, req.VectorID, req.Vector, req.IdempotencyKey)
+	case "vector-upsert", "vector-upsert-metadata":
+		record, receipt, upsertErr := engine.UpsertWithMetadata(req.GuildID, req.VectorCollection, req.VectorID,
+			req.Vector, req.VectorMetadata, req.IdempotencyKey)
 		if upsertErr != nil {
 			return mapError(upsertErr)
 		}
-		response.VectorRecord = &v1.VectorRecord{ID: record.ID, Values: record.Values, UpdatedAt: record.UpdatedAt}
+		response.VectorRecord = &v1.VectorRecord{ID: record.ID, Values: record.Values, Metadata: record.Metadata, UpdatedAt: record.UpdatedAt}
 		setReceipt(receipt)
 	case "vector-get":
 		record, found, getErr := engine.Get(req.GuildID, req.VectorCollection, req.VectorID)
@@ -1826,7 +1856,7 @@ func (s *Server) handleVector(appID string, req v1.Request, response v1.Response
 			response.Code, response.Message = "NOT_FOUND", "vector record was not found"
 			return response
 		}
-		response.VectorRecord = &v1.VectorRecord{ID: record.ID, Values: record.Values, UpdatedAt: record.UpdatedAt}
+		response.VectorRecord = &v1.VectorRecord{ID: record.ID, Values: record.Values, Metadata: record.Metadata, UpdatedAt: record.UpdatedAt}
 	case "vector-delete":
 		deleted, receipt, deleteErr := engine.Delete(req.GuildID, req.VectorCollection, req.VectorID, req.IdempotencyKey)
 		if deleteErr != nil {
@@ -1834,8 +1864,11 @@ func (s *Server) handleVector(appID string, req v1.Request, response v1.Response
 		}
 		response.Found = deleted
 		setReceipt(receipt)
-	case "vector-search":
-		results, searchErr := engine.Search(req.GuildID, req.VectorCollection, req.Vector, vectordb.Metric(req.VectorMetric), req.VectorTopK)
+	case "vector-search", "vector-search-filtered":
+		results, searchErr := engine.SearchContext(ctx, req.GuildID, req.VectorCollection, req.Vector,
+			vectordb.Metric(req.VectorMetric), req.VectorTopK, vectordb.SearchOptions{MinScore: req.VectorMinScore,
+				MaxDistance: req.VectorMaxDistance, UpdatedAfter: req.VectorUpdatedAfter, UpdatedBefore: req.VectorUpdatedBefore,
+				Metadata: req.VectorMetadataFilter})
 		if searchErr != nil {
 			return mapError(searchErr)
 		}

@@ -18,13 +18,30 @@ Zero vectors and values with magnitude above `1e12` are rejected. The existing
 storage file and WAL limits remain authoritative, so writes can also fail with
 the existing storage-limit response.
 
+Records may include up to 32 generic string metadata fields (4 KiB total; keys
+up to 64 bytes and values up to 512 bytes). Metadata is checksummed separately
+and stored in the same encrypted WAL transaction as its vector. Records written
+before metadata support remain readable. Callers must keep secrets and
+unnecessary personal data out of metadata. Exact-match metadata filters and
+exclusive `UpdatedAt` bounds can be combined with search thresholds. Cosine and
+dot-product searches use a minimum score; L2 searches use a maximum distance.
+This generic metadata facility can represent error-memory attributes such as
+`error_id`, `fingerprint`, `code`, `system`, `module`, `software_version`,
+`severity`, `occurrence_count`, `incident_ref`, `confirmed_cause`, `fix_commit`,
+and `fix_verified`; these remain caller-defined strings rather than a
+bot-specific schema. The record's `UpdatedAt` provides its indexed timestamp.
+No embedding generation or automatic remediation is performed.
+
 Guild IDs are storage partitions, not credential-bound authorization rules.
 Any principal granted a vector operation in a namespace can submit a guild ID
 in that namespace. The calling bot must derive it from trusted Discord context;
 NekoDB does not independently verify guild membership.
 
 Search is exact: it scans the collection's complete bounded record set from one
-consistent storage view. No approximate index is built. Cosine similarity and
+consistent storage view. A bounded top-K heap avoids sorting all candidates;
+the result set is then sorted deterministically. Search concurrency is capped
+at eight operations process-wide and each scan observes cancellation. No
+approximate index is built. Cosine similarity and
 dot product sort descending; L2 is Euclidean distance and sorts ascending.
 Equal scores sort by vector ID in ascending byte order. Scores are computed in
 float64 from persisted float32 values. For cosine, the score is dot divided by
@@ -47,15 +64,19 @@ the authenticated mTLS identity:
 | Operation | Required request data | Access |
 | --- | --- | --- |
 | `vector-collection-create` | guild, collection, dimensions, idempotency key | Application/admin write |
-| `vector-upsert` | guild, collection, vector ID, values, idempotency key | Application/admin write |
+| `vector-upsert` | guild, collection, vector ID, values, optional bounded metadata, idempotency key | Application/admin write |
 | `vector-get` | guild, collection, vector ID | Application/admin, controller, or read-only |
 | `vector-delete` | guild, collection, vector ID, idempotency key | Application/admin write |
-| `vector-search` | guild, collection, query, metric (`cosine`, `dot`, `l2`), top-k | Application/admin, controller, or read-only |
+| `vector-search` | guild, collection, query, metric (`cosine`, `dot`, `l2`), top-k, optional threshold/time/metadata filters | Application/admin, controller, or read-only |
 
 Read-only and controller roles cannot write vectors, even if a write operation
 is listed in their configured operations. There is no bearer-token or cleartext
 fallback. The official Go client exposes `CreateVectorCollection`,
-`UpsertVector`, `GetVector`, `DeleteVector`, and `SearchVectors`.
+`UpsertVector`/`UpsertVectorWithMetadata`, `GetVector`, `DeleteVector`, and
+`SearchVectors`/`SearchVectorsWithOptions`. The enhanced operations use
+distinct protocol operation names so a v1 server that predates these options
+rejects them instead of silently dropping metadata or filters. They reuse the
+existing `vector-upsert` and `vector-search` permission grants.
 
 ## Durability and compatibility
 
@@ -70,11 +91,30 @@ reject those operations, so clients and servers must be upgraded together.
 
 The first implementation intentionally supports exact scan only. At the
 configured 1,000-record collection limit, search performs work proportional to
-records times dimensions and holds a consistent read view for the scan. Use
+records times dimensions and holds a consistent read view for the scan. The
+read path consumes stored bytes synchronously without making a second copy, and
+validates each record in one JSON decode. Use
 benchmarks on the target hardware before increasing limits or adding an
 approximate index.
 
-## Initial local benchmark
+## Search limits and metrics
+
+Search accepts optional minimum scores for cosine/dot product, maximum L2
+distance, exclusive update-time bounds, and exact-match metadata filters.
+Cancellation is checked during scanning, and a process-wide semaphore caps
+active exact searches at eight. The existing dimensions (2,048), collection
+size (1,000), and top-k (100) limits are unchanged. Metadata is limited to 32
+fields and 4 KiB total. No batch API, collection-size telemetry, SIMD path, or
+approximate index is enabled in this change.
+
+The authenticated aggregate runtime metrics response now includes total,
+failed, and active vector searches, total query duration, and approximate
+P50/P95/P99 latency from fixed buckets. It does not expose guilds, collection
+names, vector IDs, metadata, or query payloads. Storage statistics continue to
+report WAL and store bytes; per-collection resident-memory estimates are not
+currently exposed.
+
+## Local benchmark results
 
 `go test ./vectordb -run '^$' -bench '^BenchmarkExactVectorSearch1000$'
 -benchtime=1x -benchmem` measured one cosine top-10 query over 1,000 stored
@@ -83,3 +123,22 @@ allocations** on Windows/AMD64 with an Intel Core i5-12450H. Store setup and
 population are outside the timed region. This is a one-iteration development
 baseline, not a stable performance guarantee; repeat with multiple counts on
 the intended host before making capacity decisions.
+
+After the bounded scan, single-decode validation, query-norm reuse, top-K
+selection, and metadata support changes, one local one-iteration run measured
+**16.72 ms**, **1,783,656 B**, and **22,033 allocations**. The immediately
+preceding local one-iteration run measured **28.59 ms**, **4,848,168 B**, and
+**27,054 allocations**. A later three-sample benchmark run measured **16.38,
+27.49, and 26.60 ms**, with about **1.78 MB** and **21,965–21,978 allocations**
+per operation. This variation makes the latency comparison inconclusive; the
+latest median is about 7% below the earlier single sample, while bytes and
+allocation counts are about 63% and 19% lower. These are local development
+measurements, not a controlled before/after study or performance guarantee.
+
+`BenchmarkExactVectorSearchMatrix` now covers dimensions 32, 128, 384, 768,
+1,536, and 2,048; collection sizes 32, 128, and 1,000; all three metrics; and
+top-k values 1, 10, 50, and 100. It ran with one iteration per cell on the
+same Windows/AMD64 host. A representative 1,000-record cosine/top-10 result
+was 13.44 ms at 128 dimensions and 360.13 ms at 2,048 dimensions. These
+single-iteration matrix values show scaling, not stable capacity targets.
+No ARM64 or Raspberry Pi performance measurement has been made.

@@ -2109,6 +2109,23 @@ func TestVectorProtocolRequestValidationAndReadOnlyRoles(t *testing.T) {
 	if !validVectorRequest(valid) {
 		t.Fatal("valid vector upsert request was rejected")
 	}
+	withMetadata := valid
+	withMetadata.Operation = "vector-upsert-metadata"
+	withMetadata.VectorMetadata = map[string]string{"module": "storage"}
+	if !validVectorRequest(withMetadata) {
+		t.Fatal("valid metadata upsert request was rejected")
+	}
+	legacyMetadata := valid
+	legacyMetadata.VectorMetadata = map[string]string{"module": "storage"}
+	if validVectorRequest(legacyMetadata) {
+		t.Fatal("legacy upsert operation accepted fields older servers could ignore")
+	}
+	filtered := v1.Request{Version: v1.Version, RequestID: "vector-filtered", Operation: "vector-search-filtered", Namespace: "nekotori",
+		GuildID: "123456789012345678", VectorCollection: "embeddings", Vector: []float32{1, 0}, VectorMetric: "cosine", VectorTopK: 10,
+		VectorMetadataFilter: map[string]string{"module": "storage"}}
+	if !validVectorRequest(filtered) {
+		t.Fatal("valid filtered search request was rejected")
+	}
 	withUnexpected := valid
 	withUnexpected.Value = []byte("not a vector field")
 	if validVectorRequest(withUnexpected) {
@@ -2125,6 +2142,9 @@ func TestVectorProtocolRequestValidationAndReadOnlyRoles(t *testing.T) {
 		Operations: []string{"vector-get", "vector-search", "vector-upsert"}}
 	if !server.authorized(controller, "vector-search", "nekotori") || !server.authorized(controller, "vector-get", "nekotori") {
 		t.Fatal("controller could not receive explicitly granted vector reads")
+	}
+	if !server.authorized(controller, "vector-search-filtered", "nekotori") {
+		t.Fatal("filtered search did not preserve the vector-search read grant")
 	}
 	if server.authorized(controller, "vector-upsert", "nekotori") {
 		t.Fatal("controller received vector write access despite an explicit write grant")

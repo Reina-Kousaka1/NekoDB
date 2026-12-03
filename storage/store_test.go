@@ -332,6 +332,26 @@ func TestBoundedPrefixScanAndOperationalStats(t *testing.T) {
 	if err != nil || !ok || string(value) != "one" {
 		t.Fatalf("scan exposed mutable store value=%q ok=%v err=%v", value, ok, err)
 	}
+	seen := make(map[string]string)
+	if err := s.View(func(tx ReadTx) error {
+		count, scanErr := tx.ScanEach("guild/", 2, func(key string, value []byte) error {
+			seen[key] = string(value)
+			return nil
+		})
+		if scanErr != nil || count != 2 {
+			return fmt.Errorf("scan each count=%d err=%w", count, scanErr)
+		}
+		return nil
+	}); err != nil || seen["guild/1"] != "one" || seen["guild/2"] != "two" {
+		t.Fatalf("scan each values=%v err=%v", seen, err)
+	}
+	callbacks := 0
+	if err := s.View(func(tx ReadTx) error {
+		_, scanErr := tx.ScanEach("guild/", 1, func(string, []byte) error { callbacks++; return nil })
+		return scanErr
+	}); !errors.Is(err, ErrLimit) || callbacks != 0 {
+		t.Fatalf("oversized scan each err=%v callbacks=%d", err, callbacks)
+	}
 	stats, err := s.Stats()
 	if err != nil || !stats.Ready || stats.Sequence != 1 || stats.LiveKeys != 3 || stats.Receipts != 1 ||
 		stats.BaseBytes != headerSize || stats.WALBytes <= 0 || stats.StorageBytes != stats.BaseBytes+stats.WALBytes ||

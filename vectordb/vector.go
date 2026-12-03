@@ -3,6 +3,7 @@
 package vectordb
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -24,11 +26,16 @@ const (
 	// MaxCollectionVectors bounds the number of records in one collection.
 	MaxCollectionVectors = 1000
 	// MaxTopK bounds exact search result counts.
-	MaxTopK            = 100
-	maxVectorIDBytes   = 64
-	maxVectorMagnitude = 1e12
-	maxScanPage        = 1000
-	formatVersion      = 1
+	MaxTopK               = 100
+	maxVectorIDBytes      = 64
+	maxVectorMagnitude    = 1e12
+	maxScanPage           = 1000
+	formatVersion         = 1
+	maxConcurrentSearch   = 8
+	maxMetadataEntries    = 32
+	maxMetadataKeyBytes   = 64
+	maxMetadataValueBytes = 512
+	maxMetadataBytes      = 4 << 10
 )
 
 var (
@@ -36,6 +43,8 @@ var (
 	ErrInvalidRequest = errors.New("NekoDB vector request is invalid")
 	// ErrInvalidVector reports non-finite, zero, oversized, or empty vectors.
 	ErrInvalidVector = errors.New("NekoDB vector contains invalid values")
+	// ErrInvalidMetadata reports malformed or oversized vector metadata.
+	ErrInvalidMetadata = errors.New("NekoDB vector metadata is invalid")
 	// ErrNotFound reports a missing vector collection or vector.
 	ErrNotFound = errors.New("NekoDB vector collection or vector was not found")
 	// ErrCollectionExists reports an attempt to recreate a collection.
@@ -50,6 +59,18 @@ var (
 
 var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
+var searchSlots = make(chan struct{}, maxConcurrentSearch)
+var queryCounters struct {
+	total    atomic.Uint64
+	failed   atomic.Uint64
+	active   atomic.Int64
+	duration atomic.Uint64
+	buckets  [16]atomic.Uint64
+}
+
+var queryLatencyBounds = [...]uint64{100_000, 500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000,
+	25_000_000, 50_000_000, 100_000_000, 250_000_000, 500_000_000, 1_000_000_000,
+	2_000_000_000, 5_000_000_000, 15_000_000_000}
 
 // Collection describes a namespace- and guild-scoped vector collection.
 type Collection struct {
@@ -61,9 +82,10 @@ type Collection struct {
 
 // Record contains one persisted vector. Values are copied at API boundaries.
 type Record struct {
-	ID        string    `json:"id"`
-	Values    []float32 `json:"values"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID        string            `json:"id"`
+	Values    []float32         `json:"values"`
+	Metadata  map[string]string `json:"metadata,omitempty"`
+	UpdatedAt time.Time         `json:"updated_at"`
 }
 
 // Metric selects an exact vector distance or similarity function.
@@ -85,6 +107,29 @@ type Result struct {
 	Score float64 `json:"score"`
 }
 
+// SearchOptions filters exact search results without changing the stored
+// vectors. MinScore applies to cosine and dot product; MaxDistance applies to
+// L2. Time bounds are exclusive and compare the record's UpdatedAt timestamp.
+type SearchOptions struct {
+	MinScore      *float64
+	MaxDistance   *float64
+	UpdatedAfter  *time.Time
+	UpdatedBefore *time.Time
+	Metadata      map[string]string
+}
+
+// QueryMetrics is a process-wide aggregate of vector search activity. Percentile
+// values use fixed latency buckets and are approximate; no query data is kept.
+type QueryMetrics struct {
+	TotalQueries       uint64
+	FailedQueries      uint64
+	ActiveQueries      uint64
+	DurationNanosTotal uint64
+	P50Milliseconds    float64
+	P95Milliseconds    float64
+	P99Milliseconds    float64
+}
+
 type collectionRecord struct {
 	Version    int    `json:"version"`
 	Dimensions int    `json:"dimensions"`
@@ -93,11 +138,14 @@ type collectionRecord struct {
 }
 
 type persistedRecord struct {
-	Version   int       `json:"version"`
-	ID        string    `json:"id"`
-	Values    []float32 `json:"values"`
-	UpdatedAt time.Time `json:"updated_at"`
-	Checksum  string    `json:"checksum"`
+	Version          int               `json:"version"`
+	ID               string            `json:"id"`
+	Values           []float32         `json:"values"`
+	Metadata         map[string]string `json:"metadata,omitempty"`
+	MetadataChecksum string            `json:"metadata_checksum,omitempty"`
+	UpdatedAt        time.Time         `json:"updated_at"`
+	Checksum         string            `json:"checksum"`
+	Norm             float64           `json:"-"`
 }
 
 type mutationResult struct {
@@ -191,19 +239,30 @@ func (e *Engine) Collection(guildID, name string) (Collection, error) {
 // Upsert inserts or replaces one vector. The update, collection count and
 // replay result are committed in the same encrypted WAL transaction.
 func (e *Engine) Upsert(guildID, collectionName, id string, values []float32, requestID string) (Record, storage.Receipt, error) {
+	return e.UpsertWithMetadata(guildID, collectionName, id, values, nil, requestID)
+}
+
+// UpsertWithMetadata stores a vector and bounded generic string metadata in
+// the same durable transaction. Callers must exclude secrets and personal data.
+func (e *Engine) UpsertWithMetadata(guildID, collectionName, id string, values []float32,
+	metadata map[string]string, requestID string) (Record, storage.Receipt, error) {
 	if !e.validBase(guildID, collectionName) || !validID(id) || !validRequestID(requestID) {
 		return Record{}, storage.Receipt{}, ErrInvalidRequest
 	}
 	if validateVector(values) != nil {
 		return Record{}, storage.Receipt{}, ErrInvalidVector
 	}
+	if validateMetadata(metadata) != nil {
+		return Record{}, storage.Receipt{}, ErrInvalidMetadata
+	}
 	collectionID := collectionKey(e.scope, guildID, collectionName)
 	itemKey := vectorKey(e.scope, guildID, collectionName, id)
 	resultKey := resultKey(e.scope, guildID, requestID, "upsert")
 	requestValues := append([]float32(nil), values...)
+	requestMetadata := cloneMetadata(metadata)
 	updatedAt := e.now().UTC()
 	var record Record
-	digest := digestRequest("upsert", e.scope, guildID, collectionName, len(requestValues), id, requestValues, "", 0)
+	digest := digestUpsertRequest(e.scope, guildID, collectionName, id, requestValues, requestMetadata)
 	receipt, err := e.store.Transact(transactionID(e.scope, guildID, requestID, "upsert"), digest, func(tx storage.ReadTx) ([]storage.Mutation, error) {
 		encodedMeta, exists := tx.Get(collectionID)
 		if !exists {
@@ -227,7 +286,7 @@ func (e *Engine) Upsert(guildID, collectionName, id string, values []float32, re
 			}
 			meta.Count++
 		}
-		record = Record{ID: id, Values: append([]float32(nil), requestValues...), UpdatedAt: updatedAt}
+		record = Record{ID: id, Values: append([]float32(nil), requestValues...), Metadata: cloneMetadata(requestMetadata), UpdatedAt: updatedAt}
 		encodedRecord, marshalErr := marshalRecord(record)
 		if marshalErr != nil {
 			return nil, marshalErr
@@ -256,6 +315,9 @@ func (e *Engine) Upsert(guildID, collectionName, id string, values []float32, re
 		if value != requestValues[i] {
 			return Record{}, storage.Receipt{}, ErrCorrupt
 		}
+	}
+	if !equalMetadata(result.Record.Metadata, requestMetadata) {
+		return Record{}, storage.Receipt{}, ErrCorrupt
 	}
 	return result.Record, receipt, nil
 }
@@ -346,15 +408,65 @@ func (e *Engine) Delete(guildID, collectionName, id, requestID string) (bool, st
 // Search computes an exact top-k result over a consistent Store view. No
 // approximate index is maintained; each query scans at most 1,000 records.
 func (e *Engine) Search(guildID, collectionName string, query []float32, metric Metric, topK int) ([]Result, error) {
+	return e.SearchContext(context.Background(), guildID, collectionName, query, metric, topK, SearchOptions{})
+}
+
+// SearchContext performs exact top-k search with bounded concurrency,
+// cancellation, optional score/distance thresholds, and timestamp filters.
+func (e *Engine) SearchContext(ctx context.Context, guildID, collectionName string, query []float32, metric Metric,
+	topK int, options SearchOptions) ([]Result, error) {
 	if !e.validBase(guildID, collectionName) || topK < 1 || topK > MaxTopK ||
 		(metric != CosineSimilarity && metric != DotProduct && metric != L2Distance) {
+		return nil, ErrInvalidRequest
+	}
+	if ctx == nil || !validSearchOptions(metric, options) {
 		return nil, ErrInvalidRequest
 	}
 	if validateVector(query) != nil {
 		return nil, ErrInvalidVector
 	}
+	select {
+	case searchSlots <- struct{}{}:
+		defer func() { <-searchSlots }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	started := time.Now()
+	queryCounters.active.Add(1)
+	queryCounters.total.Add(1)
+	querySucceeded := false
+	defer func() {
+		duration := time.Since(started)
+		if duration <= 0 {
+			duration = time.Nanosecond
+		}
+		elapsed := uint64(duration.Nanoseconds())
+		queryCounters.duration.Add(elapsed)
+		if !querySucceeded {
+			queryCounters.failed.Add(1)
+		}
+		bucket := len(queryLatencyBounds)
+		for i, bound := range queryLatencyBounds {
+			if elapsed <= bound {
+				bucket = i
+				break
+			}
+		}
+		queryCounters.buckets[bucket].Add(1)
+		queryCounters.active.Add(-1)
+	}()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	results := make([]Result, 0, topK)
+	queryNorm := 0.0
+	if metric == CosineSimilarity {
+		queryNorm = vectorNorm(query)
+	}
 	err := e.store.View(func(tx storage.ReadTx) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		metaBytes, exists := tx.Get(collectionKey(e.scope, guildID, collectionName))
 		if !exists {
 			return ErrNotFound
@@ -367,44 +479,102 @@ func (e *Engine) Search(guildID, collectionName string, query []float32, metric 
 			return ErrDimensionMismatch
 		}
 		prefix := vectorPrefix(e.scope, guildID, collectionName)
-		entries, _, more, scanErr := tx.Scan(prefix, "", maxScanPage)
-		if scanErr != nil || more || len(entries) != meta.Count {
-			return ErrCorrupt
-		}
-		results = make([]Result, 0, min(topK, len(entries)))
-		for _, entry := range entries {
-			id, idErr := idFromVectorKey(prefix, entry.Key, entry.Value)
-			if idErr != nil {
-				return ErrCorrupt
+		count, scanErr := tx.ScanEach(prefix, maxScanPage, func(key string, encoded []byte) error {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-			record, recordErr := unmarshalRecord(entry.Value, meta.Dimensions, id)
+			record, recordErr := decodeSearchRecord(prefix, key, encoded, meta.Dimensions)
 			if recordErr != nil {
 				return recordErr
 			}
-			score, scoreErr := scoreVector(metric, query, record.Values)
+			if (options.UpdatedAfter != nil && !record.UpdatedAt.After(*options.UpdatedAfter)) ||
+				(options.UpdatedBefore != nil && !record.UpdatedAt.Before(*options.UpdatedBefore)) {
+				return nil
+			}
+			if !metadataMatches(record.Metadata, options.Metadata) {
+				return nil
+			}
+			score, scoreErr := scoreVectorWithNorm(metric, query, record.Values, queryNorm, record.Norm)
 			if scoreErr != nil {
 				return scoreErr
 			}
-			results = append(results, Result{ID: id, Score: score})
-		}
-		sort.Slice(results, func(i, j int) bool {
-			if results[i].Score != results[j].Score {
-				if metric == L2Distance {
-					return results[i].Score < results[j].Score
-				}
-				return results[i].Score > results[j].Score
+			if options.MinScore != nil && score < *options.MinScore || options.MaxDistance != nil && score > *options.MaxDistance {
+				return nil
 			}
-			return results[i].ID < results[j].ID
+			candidate := Result{ID: record.ID, Score: score}
+			if len(results) < topK {
+				results = append(results, candidate)
+				worstHeapUp(results, len(results)-1, metric)
+			} else if resultLess(candidate, results[0], metric) {
+				results[0] = candidate
+				worstHeapDown(results, 0, metric)
+			}
+			return nil
 		})
-		if len(results) > topK {
-			results = results[:topK]
+		if scanErr != nil {
+			if errors.Is(scanErr, context.Canceled) || errors.Is(scanErr, context.DeadlineExceeded) {
+				return scanErr
+			}
+			return ErrCorrupt
 		}
+		if count != meta.Count {
+			return ErrCorrupt
+		}
+		sort.Slice(results, func(i, j int) bool { return resultLess(results[i], results[j], metric) })
 		return nil
 	})
 	if err != nil {
 		return nil, mapStorageError(err)
 	}
+	querySucceeded = true
 	return results, nil
+}
+
+// Metrics returns process-wide vector query counters without collection,
+// guild, namespace, vector, or metadata identifiers.
+func Metrics() QueryMetrics {
+	total := queryCounters.total.Load()
+	active := uint64(max(int64(0), queryCounters.active.Load()))
+	completed := total
+	if active >= completed {
+		completed = 0
+	} else {
+		completed -= active
+	}
+	quantile := func(fraction float64) float64 {
+		if completed == 0 {
+			return 0
+		}
+		target := uint64(math.Ceil(float64(completed) * fraction))
+		var cumulative uint64
+		for i := range queryLatencyBounds {
+			cumulative += queryCounters.buckets[i].Load()
+			if cumulative >= target {
+				return float64(queryLatencyBounds[i]) / 1e6
+			}
+		}
+		return 30000
+	}
+	return QueryMetrics{TotalQueries: total, FailedQueries: queryCounters.failed.Load(), ActiveQueries: active,
+		DurationNanosTotal: queryCounters.duration.Load(), P50Milliseconds: quantile(0.50),
+		P95Milliseconds: quantile(0.95), P99Milliseconds: quantile(0.99)}
+}
+
+func validSearchOptions(metric Metric, options SearchOptions) bool {
+	if validateMetadata(options.Metadata) != nil {
+		return false
+	}
+	if options.MinScore != nil && (metric == L2Distance || math.IsNaN(*options.MinScore) || math.IsInf(*options.MinScore, 0)) {
+		return false
+	}
+	if options.MaxDistance != nil && (metric != L2Distance || *options.MaxDistance < 0 ||
+		math.IsNaN(*options.MaxDistance) || math.IsInf(*options.MaxDistance, 0)) {
+		return false
+	}
+	if options.UpdatedAfter != nil && options.UpdatedAfter.IsZero() || options.UpdatedBefore != nil && options.UpdatedBefore.IsZero() {
+		return false
+	}
+	return options.UpdatedAfter == nil || options.UpdatedBefore == nil || options.UpdatedAfter.Before(*options.UpdatedBefore)
 }
 
 func (e *Engine) validBase(guildID, collection string) bool {
@@ -439,30 +609,37 @@ func validRequestID(value string) bool {
 }
 
 func validateVector(values []float32) error {
+	_, err := validateVectorNorm(values)
+	return err
+}
+
+func validateVectorNorm(values []float32) (float64, error) {
 	if len(values) == 0 || len(values) > MaxDimensions {
-		return ErrInvalidVector
+		return 0, ErrInvalidVector
 	}
 	var norm float64
 	for _, value := range values {
 		v := float64(value)
 		if math.IsNaN(v) || math.IsInf(v, 0) || math.Abs(v) > maxVectorMagnitude {
-			return ErrInvalidVector
+			return 0, ErrInvalidVector
 		}
 		norm += v * v
 	}
 	if math.IsNaN(norm) || math.IsInf(norm, 0) || norm == 0 {
-		return ErrInvalidVector
+		return 0, ErrInvalidVector
 	}
-	return nil
+	return norm, nil
 }
 
 func scoreVector(metric Metric, query, values []float32) (float64, error) {
-	var dot, queryNorm, valueNorm, squaredDistance float64
+	return scoreVectorWithNorm(metric, query, values, vectorNorm(query), vectorNorm(values))
+}
+
+func scoreVectorWithNorm(metric Metric, query, values []float32, queryNorm, valueNorm float64) (float64, error) {
+	var dot, squaredDistance float64
 	for i, queryValue := range query {
 		a, b := float64(queryValue), float64(values[i])
 		dot += a * b
-		queryNorm += a * a
-		valueNorm += b * b
 		delta := a - b
 		squaredDistance += delta * delta
 	}
@@ -484,6 +661,58 @@ func scoreVector(metric Metric, query, values []float32) (float64, error) {
 		return 0, ErrInvalidVector
 	}
 	return score, nil
+}
+
+func vectorNorm(values []float32) float64 {
+	var norm float64
+	for _, value := range values {
+		v := float64(value)
+		norm += v * v
+	}
+	return norm
+}
+
+// resultLess orders results in their public, deterministic order.
+func resultLess(a, b Result, metric Metric) bool {
+	if a.Score != b.Score {
+		if metric == L2Distance {
+			return a.Score < b.Score
+		}
+		return a.Score > b.Score
+	}
+	return a.ID < b.ID
+}
+
+// worstHeapUp and worstHeapDown keep the least desirable result at index 0.
+// This bounds selection work to O(N log K) while preserving exact top-K.
+func worstHeapUp(results []Result, index int, metric Metric) {
+	for index > 0 {
+		parent := (index - 1) / 2
+		if !resultLess(results[parent], results[index], metric) {
+			return
+		}
+		results[parent], results[index] = results[index], results[parent]
+		index = parent
+	}
+}
+
+func worstHeapDown(results []Result, index int, metric Metric) {
+	for {
+		left := index*2 + 1
+		if left >= len(results) {
+			return
+		}
+		worst := left
+		right := left + 1
+		if right < len(results) && resultLess(results[left], results[right], metric) {
+			worst = right
+		}
+		if !resultLess(results[index], results[worst], metric) {
+			return
+		}
+		results[index], results[worst] = results[worst], results[index]
+		index = worst
+	}
 }
 
 func marshalCollection(dimensions, count int) ([]byte, error) {
@@ -509,8 +738,10 @@ func collectionChecksum(record collectionRecord) string {
 }
 
 func marshalRecord(record Record) ([]byte, error) {
-	persisted := persistedRecord{Version: formatVersion, ID: record.ID, Values: record.Values, UpdatedAt: record.UpdatedAt}
+	persisted := persistedRecord{Version: formatVersion, ID: record.ID, Values: record.Values,
+		Metadata: cloneMetadata(record.Metadata), UpdatedAt: record.UpdatedAt}
 	persisted.Checksum = vectorChecksum(persisted.ID, persisted.Values)
+	persisted.MetadataChecksum = metadataChecksum(persisted.Metadata)
 	return json.Marshal(persisted)
 }
 
@@ -518,10 +749,13 @@ func unmarshalRecord(encoded []byte, dimensions int, expectedID string) (Record,
 	var persisted persistedRecord
 	if json.Unmarshal(encoded, &persisted) != nil || persisted.Version != formatVersion || persisted.ID != expectedID ||
 		len(persisted.Values) != dimensions || persisted.UpdatedAt.IsZero() || validateVector(persisted.Values) != nil ||
-		persisted.Checksum != vectorChecksum(persisted.ID, persisted.Values) {
+		persisted.Checksum != vectorChecksum(persisted.ID, persisted.Values) || validateMetadata(persisted.Metadata) != nil ||
+		(persisted.MetadataChecksum != "" && persisted.MetadataChecksum != metadataChecksum(persisted.Metadata)) ||
+		(persisted.MetadataChecksum == "" && len(persisted.Metadata) != 0) {
 		return Record{}, ErrCorrupt
 	}
-	return Record{ID: persisted.ID, Values: append([]float32(nil), persisted.Values...), UpdatedAt: persisted.UpdatedAt}, nil
+	return Record{ID: persisted.ID, Values: append([]float32(nil), persisted.Values...),
+		Metadata: cloneMetadata(persisted.Metadata), UpdatedAt: persisted.UpdatedAt}, nil
 }
 
 func vectorChecksum(id string, values []float32) string {
@@ -568,6 +802,81 @@ func digestRequest(operation, scope, guild, collection string, dimensions int, i
 	return hex.EncodeToString(h[:])
 }
 
+func digestUpsertRequest(scope, guild, collection, id string, values []float32, metadata map[string]string) string {
+	if len(metadata) == 0 {
+		// Preserve the original request digest for clients that use the legacy
+		// Upsert method and for retries of pre-metadata requests.
+		return digestRequest("upsert", scope, guild, collection, len(values), id, values, "", 0)
+	}
+	request := struct {
+		Operation, Scope, Guild, Collection string
+		Dimensions                          int
+		ID, Metric                          string
+		TopK                                int
+		Values                              []float32
+		Metadata                            map[string]string
+	}{"upsert", scope, guild, collection, len(values), id, "", 0, values, metadata}
+	encoded, _ := json.Marshal(request)
+	h := sha256.Sum256(encoded)
+	return hex.EncodeToString(h[:])
+}
+
+func validateMetadata(metadata map[string]string) error {
+	if len(metadata) > maxMetadataEntries {
+		return ErrInvalidMetadata
+	}
+	total := 0
+	for key, value := range metadata {
+		if key == "" || len(key) > maxMetadataKeyBytes || !utf8.ValidString(key) ||
+			len(value) > maxMetadataValueBytes || !utf8.ValidString(value) {
+			return ErrInvalidMetadata
+		}
+		total += len(key) + len(value)
+		if total > maxMetadataBytes {
+			return ErrInvalidMetadata
+		}
+	}
+	return nil
+}
+
+func cloneMetadata(metadata map[string]string) map[string]string {
+	if len(metadata) == 0 {
+		return nil
+	}
+	clone := make(map[string]string, len(metadata))
+	for key, value := range metadata {
+		clone[key] = value
+	}
+	return clone
+}
+
+func equalMetadata(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for key, value := range a {
+		if b[key] != value {
+			return false
+		}
+	}
+	return true
+}
+
+func metadataMatches(record, filter map[string]string) bool {
+	for key, want := range filter {
+		if got, exists := record[key]; !exists || got != want {
+			return false
+		}
+	}
+	return true
+}
+
+func metadataChecksum(metadata map[string]string) string {
+	encoded, _ := json.Marshal(metadata)
+	h := sha256.Sum256(append([]byte("nekodb/vector-metadata/v1\x00"), encoded...))
+	return hex.EncodeToString(h[:])
+}
+
 func digestParts(parts ...string) string {
 	h := sha256.New()
 	for _, part := range parts {
@@ -579,19 +888,27 @@ func digestParts(parts ...string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func idFromVectorKey(prefix, key string, encoded []byte) (string, error) {
-	if !strings.HasPrefix(key, prefix) || len(strings.TrimPrefix(key, prefix)) != sha256.Size*2 {
-		return "", ErrCorrupt
+func decodeSearchRecord(prefix, key string, encoded []byte, dimensions int) (persistedRecord, error) {
+	if !strings.HasPrefix(key, prefix) || len(key)-len(prefix) != sha256.Size*2 {
+		return persistedRecord{}, ErrCorrupt
 	}
-	keyDigest := strings.TrimPrefix(key, prefix)
+	keyDigest := key[len(prefix):]
 	if _, err := hex.DecodeString(keyDigest); err != nil {
-		return "", ErrCorrupt
+		return persistedRecord{}, ErrCorrupt
 	}
 	var persisted persistedRecord
-	if json.Unmarshal(encoded, &persisted) != nil || !validID(persisted.ID) || digestParts(persisted.ID) != keyDigest {
-		return "", ErrCorrupt
+	if json.Unmarshal(encoded, &persisted) != nil || persisted.Version != formatVersion || !validID(persisted.ID) ||
+		digestParts(persisted.ID) != keyDigest || len(persisted.Values) != dimensions || persisted.UpdatedAt.IsZero() {
+		return persistedRecord{}, ErrCorrupt
 	}
-	return persisted.ID, nil
+	norm, err := validateVectorNorm(persisted.Values)
+	if err != nil || persisted.Checksum != vectorChecksum(persisted.ID, persisted.Values) || validateMetadata(persisted.Metadata) != nil ||
+		(persisted.MetadataChecksum != "" && persisted.MetadataChecksum != metadataChecksum(persisted.Metadata)) ||
+		(persisted.MetadataChecksum == "" && len(persisted.Metadata) != 0) {
+		return persistedRecord{}, ErrCorrupt
+	}
+	persisted.Norm = norm
+	return persisted, nil
 }
 
 func mapStorageError(err error) error {

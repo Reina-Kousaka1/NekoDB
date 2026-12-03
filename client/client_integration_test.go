@@ -188,9 +188,9 @@ func TestOfficialClientMTLSCommandIdempotencyPoolingAndIdentityReload(t *testing
 	if err != nil || duplicate || collection.Count != 0 || collection.Dimensions != 2 {
 		t.Fatalf("create vector collection=%+v duplicate=%v err=%v", collection, duplicate, err)
 	}
-	firstVector, duplicate, _, err := client.UpsertVector(ctx, "nekotori", vectorGuild, "embeddings", "doc-a", []float32{1, 0},
-		"vector-upsert-a", "vector-upsert-idem-a")
-	if err != nil || duplicate || firstVector.ID != "doc-a" || len(firstVector.Values) != 2 {
+	firstVector, duplicate, _, err := client.UpsertVectorWithMetadata(ctx, "nekotori", vectorGuild, "embeddings", "doc-a", []float32{1, 0},
+		map[string]string{"module": "storage", "severity": "error"}, "vector-upsert-a", "vector-upsert-idem-a")
+	if err != nil || duplicate || firstVector.ID != "doc-a" || len(firstVector.Values) != 2 || firstVector.Metadata["module"] != "storage" {
 		t.Fatalf("upsert first vector=%+v duplicate=%v err=%v", firstVector, duplicate, err)
 	}
 	secondVector, duplicate, _, err := client.UpsertVector(ctx, "nekotori", vectorGuild, "embeddings", "doc-b", []float32{0.8, 0.6},
@@ -198,8 +198,8 @@ func TestOfficialClientMTLSCommandIdempotencyPoolingAndIdentityReload(t *testing
 	if err != nil || duplicate || secondVector.ID != "doc-b" {
 		t.Fatalf("upsert second vector=%+v duplicate=%v err=%v", secondVector, duplicate, err)
 	}
-	vectorReplay, duplicate, replayReceipt, err := client.UpsertVector(ctx, "nekotori", vectorGuild, "embeddings", "doc-a", []float32{1, 0},
-		"vector-upsert-a-retry", "vector-upsert-idem-a")
+	vectorReplay, duplicate, replayReceipt, err := client.UpsertVectorWithMetadata(ctx, "nekotori", vectorGuild, "embeddings", "doc-a", []float32{1, 0},
+		map[string]string{"module": "storage", "severity": "error"}, "vector-upsert-a-retry", "vector-upsert-idem-a")
 	if err != nil || !duplicate || vectorReplay.UpdatedAt != firstVector.UpdatedAt || replayReceipt.Sequence == 0 {
 		t.Fatalf("vector idempotency replay=%+v duplicate=%v receipt=%+v err=%v", vectorReplay, duplicate, replayReceipt, err)
 	}
@@ -208,12 +208,23 @@ func TestOfficialClientMTLSCommandIdempotencyPoolingAndIdentityReload(t *testing
 		t.Fatalf("conflicting vector replay error=%v", err)
 	}
 	storedVector, err := client.GetVector(ctx, "nekotori", vectorGuild, "embeddings", "doc-a", "vector-get-a")
-	if err != nil || storedVector.UpdatedAt != firstVector.UpdatedAt || storedVector.Values[0] != 1 {
+	if err != nil || storedVector.UpdatedAt != firstVector.UpdatedAt || storedVector.Values[0] != 1 || storedVector.Metadata["severity"] != "error" {
 		t.Fatalf("read vector=%+v err=%v", storedVector, err)
 	}
 	search, err := client.SearchVectors(ctx, "nekotori", vectorGuild, "embeddings", []float32{1, 0}, "cosine", 2, "vector-search-a")
 	if err != nil || len(search) != 2 || search[0].ID != "doc-a" || search[1].ID != "doc-b" || math.Abs(search[1].Score-0.8) > 1e-6 {
 		t.Fatalf("exact cosine search=%+v err=%v", search, err)
+	}
+	minScore := 0.9
+	filteredSearch, err := client.SearchVectorsWithOptions(ctx, "nekotori", vectorGuild, "embeddings", []float32{1, 0},
+		"cosine", 2, "vector-search-filtered", &minScore, nil, nil, nil, map[string]string{"module": "storage"})
+	if err != nil || len(filteredSearch) != 1 || filteredSearch[0].ID != "doc-a" {
+		t.Fatalf("metadata/score-filtered search=%+v err=%v", filteredSearch, err)
+	}
+	vectorMetrics, err := client.RuntimeMetrics(ctx, "vector-runtime-metrics")
+	if err != nil || vectorMetrics.VectorQueriesTotal == 0 || vectorMetrics.VectorQueryDurationNanosTotal == 0 ||
+		vectorMetrics.VectorQueryP50Milliseconds <= 0 || vectorMetrics.VectorQueryP95Milliseconds <= 0 || vectorMetrics.VectorQueryP99Milliseconds <= 0 {
+		t.Fatalf("vector runtime metrics=%+v err=%v", vectorMetrics, err)
 	}
 	if _, err := client.GetVector(ctx, "nekotori", "222222222222222222", "embeddings", "doc-a", "vector-cross-guild"); err == nil || !strings.Contains(err.Error(), "NOT_FOUND") {
 		t.Fatalf("cross-guild vector access error=%v", err)

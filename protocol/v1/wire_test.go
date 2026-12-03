@@ -35,6 +35,53 @@ func TestValidCatalogPreviewURL(t *testing.T) {
 	}
 }
 
+func TestVectorSearchFilterValidation(t *testing.T) {
+	after := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	before := after.Add(time.Hour)
+	threshold := 0.7
+	request := Request{Version: Version, RequestID: "search", Operation: "vector-search-filtered", Namespace: "nekotori",
+		GuildID: "guild", VectorCollection: "items", Vector: []float32{1, 0}, VectorMetric: "cosine", VectorTopK: 5,
+		VectorMinScore: &threshold, VectorUpdatedAfter: &after, VectorUpdatedBefore: &before,
+		VectorMetadataFilter: map[string]string{"module": "storage"}}
+	if err := ValidateRequest(request); err != nil {
+		t.Fatalf("valid vector filters rejected: %v", err)
+	}
+	request.Operation = "vector-get"
+	if err := ValidateRequest(request); err == nil {
+		t.Fatal("vector filters were accepted on a non-search operation")
+	}
+	request.Operation = "vector-search-filtered"
+	request.VectorMetric = "l2"
+	if err := ValidateRequest(request); err == nil {
+		t.Fatal("minimum similarity threshold was accepted for L2")
+	}
+	request.VectorMinScore = nil
+	maxDistance := 1.0
+	request.VectorMaxDistance = &maxDistance
+	if err := ValidateRequest(request); err != nil {
+		t.Fatalf("valid L2 distance filter rejected: %v", err)
+	}
+	request.VectorUpdatedAfter = &before
+	if err := ValidateRequest(request); err == nil {
+		t.Fatal("reversed time range was accepted")
+	}
+	request = Request{Version: Version, RequestID: "upsert", Operation: "vector-upsert-metadata", Namespace: "nekotori",
+		GuildID: "guild", VectorCollection: "items", VectorID: "record", Vector: []float32{1, 0}, IdempotencyKey: "idem",
+		VectorMetadata: map[string]string{"severity": "high"}}
+	if err := ValidateRequest(request); err != nil {
+		t.Fatalf("valid vector metadata rejected: %v", err)
+	}
+	request.Operation = "vector-upsert"
+	if err := ValidateRequest(request); err == nil {
+		t.Fatal("metadata was accepted on the legacy vector-upsert operation")
+	}
+	request.Operation = "vector-upsert-metadata"
+	request.VectorMetadata = map[string]string{strings.Repeat("k", MaxVectorMetadataKeyBytes+1): "value"}
+	if err := ValidateRequest(request); err == nil {
+		t.Fatal("oversized metadata key was accepted")
+	}
+}
+
 func TestRequestFrameRoundTripAndStrictVersioning(t *testing.T) {
 	request := Request{Version: Version, RequestID: "r1", Operation: "economy-transfer", Namespace: "test",
 		GuildID: "guild-1", UserID: "user-1", RecipientID: "user-2", Amount: 75, IdempotencyKey: "idem-1"}
