@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"net/url"
@@ -19,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1289,6 +1291,49 @@ func TestMutualTLSAuthorizationNamespaceIsolationAndIdempotency(t *testing.T) {
 		Name: "modmail-outbox", Version: 1, Kind: command.KindModmailOutbox, Enabled: true,
 	}); err != nil {
 		t.Fatalf("register Modmail delivery outbox command: %v", err)
+	}
+	for _, action := range []string{"recover", "prune"} {
+		request := v1.Request{Version: v1.Version, RequestID: "modmail-outbox-" + action + "-empty",
+			Operation: "command-execute", Command: "modmail-outbox", Namespace: "test", GuildID: "9001",
+			UserID: "9003", ModmailAction: action, IdempotencyKey: "modmail-outbox-" + action + "-empty-key", Limit: 8}
+		response, requestErr := db.Do(ctx, request)
+		if requestErr != nil || !response.OK || response.CommandResult == nil ||
+			response.CommandResult.Kind != command.KindModmailOutbox || response.CommandResult.ModmailAffected != 0 {
+			t.Fatalf("empty Modmail outbox %s response=%+v err=%v", action, response, requestErr)
+		}
+		replay, replayErr := db.Do(ctx, request)
+		if replayErr != nil || !replay.OK || replay.CommandResult == nil || replay.CommandResult.ModmailAffected != 0 {
+			t.Fatalf("replayed empty Modmail outbox %s response=%+v err=%v", action, replay, replayErr)
+		}
+		invalid := request
+		invalid.RequestID += "-invalid"
+		invalid.IdempotencyKey += "-invalid"
+		invalid.Limit = 0
+		invalidResponse, invalidErr := db.Do(ctx, invalid)
+		if invalidErr != nil || invalidResponse.OK || invalidResponse.Code != "INVALID_REQUEST" {
+			t.Fatalf("invalid Modmail outbox %s protocol error=%+v err=%v", action, invalidResponse, invalidErr)
+		}
+	}
+	var maintenance sync.WaitGroup
+	maintenanceErrors := make(chan error, 2)
+	for _, action := range []string{"recover", "prune"} {
+		action := action
+		maintenance.Add(1)
+		go func() {
+			defer maintenance.Done()
+			request := v1.Request{Version: v1.Version, RequestID: "modmail-outbox-concurrent-" + action,
+				Operation: "command-execute", Command: "modmail-outbox", Namespace: "test", GuildID: "9001",
+				UserID: "9003", ModmailAction: action, IdempotencyKey: "modmail-outbox-concurrent-key-" + action, Limit: 8}
+			response, requestErr := db.Do(ctx, request)
+			if requestErr != nil || !response.OK || response.CommandResult == nil || response.CommandResult.ModmailAffected != 0 {
+				maintenanceErrors <- fmt.Errorf("concurrent %s response=%+v err=%v", action, response, requestErr)
+			}
+		}()
+	}
+	maintenance.Wait()
+	close(maintenanceErrors)
+	for maintenanceErr := range maintenanceErrors {
+		t.Fatal(maintenanceErr)
 	}
 	queuedMessage := v1.ModmailDeliveryMessage{GuildID: "9001", MessageID: "1003", MemberID: "9002", Username: "Synthetic Neko",
 		Content: "synthetic private delivery", Timestamp: time.Now().UTC()}

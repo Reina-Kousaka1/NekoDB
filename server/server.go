@@ -832,7 +832,7 @@ func (s *Server) handleRequest(ctx context.Context, appID string, principal Prin
 		if req.ReminderDueAt != nil {
 			reminderDueAt = *req.ReminderDueAt
 		}
-		if req.Command == "modmail-transcript" {
+		if req.Command == "modmail-transcript" || req.Command == "modmail-outbox" {
 			transcriptLimit = req.Limit
 		}
 		if req.Command == "suggestion-outbox" {
