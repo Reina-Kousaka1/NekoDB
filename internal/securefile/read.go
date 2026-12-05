@@ -36,7 +36,7 @@ func ReadBounded(path string, maxBytes int64) ([]byte, error) {
 // Windows checks require a protected DACL granting access only to the current
 // user. It is intended for master keys and private keys, not public settings.
 func ReadPrivate(path string, maxBytes int64) ([]byte, error) {
-	file, err := openRegularNoFollow(path)
+	file, err := openPrivateRegularNoFollow(path)
 	if err != nil {
 		return nil, ErrInvalidFile
 	}

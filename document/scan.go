@@ -21,7 +21,7 @@ type Page struct {
 // view. Separate calls are not a cross-page snapshot: concurrent writes may
 // change later pages, matching the underlying Store.Scan contract.
 func (c *Collection) Scan(afterID string, limit int) (Page, error) {
-	if c == nil || c.store == nil || limit < 1 || limit > maxCollectionPage || (afterID != "" && !identifierPattern.MatchString(afterID)) {
+	if c == nil || c.store == nil || limit < 1 || limit > maxCollectionPage || (afterID != "" && !validIdentifier(afterID)) {
 		return Page{}, ErrInvalidCollection
 	}
 	page := Page{Documents: make([]Document, 0, limit)}
@@ -38,7 +38,7 @@ func (c *Collection) Scan(afterID string, limit int) (Page, error) {
 		now := time.Now().UTC()
 		for _, entry := range entries {
 			id := strings.TrimPrefix(entry.Key, prefix)
-			if !identifierPattern.MatchString(id) || entry.Key != documentKey(c.name, id) {
+			if !validIdentifier(id) || entry.Key != documentKey(c.name, id) {
 				return storage.ErrCorrupt
 			}
 			expiresAt, hasExpiration, err := readExpiration(tx, c.name, id)

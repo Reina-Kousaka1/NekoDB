@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/Reina-Kousaka1/NekoDB/internal/securefile"
 )
 
 func TestCompactionMetricsTrackOutcomeAndResetOnReopen(t *testing.T) {
@@ -825,7 +827,7 @@ func TestCheckpointRejectsWrongKeyTamperingAndTruncation(t *testing.T) {
 		t.Fatal(err)
 	}
 	data[len(data)-1] ^= 0x80
-	if err := os.WriteFile(corruptPath, data, 0o600); err != nil {
+	if err := securefile.WritePrivateNew(corruptPath, data); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Open(corruptPath, key); !errors.Is(err, ErrCorrupt) {
@@ -833,7 +835,7 @@ func TestCheckpointRejectsWrongKeyTamperingAndTruncation(t *testing.T) {
 	}
 
 	truncatedPath := filepath.Join(dir, "truncated.db")
-	if err := os.WriteFile(truncatedPath, data[:len(data)-1], 0o600); err != nil {
+	if err := securefile.WritePrivateNew(truncatedPath, data[:len(data)-1]); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Open(truncatedPath, key); !errors.Is(err, ErrCorrupt) {

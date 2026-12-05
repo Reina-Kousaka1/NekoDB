@@ -100,6 +100,22 @@ type countingListener struct {
 	accepted atomic.Int64
 }
 
+type signalingListener struct {
+	net.Listener
+	accepted chan struct{}
+}
+
+func (l *signalingListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err == nil {
+		select {
+		case l.accepted <- struct{}{}:
+		default:
+		}
+	}
+	return conn, err
+}
+
 func (l *countingListener) Accept() (net.Conn, error) {
 	conn, err := l.Listener.Accept()
 	if err == nil {
@@ -146,6 +162,76 @@ func makeCertificates(t *testing.T, appID string) testCertificates {
 	}
 	return testCertificates{caFile: caFile, serverCert: serverCert, serverKey: serverKey, clientCert: clientCert,
 		clientKey: clientKey, caCertificate: parsedCA, caKey: caKey, dir: dir, now: now}
+}
+
+func TestShutdownDeadlineClosesStalledTLSHandshake(t *testing.T) {
+	certs := makeCertificates(t, "shutdown-test")
+	store, err := storage.Open(filepath.Join(t.TempDir(), "shutdown.wal"), make([]byte, 32))
+	if err != nil {
+		t.Fatal("open synthetic store:", err)
+	}
+	defer store.Close()
+	cfg := DefaultConfig()
+	cfg.Address = "127.0.0.1:0"
+	cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile = certs.serverCert, certs.serverKey, certs.caFile
+	cfg.ReadTimeout = 5 * time.Second
+	cfg.Principals["shutdown-test"] = Principal{Role: RoleApplication, Operations: []string{"health"}}
+	server, err := New(cfg, store)
+	if err != nil {
+		t.Fatal("create synthetic NekoDB server:", err)
+	}
+	baseListener, err := net.Listen("tcp", cfg.Address)
+	if err != nil {
+		t.Fatal("listen on loopback:", err)
+	}
+	listener := &signalingListener{Listener: baseListener, accepted: make(chan struct{}, 1)}
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- server.Serve(listener) }()
+	defer listener.Close()
+
+	clientConn, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal("connect stalled synthetic client:", err)
+	}
+	defer clientConn.Close()
+	select {
+	case <-listener.accepted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not accept synthetic connection")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		server.lifeMu.Lock()
+		active := len(server.active)
+		server.lifeMu.Unlock()
+		if active == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("server did not register stalled connection; active=%d", active)
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := server.Shutdown(shutdownCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("shutdown error=%v, want context deadline exceeded after forced close", err)
+	}
+	select {
+	case err := <-serveDone:
+		if err != nil {
+			t.Fatalf("Serve after forced shutdown: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve did not finish after Shutdown closed the stalled handshake")
+	}
+	server.lifeMu.Lock()
+	active, slots := len(server.active), len(server.semaphore)
+	server.lifeMu.Unlock()
+	if active != 0 || slots != 0 {
+		t.Fatalf("forced shutdown leaked active connections or slots: active=%d slots=%d", active, slots)
+	}
 }
 
 func makeClientCertificate(t *testing.T, certs testCertificates, appID string) (string, string) {
@@ -2110,6 +2196,203 @@ func TestReloadTLSPublishesVerifiedIdentityAndKeepsOldStateOnFailure(t *testing.
 	}
 	if healthWorks(rotatedClientCert, rotatedClientKey, certs.caFile) {
 		t.Fatal("revoked client certificate received a protocol response")
+	}
+}
+
+func TestReloadTLSClosesEstablishedConnectionForRevokedClient(t *testing.T) {
+	certs := makeCertificates(t, "nekotori")
+	store, err := storage.Open(filepath.Join(t.TempDir(), "store.wal"), make([]byte, 32))
+	if err != nil {
+		t.Fatal("open synthetic store:", err)
+	}
+	defer store.Close()
+	cfg := DefaultConfig()
+	cfg.Address = "127.0.0.1:0"
+	cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile = certs.serverCert, certs.serverKey, certs.caFile
+	cfg.Principals["nekotori"] = Principal{Role: RoleApplication, Operations: []string{"health"}}
+	server, err := New(cfg, store)
+	if err != nil {
+		t.Fatal("create synthetic server:", err)
+	}
+	listener, err := net.Listen("tcp", cfg.Address)
+	if err != nil {
+		t.Fatal("listen on loopback:", err)
+	}
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- server.Serve(listener) }()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := server.Shutdown(ctx); err != nil {
+			t.Errorf("shutdown synthetic server: %v", err)
+		}
+		if err := <-serveDone; err != nil {
+			t.Errorf("synthetic serve loop: %v", err)
+		}
+	})
+
+	clientCertificate, err := tls.LoadX509KeyPair(certs.clientCert, certs.clientKey)
+	if err != nil {
+		t.Fatal("load synthetic client identity:", err)
+	}
+	leaf, err := x509.ParseCertificate(clientCertificate.Certificate[0])
+	if err != nil {
+		t.Fatal("parse synthetic client certificate:", err)
+	}
+	caPEM, err := os.ReadFile(certs.caFile)
+	if err != nil {
+		t.Fatal("read synthetic client CA:", err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(caPEM) {
+		t.Fatal("load synthetic client CA")
+	}
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", listener.Addr().String(), &tls.Config{
+		MinVersion: tls.VersionTLS13, RootCAs: roots, Certificates: []tls.Certificate{clientCertificate},
+		ServerName: "nekodb.test", NextProtos: []string{"nekodb/1"},
+	})
+	if err != nil {
+		t.Fatal("establish synthetic mTLS connection:", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(time.Second))
+	if err := v1.WriteRequest(conn, v1.Request{Version: v1.Version, RequestID: "before-revoke", Operation: "health"}); err != nil {
+		t.Fatal("write pre-revocation request:", err)
+	}
+	if response, err := v1.ReadResponse(conn); err != nil || !response.OK {
+		t.Fatalf("pre-revocation health response=%+v err=%v", response, err)
+	}
+
+	if err := server.ReloadPrincipals(map[string]Principal{"nekotori": {
+		Role: RoleApplication, Operations: []string{"readiness"},
+	}}); err != nil {
+		t.Fatal("remove health grant from active principal:", err)
+	}
+	_ = conn.SetDeadline(time.Now().Add(time.Second))
+	if err := v1.WriteRequest(conn, v1.Request{Version: v1.Version, RequestID: "after-policy-reload-denied", Operation: "health"}); err != nil {
+		t.Fatal("write request after policy reload:", err)
+	}
+	if response, err := v1.ReadResponse(conn); err != nil || response.OK || response.Code != "FORBIDDEN" {
+		t.Fatalf("existing connection health response after grant removal=%+v err=%v", response, err)
+	}
+	if err := v1.WriteRequest(conn, v1.Request{Version: v1.Version, RequestID: "after-policy-reload-allowed", Operation: "readiness"}); err != nil {
+		t.Fatal("write request for retained grant:", err)
+	}
+	if response, err := v1.ReadResponse(conn); err != nil || !response.OK {
+		t.Fatalf("existing connection readiness response after policy reload=%+v err=%v", response, err)
+	}
+	if err := server.ReloadPrincipals(map[string]Principal{"nekotori": {
+		Role: RoleApplication, Operations: []string{"health"},
+	}}); err != nil {
+		t.Fatal("restore health grant for revocation check:", err)
+	}
+
+	if err := server.ReloadTLS(certs.serverCert, certs.serverKey, certs.caFile,
+		[]string{leaf.SerialNumber.Text(16)}); err != nil {
+		t.Fatal("publish client revocation:", err)
+	}
+	_ = conn.SetDeadline(time.Now().Add(time.Second))
+	writeErr := v1.WriteRequest(conn, v1.Request{Version: v1.Version, RequestID: "after-revoke", Operation: "health"})
+	if writeErr == nil {
+		if response, err := v1.ReadResponse(conn); err == nil {
+			t.Fatalf("revoked established connection received response: %+v", response)
+		}
+	}
+}
+
+func TestReloadTLSClosesConnectionWhenClientCAIsRetired(t *testing.T) {
+	certs := makeCertificates(t, "nekotori")
+	replacementCA := makeCertificates(t, "replacement")
+	store, err := storage.Open(filepath.Join(t.TempDir(), "store.wal"), make([]byte, 32))
+	if err != nil {
+		t.Fatal("open synthetic store:", err)
+	}
+	defer store.Close()
+	cfg := DefaultConfig()
+	cfg.Address = "127.0.0.1:0"
+	cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile = certs.serverCert, certs.serverKey, certs.caFile
+	cfg.Principals["nekotori"] = Principal{Role: RoleApplication, Operations: []string{"health"}}
+	server, err := New(cfg, store)
+	if err != nil {
+		t.Fatal("create synthetic server:", err)
+	}
+	listener, err := net.Listen("tcp", cfg.Address)
+	if err != nil {
+		t.Fatal("listen on loopback:", err)
+	}
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- server.Serve(listener) }()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := server.Shutdown(ctx); err != nil {
+			t.Errorf("shutdown synthetic server: %v", err)
+		}
+		if err := <-serveDone; err != nil {
+			t.Errorf("synthetic serve loop: %v", err)
+		}
+	})
+
+	clientCertificate, err := tls.LoadX509KeyPair(certs.clientCert, certs.clientKey)
+	if err != nil {
+		t.Fatal("load synthetic client identity:", err)
+	}
+	caPEM, err := os.ReadFile(certs.caFile)
+	if err != nil {
+		t.Fatal("read synthetic client CA:", err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(caPEM) {
+		t.Fatal("load synthetic client CA")
+	}
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", listener.Addr().String(), &tls.Config{
+		MinVersion: tls.VersionTLS13, RootCAs: roots, Certificates: []tls.Certificate{clientCertificate},
+		ServerName: "nekodb.test", NextProtos: []string{"nekodb/1"},
+	})
+	if err != nil {
+		t.Fatal("establish synthetic mTLS connection:", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(time.Second))
+	if err := v1.WriteRequest(conn, v1.Request{Version: v1.Version, RequestID: "before-ca-overlap", Operation: "health"}); err != nil {
+		t.Fatal("write initial request:", err)
+	}
+	if response, err := v1.ReadResponse(conn); err != nil || !response.OK {
+		t.Fatalf("initial health response=%+v err=%v", response, err)
+	}
+
+	oldCA, err := os.ReadFile(certs.caFile)
+	if err != nil {
+		t.Fatal("read old client CA:", err)
+	}
+	newCA, err := os.ReadFile(replacementCA.caFile)
+	if err != nil {
+		t.Fatal("read replacement client CA:", err)
+	}
+	overlapPath := filepath.Join(certs.dir, "client-ca-overlap.pem")
+	if err := os.WriteFile(overlapPath, append(oldCA, newCA...), 0o600); err != nil {
+		t.Fatal("write synthetic CA overlap:", err)
+	}
+	if err := server.ReloadTLS(certs.serverCert, certs.serverKey, overlapPath, nil); err != nil {
+		t.Fatal("publish overlapping client CAs:", err)
+	}
+	_ = conn.SetDeadline(time.Now().Add(time.Second))
+	if err := v1.WriteRequest(conn, v1.Request{Version: v1.Version, RequestID: "during-ca-overlap", Operation: "health"}); err != nil {
+		t.Fatalf("old client session closed during CA overlap: %v", err)
+	}
+	if response, err := v1.ReadResponse(conn); err != nil || !response.OK {
+		t.Fatalf("overlap health response=%+v err=%v", response, err)
+	}
+
+	if err := server.ReloadTLS(certs.serverCert, certs.serverKey, replacementCA.caFile, nil); err != nil {
+		t.Fatal("retire old client CA:", err)
+	}
+	_ = conn.SetDeadline(time.Now().Add(time.Second))
+	writeErr := v1.WriteRequest(conn, v1.Request{Version: v1.Version, RequestID: "after-ca-retirement", Operation: "health"})
+	if writeErr == nil {
+		if response, err := v1.ReadResponse(conn); err == nil {
+			t.Fatalf("retired client CA session received response: %+v", response)
+		}
 	}
 }
 

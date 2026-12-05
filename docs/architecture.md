@@ -41,11 +41,17 @@ and compatibility references only.
   because they may run repeatedly. Read sets are validated before returning
   callback errors as well as before committing, and a concurrent matching
   receipt takes precedence over a stale callback error. Durable receipts are
-  checked before running a callback for an already committed request.
+  checked before running a callback for an already committed request. A
+  transaction tracks at most 256 scan pages of up to 1,000 records each. A
+  transaction-backed `ScanAllEach` collects matching keys in one pass, then
+  copies values in bounded pages; it no longer rescans and sorts the whole map
+  for every page. Any committed store change during a tracked scan invalidates
+  the attempt, preserving the conservative serializable conflict rule. The
+  256-page budget covers the 250,000-live-key limit.
 - Bounded lexical prefix scans return copied values. Paging is not a stable
   snapshot across concurrent writes. `ReadTx.Scan` inside `Transact` is
-  consistent with that attempt's MVCC snapshot; direct `Store.Scan` remains a
-  page from the current state.
+  read from that attempt's MVCC sequence; a conflicting commit invalidates the
+  attempt. Direct `Store.Scan` remains a page from the current state.
 - `document` implements versioned JSON collections with durable schema
   metadata, scalar top-level secondary indexes, atomic unique-index enforcement,
   consistent bounded equality and ordered range-index reads, and per-collection
@@ -55,6 +61,12 @@ and compatibility references only.
   are rejected. Documents and their indexes update in one storage transaction.
   A bounded ID-ordered collection scan reads each page from one consistent
   store view and advances through expired entries without returning them.
+  Optional persisted top-level required/type constraints are enforced within
+  the same Store transaction boundary. Schema v3 adds inclusive signed-int64
+  numeric bounds for bounded `number` fields. Explicit schema migration
+  validates the current collection snapshot before atomically publishing a new
+  revision; incompatible records abort the migration, and old handles fail
+  closed. See `docs/documents.md` for limits and rollback compatibility.
 - Standalone backup v1 authenticates either a complete encrypted WAL artifact
   or a compact checkpoint payload and restores it to a new path after full
   normal recovery/replay. Permanent and unexpired transaction receipts remain
@@ -390,7 +402,10 @@ pending or unknown case. Discord authorization/actions remain outside NekoDB;
 the caller must authenticate the reviewing moderator. Full-WAL backup mode copies up to the 256 MiB store cap;
 compact backups preserve current state and receipts while omitting superseded
 frames. The server/client packages have local synthetic-certificate integration coverage
-only. No production-readiness or performance claim is made.
+only. No production-readiness or performance claim is made. Replication,
+consensus, and automatic failover are not implemented. The single-store
+boundary, scaling options, and design gates for future replication are
+documented in `docs/replication-assessment.md`.
 
 ## Architecture self-review
 

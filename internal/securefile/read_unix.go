@@ -29,3 +29,7 @@ func openRegularNoFollow(path string) (*os.File, error) {
 	}
 	return file, nil
 }
+
+func openPrivateRegularNoFollow(path string) (*os.File, error) {
+	return openRegularNoFollow(path)
+}

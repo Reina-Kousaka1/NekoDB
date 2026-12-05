@@ -42,6 +42,110 @@ func TestVerifyIndexesChecksEveryIndexWithoutWriting(t *testing.T) {
 	}
 }
 
+func TestVerifyAllIndexesScansBeyondOnePage(t *testing.T) {
+	store, _ := openTestStore(t)
+	collection, err := Open(store, "records", []Index{{Field: "name", Unique: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const documentCount = 1_001
+	for offset := 0; offset < documentCount; offset += 48 {
+		end := min(offset+48, documentCount)
+		operations := make([]Operation, 0, end-offset)
+		for index := offset; index < end; index++ {
+			id := fmt.Sprintf("record-%04d", index)
+			operations = append(operations, Operation{ID: id, Data: json.RawMessage(fmt.Sprintf(`{"name":%q}`, id))})
+		}
+		if _, err := collection.Apply(fmt.Sprintf("seed-%04d", offset), operations); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stats, err := VerifyAllIndexes(store)
+	if err != nil || stats != (IndexCatalogStats{Collections: 1, Documents: documentCount, SecondaryEntries: documentCount, UniqueEntries: documentCount}) {
+		t.Fatalf("multi-page integrity stats=%+v err=%v", stats, err)
+	}
+}
+
+func TestVerifyAllIndexesChecksMultipleCollectionsInOneCatalog(t *testing.T) {
+	store, _ := openTestStore(t)
+	products, err := Open(store, "products", []Index{{Field: "sku", Unique: true}, {Field: "price", Range: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := OpenWithConstraints(store, "profiles", []Index{{Field: "active"}},
+		[]FieldConstraint{{Field: "active", Type: FieldBoolean, Required: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := products.Put("product-one", "one", json.RawMessage(`{"sku":"tea","price":12}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := profiles.Put("profile-one", "one", json.RawMessage(`{"active":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	want := IndexCatalogStats{Collections: 2, Documents: 2, SecondaryEntries: 3, UniqueEntries: 1, RangeEntries: 1}
+	if stats, err := VerifyAllIndexes(store); err != nil || stats != want {
+		t.Fatalf("multi-collection index verification stats=%+v err=%v, want %+v", stats, err, want)
+	}
+	active, err := scalarValue(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Commit("damage-second-collection-index", []storage.Mutation{{
+		Key: indexPrefix("profiles", "active", active) + "ghost", Value: []byte("ghost"),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyAllIndexes(store); !errors.Is(err, ErrIndexCorrupt) {
+		t.Fatalf("catalog verifier missed corruption in a later collection: %v", err)
+	}
+}
+
+func TestVerifyAllIndexesRemainsConsistentDuringConcurrentWrites(t *testing.T) {
+	store, _ := openTestStore(t)
+	collection, err := Open(store, "events", []Index{
+		{Field: "kind"},
+		{Field: "sequence", Range: true},
+		{Field: "event_id", Unique: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const writes = 96
+	start := make(chan struct{})
+	writerDone := make(chan error, 1)
+	go func() {
+		<-start
+		for i := 0; i < writes; i++ {
+			id := fmt.Sprintf("event-%03d", i)
+			payload := json.RawMessage(fmt.Sprintf(`{"kind":"test","sequence":%d,"event_id":%q}`, i, id))
+			if _, err := collection.Put("write-"+id, id, payload); err != nil {
+				writerDone <- err
+				return
+			}
+		}
+		writerDone <- nil
+	}()
+	close(start)
+	for i := 0; i < writes; i++ {
+		stats, err := VerifyAllIndexes(store)
+		if err != nil {
+			t.Fatalf("catalog verification %d during writes: %v", i, err)
+		}
+		if stats.SecondaryEntries != stats.Documents*3 ||
+			stats.UniqueEntries != stats.Documents || stats.RangeEntries != stats.Documents {
+			t.Fatalf("inconsistent catalog snapshot during writes: %+v", stats)
+		}
+	}
+	if err := <-writerDone; err != nil {
+		t.Fatalf("concurrent collection writer: %v", err)
+	}
+	stats, err := VerifyAllIndexes(store)
+	if err != nil || stats.Documents != writes {
+		t.Fatalf("final catalog verification stats=%+v err=%v", stats, err)
+	}
+}
+
 func TestVerifyIndexesRejectsMissingAndStaleEntries(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -57,11 +161,29 @@ func TestVerifyIndexesRejectsMissingAndStaleEntries(t *testing.T) {
 			},
 		},
 		{
+			name: "stale secondary entry",
+			damage: func(t *testing.T, store *storage.Store) {
+				value, _ := scalarValue("hidden")
+				commitIntegrityDamage(t, store, "damage-stale-secondary", storage.Mutation{
+					Key: indexPrefix("products", "color", value) + "ghost", Value: []byte("ghost"),
+				})
+			},
+		},
+		{
 			name: "incorrect unique owner",
 			damage: func(t *testing.T, store *storage.Store) {
 				value, _ := scalarValue("tea")
 				commitIntegrityDamage(t, store, "damage-unique", storage.Mutation{
 					Key: uniqueKey("products", "sku", value), Value: []byte("item-b"),
+				})
+			},
+		},
+		{
+			name: "stale unique entry",
+			damage: func(t *testing.T, store *storage.Store) {
+				value, _ := scalarValue("ghost")
+				commitIntegrityDamage(t, store, "damage-stale-unique", storage.Mutation{
+					Key: uniqueKey("products", "sku", value), Value: []byte("ghost"),
 				})
 			},
 		},
@@ -125,10 +247,20 @@ func TestVerifyIndexesRejectsMissingAndStaleEntries(t *testing.T) {
 
 func TestVerifyAllIndexesRejectsDataWithoutADeclaredCollection(t *testing.T) {
 	store, _ := openTestStore(t)
+	products, err := Open(store, "products", []Index{{Field: "sku", Unique: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := products.Put("product-1", "item-1", json.RawMessage(`{"sku":"tea"}`)); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.Commit("orphan-document", []storage.Mutation{{
 		Key: "_doc/orphan/item-1", Value: []byte(`{"guild_id":"guild-1"}`),
 	}}); err != nil {
 		t.Fatal(err)
+	}
+	if stats, err := products.VerifyIndexes(); err != nil || stats.Documents != 1 || stats.UniqueEntries != 1 {
+		t.Fatalf("collection-local verification stats=%+v err=%v", stats, err)
 	}
 	before, err := store.Stats()
 	if err != nil {

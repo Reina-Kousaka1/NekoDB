@@ -11,6 +11,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/Reina-Kousaka1/NekoDB/internal/securefile"
 )
 
 const (
@@ -173,16 +175,12 @@ func (s *Store) createBackupArtifact(destination string, masterKey []byte) (Back
 	mac := hmac.New(sha256.New, macKey)
 	_, _ = mac.Write(core)
 
-	temp, err := os.CreateTemp(dir, ".nekodb-backup-*")
+	temp, err := securefile.CreatePrivateTemp(dir, ".nekodb-backup-")
 	if err != nil {
 		return BackupInfo{}, fmt.Errorf("create temporary backup: %w", err)
 	}
 	tempPath := temp.Name()
 	defer os.Remove(tempPath)
-	if err := temp.Chmod(0o600); err != nil {
-		_ = temp.Close()
-		return BackupInfo{}, fmt.Errorf("secure temporary backup: %w", err)
-	}
 	if err := writeAll(temp, core); err != nil {
 		_ = temp.Close()
 		return BackupInfo{}, fmt.Errorf("write backup header: %w", err)
@@ -321,16 +319,12 @@ func RestoreBackup(backupPath, destination string, masterKey []byte) (BackupInfo
 	if err != nil {
 		return BackupInfo{}, err
 	}
-	temp, err := os.CreateTemp(dir, ".nekodb-restore-*")
+	temp, err := securefile.CreatePrivateTemp(dir, ".nekodb-restore-")
 	if err != nil {
 		return BackupInfo{}, fmt.Errorf("create temporary restore: %w", err)
 	}
 	tempPath := temp.Name()
 	defer os.Remove(tempPath)
-	if err := temp.Chmod(0o600); err != nil {
-		_ = temp.Close()
-		return BackupInfo{}, fmt.Errorf("secure temporary restore: %w", err)
-	}
 	if err := copyAuthenticatedPayload(backup, temp, info, masterKey); err != nil {
 		_ = temp.Close()
 		return BackupInfo{}, err

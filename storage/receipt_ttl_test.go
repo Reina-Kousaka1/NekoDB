@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/Reina-Kousaka1/NekoDB/internal/securefile"
 )
 
 func TestExpiringReceiptsRequireCheckpointAndSurviveRestart(t *testing.T) {
@@ -188,8 +190,28 @@ func TestLegacyV2CheckpointStillOpens(t *testing.T) {
 	copy(prefix[20:], nonce)
 	ciphertext := aead.Seal(nil, nonce, plaintext, checkpointAAD(header, prefix[:20]))
 	artifact := append(append(append([]byte(nil), header...), prefix[:]...), ciphertext...)
-	if err := os.WriteFile(path, artifact, 0o600); err != nil {
-		t.Fatal(err)
+	legacyFile, err := securefile.CreatePrivateTemp(filepath.Dir(path), ".legacy-v2-")
+	if err != nil {
+		t.Fatal("create private legacy checkpoint fixture:", err)
+	}
+	legacyTempPath := legacyFile.Name()
+	if _, err := legacyFile.Write(artifact); err != nil {
+		_ = legacyFile.Close()
+		_ = os.Remove(legacyTempPath)
+		t.Fatal("write legacy checkpoint fixture:", err)
+	}
+	if err := legacyFile.Sync(); err != nil {
+		_ = legacyFile.Close()
+		_ = os.Remove(legacyTempPath)
+		t.Fatal("sync legacy checkpoint fixture:", err)
+	}
+	if err := legacyFile.Close(); err != nil {
+		_ = os.Remove(legacyTempPath)
+		t.Fatal("close legacy checkpoint fixture:", err)
+	}
+	if err := os.Rename(legacyTempPath, path); err != nil {
+		_ = os.Remove(legacyTempPath)
+		t.Fatal("publish legacy checkpoint fixture:", err)
 	}
 
 	store, err := Open(path, key)

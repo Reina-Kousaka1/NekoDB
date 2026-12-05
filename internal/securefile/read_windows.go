@@ -10,11 +10,19 @@ import (
 )
 
 func openRegularNoFollow(path string) (*os.File, error) {
+	return openRegularNoFollowWithAccess(path, windows.GENERIC_READ)
+}
+
+func openPrivateRegularNoFollow(path string) (*os.File, error) {
+	return openRegularNoFollowWithAccess(path, windows.GENERIC_READ|windows.READ_CONTROL)
+}
+
+func openRegularNoFollowWithAccess(path string, access uint32) (*os.File, error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
 	}
-	handle, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ,
+	handle, err := windows.CreateFile(name, access, windows.FILE_SHARE_READ,
 		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
 		return nil, err

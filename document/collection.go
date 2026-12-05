@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,10 +19,11 @@ import (
 )
 
 var (
-	ErrInvalidCollection = errors.New("invalid collection, document, or index")
-	ErrSchemaMismatch    = errors.New("collection schema differs from the persisted schema")
-	ErrDuplicateValue    = errors.New("unique index value already exists")
-	ErrDocumentNotFound  = errors.New("document not found")
+	ErrInvalidCollection   = errors.New("invalid collection, document, or index")
+	ErrSchemaMismatch      = errors.New("collection schema differs from the persisted schema")
+	ErrConstraintViolation = errors.New("document does not satisfy the collection schema")
+	ErrDuplicateValue      = errors.New("unique index value already exists")
+	ErrDocumentNotFound    = errors.New("document not found")
 	// ErrVersionConflict means the expected document version is stale.
 	ErrVersionConflict = errors.New("document version does not match")
 	// ErrVersionOverflow means a document version reached its maximum value.
@@ -31,10 +31,29 @@ var (
 )
 
 const maxIndexes = 32
+const maxFieldConstraints = 64
+const maxSchemaBytes = 16 << 10
 const maxBatchOperations = 256
 const maxCollectionPage = 1_000
 
-var identifierPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+func validIdentifier(value string) bool {
+	if len(value) == 0 || len(value) > 64 || !isASCIILetterOrDigit(value[0]) {
+		return false
+	}
+	for i := 1; i < len(value); i++ {
+		character := value[i]
+		if !isASCIILetterOrDigit(character) && character != '.' && character != '_' && character != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIILetterOrDigit(character byte) bool {
+	return (character >= 'A' && character <= 'Z') ||
+		(character >= 'a' && character <= 'z') ||
+		(character >= '0' && character <= '9')
+}
 
 // Index describes an index on a top-level scalar JSON field. Unique indexes
 // reject a second document with an equal JSON scalar value.
@@ -42,6 +61,32 @@ type Index struct {
 	Field  string `json:"field"`
 	Unique bool   `json:"unique,omitempty"`
 	Range  bool   `json:"range,omitempty"`
+}
+
+// FieldType is the JSON type required for a constrained top-level field.
+type FieldType string
+
+const (
+	FieldString  FieldType = "string"
+	FieldNumber  FieldType = "number"
+	FieldBoolean FieldType = "boolean"
+	FieldObject  FieldType = "object"
+	FieldArray   FieldType = "array"
+	FieldNull    FieldType = "null"
+)
+
+// FieldConstraint declares whether a field is required and, when present,
+// which JSON type it must have. Constraints are persisted with the collection
+// schema and enforced by every Collection handle opened through this package.
+type FieldConstraint struct {
+	Field    string    `json:"field"`
+	Type     FieldType `json:"type"`
+	Required bool      `json:"required,omitempty"`
+	// Minimum and Maximum apply only to signed 64-bit integer JSON numbers.
+	// They are optional and inclusive. Bounded number fields reject fractional
+	// values and values outside int64 instead of rounding them.
+	Minimum *int64 `json:"minimum,omitempty"`
+	Maximum *int64 `json:"maximum,omitempty"`
 }
 
 // RangeBound is an inclusive or exclusive scalar endpoint for FindRange.
@@ -73,18 +118,22 @@ type Operation struct {
 }
 
 type schema struct {
-	Version uint16  `json:"version"`
-	Name    string  `json:"name"`
-	Indexes []Index `json:"indexes"`
+	Version     uint16            `json:"version"`
+	Name        string            `json:"name"`
+	Indexes     []Index           `json:"indexes"`
+	Constraints []FieldConstraint `json:"constraints,omitempty"`
 }
 
 // Collection uses the Store's atomic WAL transaction for document and index
 // changes. The schema is persisted under a reserved key on first open.
 type Collection struct {
-	store   *storage.Store
-	name    string
-	indexes []Index
-	byField map[string]Index
+	store         *storage.Store
+	name          string
+	indexes       []Index
+	byField       map[string]Index
+	constraints   []FieldConstraint
+	schemaVersion uint16
+	schemaBytes   []byte
 }
 
 // Open creates a collection or verifies that its persisted index schema
@@ -94,34 +143,348 @@ func Open(store *storage.Store, name string, indexes []Index) (*Collection, erro
 	if err != nil {
 		return nil, err
 	}
-	encoded, err := json.Marshal(schema{Version: 1, Name: name, Indexes: collection.indexes})
-	if err != nil {
+	encoded := collection.schemaBytes
+	var persisted []byte
+	if err := store.View(func(tx storage.ReadTx) error {
+		persisted, _ = tx.Get(schemaKey(name))
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-	_, err = store.Commit(schemaTransactionID(name), []storage.Mutation{{Key: schemaKey(name), Value: encoded}})
+	if persisted != nil {
+		definition, parseErr := decodeSchema(name, persisted)
+		if parseErr != nil || len(definition.Constraints) != 0 {
+			return nil, ErrSchemaMismatch
+		}
+		if definition.Version == 1 {
+			if !bytes.Equal(persisted, encoded) {
+				return nil, ErrSchemaMismatch
+			}
+			return collection, nil
+		}
+		versioned, versionErr := newCollectionWithSchema(store, name, indexes, nil, definition.Version)
+		if versionErr != nil || !bytes.Equal(persisted, versioned.schemaBytes) {
+			return nil, ErrSchemaMismatch
+		}
+		if err := store.View(func(tx storage.ReadTx) error {
+			return validateCollectionDocuments(tx, versioned)
+		}); err != nil {
+			return nil, err
+		}
+		return versioned, nil
+	}
+	requestDigest := sha256.Sum256(encoded)
+	_, err = store.Transact(schemaTransactionIDAtomic(name), hex.EncodeToString(requestDigest[:]), func(tx storage.ReadTx) ([]storage.Mutation, error) {
+		if existing, ok := tx.Get(schemaKey(name)); ok {
+			if !bytes.Equal(existing, encoded) {
+				return nil, ErrSchemaMismatch
+			}
+		}
+		return []storage.Mutation{{Key: schemaKey(name), Value: encoded}}, nil
+	})
 	if errors.Is(err, storage.ErrIdempotencyConflict) {
 		return nil, ErrSchemaMismatch
 	}
 	if err != nil {
 		return nil, err
 	}
+	var verified []byte
+	if err := store.View(func(tx storage.ReadTx) error {
+		verified, _ = tx.Get(schemaKey(name))
+		return nil
+	}); err != nil || !bytes.Equal(verified, collection.schemaBytes) {
+		return nil, ErrSchemaMismatch
+	}
 	return collection, nil
 }
 
+// OpenWithConstraints opens a collection with durable top-level field rules.
+// It validates existing documents and publishes a new schema atomically. An
+// existing schema must match exactly; use MigrateSchema for an explicit,
+// validated schema revision.
+func OpenWithConstraints(store *storage.Store, name string, indexes []Index, constraints []FieldConstraint) (*Collection, error) {
+	if store == nil {
+		return nil, ErrInvalidCollection
+	}
+	collection, err := newCollectionWithSchema(store, name, indexes, constraints, schemaVersionWithConstraints(constraints))
+	if err != nil {
+		return nil, err
+	}
+	var persisted []byte
+	if err := store.View(func(tx storage.ReadTx) error {
+		persisted, _ = tx.Get(schemaKey(name))
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if persisted != nil {
+		definition, parseErr := decodeSchema(name, persisted)
+		if parseErr != nil {
+			return nil, ErrSchemaMismatch
+		}
+		existing, existingErr := newCollectionWithSchema(store, name, indexes, constraints, definition.Version)
+		if existingErr != nil || !bytes.Equal(persisted, existing.schemaBytes) {
+			return nil, ErrSchemaMismatch
+		}
+		if err := store.View(func(tx storage.ReadTx) error {
+			currentSchema, ok := tx.Get(schemaKey(name))
+			if !ok || !bytes.Equal(currentSchema, existing.schemaBytes) {
+				return ErrSchemaMismatch
+			}
+			return validateCollectionDocuments(tx, existing)
+		}); err != nil {
+			return nil, err
+		}
+		return existing, nil
+	}
+	if len(constraints) == 0 {
+		return Open(store, name, indexes)
+	}
+	requestDigest := sha256.Sum256(collection.schemaBytes)
+	_, err = store.Transact(schemaTransactionIDV2(name), hex.EncodeToString(requestDigest[:]), func(tx storage.ReadTx) ([]storage.Mutation, error) {
+		if existing, ok := tx.Get(schemaKey(name)); ok {
+			if !bytes.Equal(existing, collection.schemaBytes) {
+				return nil, ErrSchemaMismatch
+			}
+			if err := validateCollectionDocuments(tx, collection); err != nil {
+				return nil, err
+			}
+			// Another opener may have published this exact schema after our
+			// initial read. Reuse the deterministic bootstrap transaction so
+			// concurrent callers can safely open the same collection.
+			return []storage.Mutation{{Key: schemaKey(name), Value: collection.schemaBytes}}, nil
+		}
+		if err := validateCollectionDocuments(tx, collection); err != nil {
+			return nil, err
+		}
+		return []storage.Mutation{{Key: schemaKey(name), Value: collection.schemaBytes}}, nil
+	})
+	if errors.Is(err, storage.ErrIdempotencyConflict) {
+		return nil, ErrSchemaMismatch
+	}
+	if err != nil {
+		return nil, err
+	}
+	var verified []byte
+	if err := store.View(func(tx storage.ReadTx) error {
+		verified, _ = tx.Get(schemaKey(name))
+		return nil
+	}); err != nil || !bytes.Equal(verified, collection.schemaBytes) {
+		return nil, ErrSchemaMismatch
+	}
+	return collection, nil
+}
+
+// MigrateSchema explicitly advances an existing collection's schema after
+// validating every current document against the proposed constraints. The
+// schema record and validation observation commit atomically; stale Collection
+// handles fail closed on their next write.
+func (c *Collection) MigrateSchema(transactionID string, constraints []FieldConstraint) (*Collection, error) {
+	if c == nil || c.store == nil || transactionID == "" {
+		return nil, ErrInvalidCollection
+	}
+	nextVersion := c.schemaVersion + 1
+	if nextVersion <= c.schemaVersion {
+		return nil, ErrInvalidCollection
+	}
+	version := max(nextVersion, schemaVersionWithConstraints(constraints))
+	updated, err := newCollectionWithSchema(c.store, c.name, c.indexes, constraints, version)
+	if err != nil {
+		return nil, err
+	}
+	requestDigest := sha256.Sum256(updated.schemaBytes)
+	_, err = c.store.Transact(transactionID, hex.EncodeToString(requestDigest[:]), func(tx storage.ReadTx) ([]storage.Mutation, error) {
+		persisted, ok := tx.Get(schemaKey(c.name))
+		if !ok || !bytes.Equal(persisted, c.schemaBytes) {
+			return nil, ErrSchemaMismatch
+		}
+		if err := validateCollectionDocuments(tx, updated); err != nil {
+			return nil, err
+		}
+		return []storage.Mutation{{Key: schemaKey(c.name), Value: updated.schemaBytes}}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	var verified []byte
+	if err := c.store.View(func(tx storage.ReadTx) error {
+		verified, _ = tx.Get(schemaKey(c.name))
+		return nil
+	}); err != nil || !bytes.Equal(verified, updated.schemaBytes) {
+		return nil, ErrSchemaMismatch
+	}
+	return updated, nil
+}
+
 func newCollection(store *storage.Store, name string, indexes []Index) (*Collection, error) {
-	if store == nil || !identifierPattern.MatchString(name) || len(indexes) > maxIndexes {
+	if store == nil {
+		return nil, ErrInvalidCollection
+	}
+	return newCollectionWithSchema(store, name, indexes, nil, 1)
+}
+
+func newCollectionWithSchema(store *storage.Store, name string, indexes []Index, constraints []FieldConstraint, version uint16) (*Collection, error) {
+	if !validIdentifier(name) || len(indexes) > maxIndexes || version == 0 {
 		return nil, ErrInvalidCollection
 	}
 	owned := append([]Index(nil), indexes...)
 	sort.Slice(owned, func(i, j int) bool { return owned[i].Field < owned[j].Field })
 	byField := make(map[string]Index, len(owned))
 	for i, index := range owned {
-		if !identifierPattern.MatchString(index.Field) || (i > 0 && owned[i-1].Field == index.Field) {
+		if !validIdentifier(index.Field) || (i > 0 && owned[i-1].Field == index.Field) {
 			return nil, ErrInvalidCollection
 		}
 		byField[index.Field] = index
 	}
-	return &Collection{store: store, name: name, indexes: owned, byField: byField}, nil
+	ownedConstraints, err := normalizeConstraints(constraints)
+	if err != nil || (version == 1 && len(ownedConstraints) != 0) {
+		return nil, ErrInvalidCollection
+	}
+	if version < 3 {
+		for _, constraint := range ownedConstraints {
+			if constraint.Minimum != nil || constraint.Maximum != nil {
+				return nil, ErrInvalidCollection
+			}
+		}
+	}
+	for _, constraint := range ownedConstraints {
+		if index, ok := byField[constraint.Field]; ok &&
+			(constraint.Type == FieldObject || constraint.Type == FieldArray || constraint.Type == FieldNull) && index.Field != "" {
+			return nil, ErrInvalidCollection
+		}
+	}
+	definition := schema{Version: version, Name: name, Indexes: owned, Constraints: ownedConstraints}
+	encoded, err := json.Marshal(definition)
+	if err != nil {
+		return nil, err
+	}
+	if len(encoded) > maxSchemaBytes {
+		return nil, ErrInvalidCollection
+	}
+	return &Collection{store: store, name: name, indexes: owned, byField: byField,
+		constraints: ownedConstraints, schemaVersion: version, schemaBytes: encoded}, nil
+}
+
+func schemaVersionWithConstraints(constraints []FieldConstraint) uint16 {
+	if len(constraints) == 0 {
+		return 1
+	}
+	for _, constraint := range constraints {
+		if constraint.Minimum != nil || constraint.Maximum != nil {
+			return 3
+		}
+	}
+	return 2
+}
+
+func normalizeConstraints(constraints []FieldConstraint) ([]FieldConstraint, error) {
+	if len(constraints) > maxFieldConstraints {
+		return nil, ErrInvalidCollection
+	}
+	owned := append([]FieldConstraint(nil), constraints...)
+	sort.Slice(owned, func(i, j int) bool { return owned[i].Field < owned[j].Field })
+	for i := range owned {
+		constraint := &owned[i]
+		if !validIdentifier(constraint.Field) ||
+			(i > 0 && owned[i-1].Field == constraint.Field) {
+			return nil, ErrInvalidCollection
+		}
+		switch constraint.Type {
+		case FieldString, FieldNumber, FieldBoolean, FieldObject, FieldArray, FieldNull:
+		default:
+			return nil, ErrInvalidCollection
+		}
+		if (constraint.Minimum != nil || constraint.Maximum != nil) && constraint.Type != FieldNumber {
+			return nil, ErrInvalidCollection
+		}
+		if constraint.Minimum != nil && constraint.Maximum != nil && *constraint.Minimum > *constraint.Maximum {
+			return nil, ErrInvalidCollection
+		}
+		if constraint.Minimum != nil {
+			value := *constraint.Minimum
+			constraint.Minimum = &value
+		}
+		if constraint.Maximum != nil {
+			value := *constraint.Maximum
+			constraint.Maximum = &value
+		}
+	}
+	return owned, nil
+}
+
+func validateDocumentConstraints(fields map[string]any, constraints []FieldConstraint) error {
+	for _, constraint := range constraints {
+		value, exists := fields[constraint.Field]
+		if !exists {
+			if constraint.Required {
+				return ErrConstraintViolation
+			}
+			continue
+		}
+		valid := false
+		switch constraint.Type {
+		case FieldString:
+			_, valid = value.(string)
+		case FieldNumber:
+			// decodeObject has already validated JSON syntax and retained numbers
+			// as json.Number. Avoid float64 conversion here: valid JSON numbers can
+			// exceed float64's range or precision without becoming invalid JSON.
+			number, isNumber := value.(json.Number)
+			valid = isNumber
+			if valid && (constraint.Minimum != nil || constraint.Maximum != nil) {
+				integer, err := number.Int64()
+				valid = err == nil &&
+					(constraint.Minimum == nil || integer >= *constraint.Minimum) &&
+					(constraint.Maximum == nil || integer <= *constraint.Maximum)
+			}
+		case FieldBoolean:
+			_, valid = value.(bool)
+		case FieldObject:
+			_, valid = value.(map[string]any)
+		case FieldArray:
+			_, valid = value.([]any)
+		case FieldNull:
+			valid = value == nil
+		}
+		if !valid {
+			return ErrConstraintViolation
+		}
+	}
+	return nil
+}
+
+func validateCollectionDocuments(tx storage.ReadTx, collection *Collection) error {
+	uniqueValues := make(map[string]string)
+	prefix := documentPrefix(collection.name)
+	_, err := tx.ScanAllEach(prefix, storage.MaxLiveKeys, func(key string, value []byte) error {
+		id := strings.TrimPrefix(key, prefix)
+		if !validIdentifier(id) || key != documentKey(collection.name, id) {
+			return storage.ErrCorrupt
+		}
+		fields, _, err := decodeObject(value)
+		if err != nil {
+			return storage.ErrCorrupt
+		}
+		if err := validateDocumentConstraints(fields, collection.constraints); err != nil {
+			return err
+		}
+		values, err := collection.indexValues(fields)
+		if err != nil {
+			return storage.ErrCorrupt
+		}
+		for field, value := range values {
+			if !collection.byField[field].Unique {
+				continue
+			}
+			uniqueKey := field + "/" + value
+			if owner, exists := uniqueValues[uniqueKey]; exists && owner != id {
+				return storage.ErrCorrupt
+			}
+			uniqueValues[uniqueKey] = id
+		}
+		return nil
+	})
+	return err
 }
 
 // Put inserts or replaces a document and updates all indexes atomically.
@@ -168,7 +531,7 @@ func (c *Collection) deleteExpiredAt(transactionID string, now time.Time, limit 
 			}
 			for _, entry := range entries {
 				rest := strings.TrimPrefix(entry.Key, prefix)
-				if !identifierPattern.MatchString(rest) {
+				if !validIdentifier(rest) {
 					return storage.ErrCorrupt
 				}
 				if _, exists := tx.Get(documentKey(c.name, rest)); !exists {
@@ -220,7 +583,7 @@ func (c *Collection) Apply(transactionID string, operations []Operation) (storag
 	owned := make([]Operation, len(operations))
 	seenIDs := make(map[string]struct{}, len(operations))
 	for i, operation := range operations {
-		if !identifierPattern.MatchString(operation.ID) || (operation.Delete && (len(operation.Data) != 0 || operation.ExpiresAt != nil)) || (!operation.Delete && (len(operation.Data) == 0 || len(operation.Data) > 1<<20)) {
+		if !validIdentifier(operation.ID) || (operation.Delete && (len(operation.Data) != 0 || operation.ExpiresAt != nil)) || (!operation.Delete && (len(operation.Data) == 0 || len(operation.Data) > 1<<20)) {
 			return storage.Receipt{}, ErrInvalidCollection
 		}
 		if _, duplicate := seenIDs[operation.ID]; duplicate {
@@ -263,6 +626,10 @@ func (c *Collection) Apply(transactionID string, operations []Operation) (storag
 }
 
 func (c *Collection) applyPrepared(tx storage.ReadTx, owned []Operation, now time.Time) ([]storage.Mutation, error) {
+	persistedSchema, exists := tx.Get(schemaKey(c.name))
+	if !exists || !bytes.Equal(persistedSchema, c.schemaBytes) {
+		return nil, ErrSchemaMismatch
+	}
 	type staged struct {
 		operation Operation
 		oldValues map[string]string
@@ -324,6 +691,9 @@ func (c *Collection) applyPrepared(tx storage.ReadTx, owned []Operation, now tim
 		}
 		if !operation.Delete {
 			fields, _, _ := decodeObject(operation.Data)
+			if err := validateDocumentConstraints(fields, c.constraints); err != nil {
+				return nil, err
+			}
 			var err error
 			item.newValues, err = c.indexValues(fields)
 			if err != nil {
@@ -413,7 +783,7 @@ func (c *Collection) Get(documentID string) (Document, bool, error) {
 }
 
 func (c *Collection) getAt(documentID string, now time.Time) (Document, bool, error) {
-	if c == nil || !identifierPattern.MatchString(documentID) {
+	if c == nil || !validIdentifier(documentID) {
 		return Document{}, false, ErrInvalidCollection
 	}
 	var document Document
@@ -556,7 +926,7 @@ func (c *Collection) FindRange(field string, lower, upper *RangeBound) ([]Docume
 					return storage.ErrCorrupt
 				}
 				valueKey, id := rest[:separator], rest[separator+1:]
-				if !identifierPattern.MatchString(id) || string(entry.Value) != id {
+				if !validIdentifier(id) || string(entry.Value) != id {
 					return storage.ErrCorrupt
 				}
 				if lower != nil && (valueKey < lowerKey || (!lower.Inclusive && valueKey == lowerKey)) {
@@ -680,16 +1050,17 @@ func (c *Collection) removeIndexMutations(tx storage.ReadTx, id string, values m
 }
 
 func decodeObject(raw []byte) (map[string]any, []byte, error) {
-	if err := validateJSONWithoutDuplicateKeys(raw); err != nil {
-		return nil, nil, ErrInvalidCollection
-	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
-	var fields map[string]any
-	if err := decoder.Decode(&fields); err != nil || fields == nil {
+	value, err := decodeJSONValue(decoder, 0)
+	if err != nil {
 		return nil, nil, ErrInvalidCollection
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
+		return nil, nil, ErrInvalidCollection
+	}
+	fields, ok := value.(map[string]any)
+	if !ok || fields == nil {
 		return nil, nil, ErrInvalidCollection
 	}
 	canonical, err := json.Marshal(fields)
@@ -699,68 +1070,61 @@ func decodeObject(raw []byte) (map[string]any, []byte, error) {
 	return fields, canonical, nil
 }
 
-func validateJSONWithoutDuplicateKeys(raw []byte) error {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	if err := consumeJSONValue(decoder, 0); err != nil {
-		return err
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return ErrInvalidCollection
-	}
-	return nil
-}
-
-func consumeJSONValue(decoder *json.Decoder, depth int) error {
+func decodeJSONValue(decoder *json.Decoder, depth int) (any, error) {
 	if depth > 128 {
-		return ErrInvalidCollection
+		return nil, ErrInvalidCollection
 	}
 	token, err := decoder.Token()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	delimiter, isDelimiter := token.(json.Delim)
 	if !isDelimiter {
-		return nil
+		return token, nil
 	}
 	switch delimiter {
 	case '{':
-		seen := make(map[string]struct{})
+		object := make(map[string]any)
 		for decoder.More() {
 			key, err := decoder.Token()
 			if err != nil {
-				return err
+				return nil, err
 			}
 			name, ok := key.(string)
 			if !ok {
-				return ErrInvalidCollection
+				return nil, ErrInvalidCollection
 			}
-			if _, duplicate := seen[name]; duplicate {
-				return ErrInvalidCollection
+			if _, duplicate := object[name]; duplicate {
+				return nil, ErrInvalidCollection
 			}
-			seen[name] = struct{}{}
-			if err := consumeJSONValue(decoder, depth+1); err != nil {
-				return err
+			value, err := decodeJSONValue(decoder, depth+1)
+			if err != nil {
+				return nil, err
 			}
+			object[name] = value
 		}
 		close, err := decoder.Token()
 		if err != nil || close != json.Delim('}') {
-			return ErrInvalidCollection
+			return nil, ErrInvalidCollection
 		}
+		return object, nil
 	case '[':
+		array := make([]any, 0)
 		for decoder.More() {
-			if err := consumeJSONValue(decoder, depth+1); err != nil {
-				return err
+			value, err := decodeJSONValue(decoder, depth+1)
+			if err != nil {
+				return nil, err
 			}
+			array = append(array, value)
 		}
 		close, err := decoder.Token()
 		if err != nil || close != json.Delim(']') {
-			return ErrInvalidCollection
+			return nil, ErrInvalidCollection
 		}
+		return array, nil
 	default:
-		return ErrInvalidCollection
+		return nil, ErrInvalidCollection
 	}
-	return nil
 }
 
 func scalarValue(value any) (string, error) {
@@ -819,10 +1183,33 @@ func orderedScalar(value any) (string, error) {
 }
 
 func schemaKey(name string) string { return "_schema/collection/" + name }
-func schemaTransactionID(name string) string {
+func schemaTransactionIDAtomic(name string) string {
 	digest := sha256.Sum256([]byte(name))
-	return "collection-schema:" + hex.EncodeToString(digest[:])
+	return "collection-schema-atomic:" + hex.EncodeToString(digest[:])
 }
+func schemaTransactionIDV2(name string) string {
+	digest := sha256.Sum256([]byte(name))
+	return "collection-schema-v2:" + hex.EncodeToString(digest[:])
+}
+
+func decodeSchema(name string, encoded []byte) (schema, error) {
+	if len(encoded) == 0 || len(encoded) > maxSchemaBytes {
+		return schema{}, ErrSchemaMismatch
+	}
+	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	decoder.DisallowUnknownFields()
+	var definition schema
+	if decoder.Decode(&definition) != nil || decoder.Decode(new(any)) != io.EOF ||
+		definition.Version == 0 || definition.Name != name || len(definition.Indexes) > maxIndexes {
+		return schema{}, ErrSchemaMismatch
+	}
+	collection, err := newCollectionWithSchema(nil, name, definition.Indexes, definition.Constraints, definition.Version)
+	if err != nil || !bytes.Equal(collection.schemaBytes, encoded) {
+		return schema{}, ErrSchemaMismatch
+	}
+	return definition, nil
+}
+
 func documentKey(name, id string) string { return "_doc/" + name + "/" + id }
 func indexPrefix(name, field, value string) string {
 	return "_idx/" + name + "/" + field + "/" + value + "/"

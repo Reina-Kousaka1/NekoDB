@@ -142,3 +142,42 @@ same Windows/AMD64 host. A representative 1,000-record cosine/top-10 result
 was 13.44 ms at 128 dimensions and 360.13 ms at 2,048 dimensions. These
 single-iteration matrix values show scaling, not stable capacity targets.
 No ARM64 or Raspberry Pi performance measurement has been made.
+
+## Persisted-record decoder validation (2026-12-05)
+
+The search decoder now compares the persisted key suffix directly with the
+canonical digest derived from the record ID. A separate hex decode was
+redundant: the canonical digest comparison already rejects malformed,
+non-canonical, and mismatched suffixes. Regression tests cover valid and
+invalid suffixes. `FuzzDecodeSearchRecord` exercises JSON records up to 64 KiB
+and key suffixes up to 128 bytes; a 10-second Windows run completed 531,525
+executions. This is a bounded parser fuzz run, not exhaustive malformed-storage
+or WAL-recovery qualification.
+
+The same five-sample exact-search benchmark command was run immediately before
+and after this change on the Windows/AMD64 host above. For 1,000 128-dimensional
+vectors and cosine top-10, median allocations decreased from 21,973 to 20,960
+per query (about 4.6%), and bytes decreased from 1,774,423 to 1,742,086 (about
+1.8%). Median latency was 22.72 ms before and 22.67 ms after, with overlapping
+sample ranges of 18.38–24.20 ms and 15.35–27.62 ms; no stable latency gain is
+established. See [the full benchmark record](performance.md#exact-vector-search-baseline-2026-12-05).
+
+The single-part digest comparison now uses fixed stack buffers while preserving
+the exact length-prefixed `digestParts(id)` encoding. A differential test
+compares it with the canonical helper. In the next five-sample run, median
+allocations fell from 20,960 to 17,964 per query (about 14.3%) and bytes from
+1,742,086 to 1,582,169 (about 9.2%). The timing ranges remain variable, so no
+stable latency gain is claimed. Details and sample ranges are in
+[the performance log](performance.md#stack-based-canonical-digest-comparison-2026-12-05).
+
+### Reused vector decode buffer (2026-12-05)
+
+The exact-search scan reuses the vector slice capacity while decoding records
+sequentially. It deliberately does not reuse metadata maps, since nil and empty
+metadata have distinct persisted-checksum semantics. The regression test
+`TestSearchRecordDecoderReusesBuffersWithoutRetainingPriorFields` covers
+alternating metadata, malformed input, and subsequent valid decoding. In a
+three-sample local Windows/AMD64 comparison, median bytes per query fell from
+1,582,370 to 439,515 and allocations from 17,966 to 9,979. The timing ranges
+were noisy and did not demonstrate a latency improvement. See the
+[full benchmark record](performance.md#reused-vector-decode-buffer-2026-12-05).

@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"io"
 	"sort"
 	"strings"
 
@@ -98,64 +96,218 @@ func VerifyAllIndexes(store *storage.Store) (IndexCatalogStats, error) {
 	if store == nil {
 		return IndexCatalogStats{}, ErrInvalidCollection
 	}
-	schemas, err := readCollectionSchemas(store)
+	var total IndexCatalogStats
+	err := store.View(func(tx storage.ReadTx) error {
+		schemas, err := readCollectionSchemasFrom(tx)
+		if err != nil {
+			return err
+		}
+		states := make(map[string]*indexVerificationState, len(schemas))
+		for _, definition := range schemas {
+			collection, err := newCollectionWithSchema(store, definition.Name, definition.Indexes,
+				definition.Constraints, definition.Version)
+			if err != nil {
+				return ErrSchemaMismatch
+			}
+			state := &indexVerificationState{collection: collection,
+				fields: make(map[string]*indexFieldCounts, len(collection.indexes))}
+			for _, index := range collection.indexes {
+				state.fields[index.Field] = &indexFieldCounts{}
+			}
+			states[definition.Name] = state
+		}
+
+		_, err = tx.ScanAllEach("", storage.MaxLiveKeys, func(key string, value []byte) error {
+			switch {
+			case strings.HasPrefix(key, collectionSchemaPrefix):
+				name := strings.TrimPrefix(key, collectionSchemaPrefix)
+				state, exists := states[name]
+				if !validIdentifier(name) || key != schemaKey(name) || !exists ||
+					!bytes.Equal(value, state.collection.schemaBytes) {
+					return ErrSchemaMismatch
+				}
+			case strings.HasPrefix(key, "_doc/"):
+				return verifyCatalogDocument(tx, states, key, value)
+			case strings.HasPrefix(key, "_idx/"):
+				return verifyCatalogSecondaryIndex(states, key)
+			case strings.HasPrefix(key, "_uniq/"):
+				return verifyCatalogUniqueIndex(states, key, value)
+			case strings.HasPrefix(key, "_rng/"):
+				return verifyCatalogRangeIndex(states, key)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		for _, state := range states {
+			for _, counts := range state.fields {
+				if counts.expectedSecondary != counts.actualSecondary ||
+					counts.expectedUnique != counts.actualUnique || counts.expectedRange != counts.actualRange {
+					return ErrIndexCorrupt
+				}
+				state.stats.SecondaryEntries += counts.actualSecondary
+				state.stats.UniqueEntries += counts.actualUnique
+				state.stats.RangeEntries += counts.actualRange
+			}
+			total.Collections++
+			total.Documents += state.stats.Documents
+			total.SecondaryEntries += state.stats.SecondaryEntries
+			total.UniqueEntries += state.stats.UniqueEntries
+			total.RangeEntries += state.stats.RangeEntries
+		}
+		return nil
+	})
 	if err != nil {
 		return IndexCatalogStats{}, err
-	}
-	if err := verifyCollectionKeyOwnership(store, schemas); err != nil {
-		return IndexCatalogStats{}, err
-	}
-	var total IndexCatalogStats
-	for _, definition := range schemas {
-		collection, err := newCollection(store, definition.Name, definition.Indexes)
-		if err != nil {
-			return IndexCatalogStats{}, ErrSchemaMismatch
-		}
-		stats, err := collection.VerifyIndexes()
-		if err != nil {
-			return IndexCatalogStats{}, err
-		}
-		total.Collections++
-		total.Documents += stats.Documents
-		total.SecondaryEntries += stats.SecondaryEntries
-		total.UniqueEntries += stats.UniqueEntries
-		total.RangeEntries += stats.RangeEntries
 	}
 	return total, nil
 }
 
-func verifyCollectionKeyOwnership(store *storage.Store, schemas []schema) error {
-	known := make(map[string]struct{}, len(schemas))
-	for _, definition := range schemas {
-		known[definition.Name] = struct{}{}
+type indexFieldCounts struct {
+	expectedSecondary int
+	expectedUnique    int
+	expectedRange     int
+	actualSecondary   int
+	actualUnique      int
+	actualRange       int
+}
+
+type indexVerificationState struct {
+	collection *Collection
+	fields     map[string]*indexFieldCounts
+	stats      IndexStats
+}
+
+func catalogKeyParts(states map[string]*indexVerificationState, key, prefix string) (*indexVerificationState, string, error) {
+	remainder := strings.TrimPrefix(key, prefix)
+	name, suffix, found := strings.Cut(remainder, "/")
+	if !found || !validIdentifier(name) {
+		return nil, "", ErrIndexCorrupt
 	}
-	return store.View(func(tx storage.ReadTx) error {
-		for _, prefix := range []string{"_doc/", "_idx/", "_uniq/", "_rng/"} {
-			if err := scanAll(tx, prefix, func(entry storage.Entry) error {
-				remainder := strings.TrimPrefix(entry.Key, prefix)
-				name, _, found := strings.Cut(remainder, "/")
-				if !found || !identifierPattern.MatchString(name) {
-					return ErrIndexCorrupt
-				}
-				if _, exists := known[name]; !exists {
-					return ErrSchemaMismatch
-				}
-				return nil
-			}); err != nil {
-				return err
-			}
+	state, exists := states[name]
+	if !exists {
+		return nil, "", ErrSchemaMismatch
+	}
+	return state, suffix, nil
+}
+
+// splitIndexSuffix2 and splitIndexSuffix3 validate the separator count without
+// allocating the slice produced by strings.Split. The returned fields borrow
+// from value and remain valid for the duration of the caller's check.
+func splitIndexSuffix2(value string) (first, second string, ok bool) {
+	first, second, ok = strings.Cut(value, "/")
+	return first, second, ok && !strings.Contains(second, "/")
+}
+
+func splitIndexSuffix3(value string) (first, second, third string, ok bool) {
+	var rest string
+	first, rest, ok = strings.Cut(value, "/")
+	if !ok {
+		return first, "", "", false
+	}
+	second, third, ok = strings.Cut(rest, "/")
+	return first, second, third, ok && !strings.Contains(third, "/")
+}
+
+func verifyCatalogDocument(tx storage.ReadTx, states map[string]*indexVerificationState, key string, value []byte) error {
+	state, id, err := catalogKeyParts(states, key, "_doc/")
+	if err != nil {
+		return err
+	}
+	collection := state.collection
+	if !validIdentifier(id) || key != documentKey(collection.name, id) {
+		return ErrIndexCorrupt
+	}
+	fields, _, err := decodeObject(value)
+	if err != nil {
+		return ErrIndexCorrupt
+	}
+	indexedValues, err := collection.indexValues(fields)
+	if err != nil {
+		return ErrIndexCorrupt
+	}
+	if err := validateDocumentConstraints(fields, collection.constraints); err != nil {
+		return ErrConstraintViolation
+	}
+	for field, indexedValue := range indexedValues {
+		counts := state.fields[field]
+		if counts == nil {
+			return ErrIndexCorrupt
 		}
-		return scanAll(tx, collectionSchemaPrefix, func(entry storage.Entry) error {
-			name := strings.TrimPrefix(entry.Key, collectionSchemaPrefix)
-			if !identifierPattern.MatchString(name) || entry.Key != schemaKey(name) {
-				return ErrSchemaMismatch
+		indexedIDMatches, exists := tx.ValueEquals(indexPrefix(collection.name, field, indexedValue)+id, []byte(id))
+		if !exists || !indexedIDMatches {
+			return ErrIndexCorrupt
+		}
+		counts.expectedSecondary++
+		index := collection.byField[field]
+		if index.Unique {
+			ownerMatches, exists := tx.ValueEquals(uniqueKey(collection.name, field, indexedValue), []byte(id))
+			if !exists || !ownerMatches {
+				return ErrIndexCorrupt
 			}
-			if _, exists := known[name]; !exists {
-				return ErrSchemaMismatch
+			counts.expectedUnique++
+		}
+		if index.Range {
+			ordered, err := orderedFromEncoded(indexedValue)
+			if err != nil {
+				return ErrIndexCorrupt
 			}
-			return nil
-		})
-	})
+			rangeIDMatches, exists := tx.ValueEquals(rangeIndexPrefix(collection.name, field)+ordered+"/"+id, []byte(id))
+			if !exists || !rangeIDMatches {
+				return ErrIndexCorrupt
+			}
+			counts.expectedRange++
+		}
+	}
+	state.stats.Documents++
+	return nil
+}
+
+func verifyCatalogSecondaryIndex(states map[string]*indexVerificationState, key string) error {
+	state, suffix, err := catalogKeyParts(states, key, "_idx/")
+	if err != nil {
+		return err
+	}
+	field, encodedValue, id, validParts := splitIndexSuffix3(suffix)
+	counts, indexed := state.fields[field]
+	if !validParts || !indexed || encodedValue == "" || !validIdentifier(id) {
+		return ErrIndexCorrupt
+	}
+	counts.actualSecondary++
+	return nil
+}
+
+func verifyCatalogUniqueIndex(states map[string]*indexVerificationState, key string, value []byte) error {
+	state, suffix, err := catalogKeyParts(states, key, "_uniq/")
+	if err != nil {
+		return err
+	}
+	field, encodedValue, validParts := splitIndexSuffix2(suffix)
+	index, indexed := state.collection.byField[field]
+	counts := state.fields[field]
+	if !validParts || !indexed || !index.Unique || encodedValue == "" ||
+		!validIdentifier(string(value)) || counts == nil {
+		return ErrIndexCorrupt
+	}
+	counts.actualUnique++
+	return nil
+}
+
+func verifyCatalogRangeIndex(states map[string]*indexVerificationState, key string) error {
+	state, suffix, err := catalogKeyParts(states, key, "_rng/")
+	if err != nil {
+		return err
+	}
+	field, encodedValue, id, validParts := splitIndexSuffix3(suffix)
+	index, indexed := state.collection.byField[field]
+	counts := state.fields[field]
+	if !validParts || !indexed || !index.Range || encodedValue == "" ||
+		!validIdentifier(id) || counts == nil {
+		return ErrIndexCorrupt
+	}
+	counts.actualRange++
+	return nil
 }
 
 func buildIndexRebuildPlans(store *storage.Store) ([]indexRebuildPlan, error) {
@@ -166,7 +318,7 @@ func buildIndexRebuildPlans(store *storage.Store) ([]indexRebuildPlan, error) {
 	plans := make([]indexRebuildPlan, 0, len(schemas))
 	err = store.View(func(tx storage.ReadTx) error {
 		for _, definition := range schemas {
-			collection, err := newCollection(store, definition.Name, definition.Indexes)
+			collection, err := newCollectionWithSchema(store, definition.Name, definition.Indexes, definition.Constraints, definition.Version)
 			if err != nil {
 				return ErrSchemaMismatch
 			}
@@ -174,12 +326,15 @@ func buildIndexRebuildPlans(store *storage.Store) ([]indexRebuildPlan, error) {
 			plan := indexRebuildPlan{}
 			if err := scanAll(tx, documentPrefix(collection.name), func(entry storage.Entry) error {
 				id := strings.TrimPrefix(entry.Key, documentPrefix(collection.name))
-				if !identifierPattern.MatchString(id) || entry.Key != documentKey(collection.name, id) {
+				if !validIdentifier(id) || entry.Key != documentKey(collection.name, id) {
 					return ErrIndexCorrupt
 				}
 				fields, _, err := decodeObject(entry.Value)
 				if err != nil {
 					return ErrIndexCorrupt
+				}
+				if err := validateDocumentConstraints(fields, collection.constraints); err != nil {
+					return ErrConstraintViolation
 				}
 				values, err := collection.indexValues(fields)
 				if err != nil {
@@ -249,28 +404,9 @@ func buildIndexRebuildPlans(store *storage.Store) ([]indexRebuildPlan, error) {
 func readCollectionSchemas(store *storage.Store) ([]schema, error) {
 	var schemas []schema
 	err := store.View(func(tx storage.ReadTx) error {
-		return scanAll(tx, collectionSchemaPrefix, func(entry storage.Entry) error {
-			name := strings.TrimPrefix(entry.Key, collectionSchemaPrefix)
-			if !identifierPattern.MatchString(name) || entry.Key != schemaKey(name) {
-				return ErrSchemaMismatch
-			}
-			decoder := json.NewDecoder(bytes.NewReader(entry.Value))
-			decoder.DisallowUnknownFields()
-			var definition schema
-			if decoder.Decode(&definition) != nil || decoder.Decode(new(any)) != io.EOF ||
-				definition.Version != 1 || definition.Name != name || len(definition.Indexes) > maxIndexes {
-				return ErrSchemaMismatch
-			}
-			canonical, err := json.Marshal(definition)
-			if err != nil || !bytes.Equal(canonical, entry.Value) {
-				return ErrSchemaMismatch
-			}
-			if _, err := newCollection(store, name, definition.Indexes); err != nil {
-				return ErrSchemaMismatch
-			}
-			schemas = append(schemas, definition)
-			return nil
-		})
+		var err error
+		schemas, err = readCollectionSchemasFrom(tx)
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -278,90 +414,121 @@ func readCollectionSchemas(store *storage.Store) ([]schema, error) {
 	return schemas, nil
 }
 
+func readCollectionSchemasFrom(tx storage.ReadTx) ([]schema, error) {
+	var schemas []schema
+	_, err := tx.ScanAllEach("", storage.MaxLiveKeys, func(key string, value []byte) error {
+		if !strings.HasPrefix(key, collectionSchemaPrefix) {
+			return nil
+		}
+		name := strings.TrimPrefix(key, collectionSchemaPrefix)
+		if !validIdentifier(name) || key != schemaKey(name) {
+			return ErrSchemaMismatch
+		}
+		definition, err := decodeSchema(name, value)
+		if err != nil {
+			return ErrSchemaMismatch
+		}
+		schemas = append(schemas, definition)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(schemas, func(i, j int) bool { return schemas[i].Name < schemas[j].Name })
+	return schemas, nil
+}
+
 // VerifyIndexes checks the persisted schema and every secondary, unique, and
 // range index against its collection documents in one consistent read view.
-// It does not repair or modify the store. The scan is bounded by page size,
-// though total work is proportional to the collection and its indexes.
+// It does not modify the store. It checks every expected index key from each
+// decoded document, validates all persisted index-key shapes, and compares
+// expected and actual entry counts per field. A single bounded Store.View key
+// walk examines each live key once; unrelated collection keys are ignored.
 func (c *Collection) VerifyIndexes() (IndexStats, error) {
 	if c == nil || c.store == nil {
 		return IndexStats{}, ErrInvalidCollection
 	}
-	encodedSchema, err := json.Marshal(schema{Version: 1, Name: c.name, Indexes: c.indexes})
-	if err != nil {
-		return IndexStats{}, err
-	}
 	var stats IndexStats
-	err = c.store.View(func(tx storage.ReadTx) error {
+	err := c.store.View(func(tx storage.ReadTx) error {
 		persistedSchema, ok := tx.Get(schemaKey(c.name))
-		if !ok || !bytes.Equal(persistedSchema, encodedSchema) {
+		if !ok || !bytes.Equal(persistedSchema, c.schemaBytes) {
 			return ErrSchemaMismatch
 		}
-
-		if err := scanAll(tx, documentPrefix(c.name), func(entry storage.Entry) error {
-			id := strings.TrimPrefix(entry.Key, documentPrefix(c.name))
-			if !identifierPattern.MatchString(id) || entry.Key != documentKey(c.name, id) {
-				return ErrIndexCorrupt
-			}
-			fields, _, err := decodeObject(entry.Value)
-			if err != nil {
-				return ErrIndexCorrupt
-			}
-			values, err := c.indexValues(fields)
-			if err != nil {
-				return ErrIndexCorrupt
-			}
-			for field, value := range values {
-				indexedID, exists := tx.Get(indexPrefix(c.name, field, value) + id)
-				if !exists || string(indexedID) != id {
+		expectedSecondary := make(map[string]int, len(c.indexes))
+		expectedUnique := make(map[string]int, len(c.indexes))
+		expectedRange := make(map[string]int, len(c.indexes))
+		actualSecondary := make(map[string]int, len(c.indexes))
+		actualUnique := make(map[string]int, len(c.indexes))
+		actualRange := make(map[string]int, len(c.indexes))
+		documents := documentPrefix(c.name)
+		secondary := "_idx/" + c.name + "/"
+		unique := "_uniq/" + c.name + "/"
+		ranges := "_rng/" + c.name + "/"
+		if _, err := tx.ScanAllEach("", storage.MaxLiveKeys, func(key string, value []byte) error {
+			switch {
+			case strings.HasPrefix(key, documents):
+				id := strings.TrimPrefix(key, documents)
+				if !validIdentifier(id) || key != documentKey(c.name, id) {
 					return ErrIndexCorrupt
 				}
-				if c.byField[field].Unique {
-					owner, exists := tx.Get(uniqueKey(c.name, field, value))
-					if !exists || string(owner) != id {
+				fields, _, err := decodeObject(value)
+				if err != nil {
+					return ErrIndexCorrupt
+				}
+				values, err := c.indexValues(fields)
+				if err != nil {
+					return ErrIndexCorrupt
+				}
+				if err := validateDocumentConstraints(fields, c.constraints); err != nil {
+					return ErrConstraintViolation
+				}
+				for field, indexedValue := range values {
+					indexedIDMatches, exists := tx.ValueEquals(indexPrefix(c.name, field, indexedValue)+id, []byte(id))
+					if !exists || !indexedIDMatches {
 						return ErrIndexCorrupt
+					}
+					expectedSecondary[field]++
+					if c.byField[field].Unique {
+						ownerMatches, exists := tx.ValueEquals(uniqueKey(c.name, field, indexedValue), []byte(id))
+						if !exists || !ownerMatches {
+							return ErrIndexCorrupt
+						}
+						expectedUnique[field]++
+					}
+					if c.byField[field].Range {
+						ordered, err := orderedFromEncoded(indexedValue)
+						if err != nil {
+							return ErrIndexCorrupt
+						}
+						rangeIDMatches, exists := tx.ValueEquals(rangeIndexPrefix(c.name, field)+ordered+"/"+id, []byte(id))
+						if !exists || !rangeIDMatches {
+							return ErrIndexCorrupt
+						}
+						expectedRange[field]++
 					}
 				}
-				if c.byField[field].Range {
-					ordered, err := orderedFromEncoded(value)
-					if err != nil {
-						return ErrIndexCorrupt
-					}
-					rangeID, exists := tx.Get(rangeIndexPrefix(c.name, field) + ordered + "/" + id)
-					if !exists || string(rangeID) != id {
-						return ErrIndexCorrupt
-					}
+				stats.Documents++
+			case strings.HasPrefix(key, secondary):
+				field, encodedValue, id, validParts := splitIndexSuffix3(strings.TrimPrefix(key, secondary))
+				_, indexed := c.byField[field]
+				if !validParts || !indexed || encodedValue == "" || !validIdentifier(id) {
+					return ErrIndexCorrupt
 				}
-			}
-			stats.Documents++
-			return nil
-		}); err != nil {
-			return err
-		}
-		if err := scanAll(tx, "_idx/"+c.name+"/", func(entry storage.Entry) error {
-			parts := strings.Split(strings.TrimPrefix(entry.Key, "_idx/"+c.name+"/"), "/")
-			_, indexed := c.byField[parts[0]]
-			if len(parts) != 3 || !indexed || parts[1] == "" || !identifierPattern.MatchString(parts[2]) {
-				return ErrIndexCorrupt
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		if err := scanAll(tx, "_uniq/"+c.name+"/", func(entry storage.Entry) error {
-			parts := strings.Split(strings.TrimPrefix(entry.Key, "_uniq/"+c.name+"/"), "/")
-			index, indexed := c.byField[parts[0]]
-			if len(parts) != 2 || !indexed || !index.Unique || parts[1] == "" || !identifierPattern.MatchString(string(entry.Value)) {
-				return ErrIndexCorrupt
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		if err := scanAll(tx, "_rng/"+c.name+"/", func(entry storage.Entry) error {
-			parts := strings.Split(strings.TrimPrefix(entry.Key, "_rng/"+c.name+"/"), "/")
-			index, indexed := c.byField[parts[0]]
-			if len(parts) != 3 || !indexed || !index.Range || parts[1] == "" || !identifierPattern.MatchString(parts[2]) {
-				return ErrIndexCorrupt
+				actualSecondary[field]++
+			case strings.HasPrefix(key, unique):
+				field, encodedValue, validParts := splitIndexSuffix2(strings.TrimPrefix(key, unique))
+				index, indexed := c.byField[field]
+				if !validParts || !indexed || !index.Unique || encodedValue == "" || !validIdentifier(string(value)) {
+					return ErrIndexCorrupt
+				}
+				actualUnique[field]++
+			case strings.HasPrefix(key, ranges):
+				field, encodedValue, id, validParts := splitIndexSuffix3(strings.TrimPrefix(key, ranges))
+				index, indexed := c.byField[field]
+				if !validParts || !indexed || !index.Range || encodedValue == "" || !validIdentifier(id) {
+					return ErrIndexCorrupt
+				}
+				actualRange[field]++
 			}
 			return nil
 		}); err != nil {
@@ -369,93 +536,15 @@ func (c *Collection) VerifyIndexes() (IndexStats, error) {
 		}
 
 		for _, index := range c.indexes {
-			fieldPrefix := "_idx/" + c.name + "/" + index.Field + "/"
-			if err := scanAll(tx, fieldPrefix, func(entry storage.Entry) error {
-				parts := strings.Split(strings.TrimPrefix(entry.Key, fieldPrefix), "/")
-				if len(parts) != 2 || !identifierPattern.MatchString(parts[1]) || string(entry.Value) != parts[1] {
-					return ErrIndexCorrupt
-				}
-				document, exists := tx.Get(documentKey(c.name, parts[1]))
-				if !exists {
-					return ErrIndexCorrupt
-				}
-				fields, _, err := decodeObject(document)
-				if err != nil {
-					return ErrIndexCorrupt
-				}
-				value, exists := fields[index.Field]
-				if !exists {
-					return ErrIndexCorrupt
-				}
-				encoded, err := scalarValue(value)
-				if err != nil || encoded != parts[0] {
-					return ErrIndexCorrupt
-				}
-				stats.SecondaryEntries++
-				return nil
-			}); err != nil {
-				return err
+			field := index.Field
+			if expectedSecondary[field] != actualSecondary[field] ||
+				expectedUnique[field] != actualUnique[field] ||
+				expectedRange[field] != actualRange[field] {
+				return ErrIndexCorrupt
 			}
-
-			if index.Unique {
-				uniquePrefix := "_uniq/" + c.name + "/" + index.Field + "/"
-				if err := scanAll(tx, uniquePrefix, func(entry storage.Entry) error {
-					value := strings.TrimPrefix(entry.Key, uniquePrefix)
-					id := string(entry.Value)
-					if value == "" || !identifierPattern.MatchString(id) {
-						return ErrIndexCorrupt
-					}
-					document, exists := tx.Get(documentKey(c.name, id))
-					if !exists {
-						return ErrIndexCorrupt
-					}
-					fields, _, err := decodeObject(document)
-					if err != nil {
-						return ErrIndexCorrupt
-					}
-					fieldValue, exists := fields[index.Field]
-					encoded, encodeErr := scalarValue(fieldValue)
-					if !exists || encodeErr != nil || encoded != value {
-						return ErrIndexCorrupt
-					}
-					stats.UniqueEntries++
-					return nil
-				}); err != nil {
-					return err
-				}
-			}
-
-			if index.Range {
-				rangePrefix := rangeIndexPrefix(c.name, index.Field)
-				if err := scanAll(tx, rangePrefix, func(entry storage.Entry) error {
-					parts := strings.Split(strings.TrimPrefix(entry.Key, rangePrefix), "/")
-					id := string(entry.Value)
-					if len(parts) != 2 || !identifierPattern.MatchString(id) || parts[1] != id {
-						return ErrIndexCorrupt
-					}
-					document, exists := tx.Get(documentKey(c.name, id))
-					if !exists {
-						return ErrIndexCorrupt
-					}
-					fields, _, err := decodeObject(document)
-					if err != nil {
-						return ErrIndexCorrupt
-					}
-					value, exists := fields[index.Field]
-					if !exists {
-						return ErrIndexCorrupt
-					}
-					encoded, encodeErr := scalarValue(value)
-					ordered, orderErr := orderedFromEncoded(encoded)
-					if !exists || encodeErr != nil || orderErr != nil || ordered != parts[0] {
-						return ErrIndexCorrupt
-					}
-					stats.RangeEntries++
-					return nil
-				}); err != nil {
-					return err
-				}
-			}
+			stats.SecondaryEntries += actualSecondary[field]
+			stats.UniqueEntries += actualUnique[field]
+			stats.RangeEntries += actualRange[field]
 		}
 		return nil
 	})
@@ -466,23 +555,8 @@ func (c *Collection) VerifyIndexes() (IndexStats, error) {
 }
 
 func scanAll(tx storage.ReadTx, prefix string, visit func(storage.Entry) error) error {
-	after := ""
-	for {
-		entries, next, more, err := tx.Scan(prefix, after, 1000)
-		if err != nil {
-			return err
-		}
-		for _, entry := range entries {
-			if err := visit(entry); err != nil {
-				return err
-			}
-		}
-		if !more {
-			return nil
-		}
-		if next == "" || next <= after {
-			return ErrIndexCorrupt
-		}
-		after = next
-	}
+	_, err := tx.ScanAllEach(prefix, storage.MaxLiveKeys, func(key string, value []byte) error {
+		return visit(storage.Entry{Key: key, Value: value})
+	})
+	return err
 }

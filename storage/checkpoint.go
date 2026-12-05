@@ -18,6 +18,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/Reina-Kousaka1/NekoDB/internal/securefile"
 )
 
 const (
@@ -194,16 +196,12 @@ func (s *Store) CreateCheckpointWithKeyIDs(destination string, sourceMasterKey, 
 	aad := checkpointAAD(header, prefix[:20])
 	ciphertext := aead.Seal(nil, prefix[20:], plaintext, aad)
 
-	temp, err := os.CreateTemp(dir, ".nekodb-checkpoint-*")
+	temp, err := securefile.CreatePrivateTemp(dir, ".nekodb-checkpoint-")
 	if err != nil {
 		return CheckpointInfo{}, fmt.Errorf("create temporary checkpoint: %w", err)
 	}
 	tempPath := temp.Name()
 	defer os.Remove(tempPath)
-	if err := temp.Chmod(0o600); err != nil {
-		_ = temp.Close()
-		return CheckpointInfo{}, fmt.Errorf("secure temporary checkpoint: %w", err)
-	}
 	if err := writeAll(temp, header); err != nil {
 		_ = temp.Close()
 		return CheckpointInfo{}, fmt.Errorf("write checkpoint header: %w", err)
@@ -252,11 +250,11 @@ func (s *Store) verifyDiskStateLocked(masterKey []byte) error {
 		return fmt.Errorf("create private checkpoint verification directory: %w", err)
 	}
 	defer os.RemoveAll(dir)
-	path := filepath.Join(dir, "source.wal")
-	copyFile, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	copyFile, err := securefile.CreatePrivateTemp(dir, "source-verify-")
 	if err != nil {
 		return fmt.Errorf("create private checkpoint verification copy: %w", err)
 	}
+	path := copyFile.Name()
 	if _, err := io.CopyN(copyFile, io.NewSectionReader(s.file, 0, stat.Size()), stat.Size()); err != nil {
 		_ = copyFile.Close()
 		return ErrCorrupt

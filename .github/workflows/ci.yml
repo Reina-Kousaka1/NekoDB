@@ -105,6 +105,14 @@ jobs:
         run: go test ./datatype -run=^$ -fuzz=^FuzzDecodeList$ -fuzztime=10s -parallel=2
       - name: Fuzz persistent sorted-set decoding
         run: go test ./datatype -run=^$ -fuzz=^FuzzDecodeSortedSet$ -fuzztime=10s -parallel=2
+      - name: Fuzz persisted document schema decoding
+        run: go test ./document -run=^$ -fuzz=^FuzzDecodeSchema$ -fuzztime=10s -parallel=2
+      - name: Fuzz document JSON decoding
+        run: go test ./document -run=^$ -fuzz=^FuzzDecodeObject$ -fuzztime=10s -parallel=2
+      - name: Fuzz document index-key parsing
+        run: go test ./document -run=^$ -fuzz=^FuzzSplitIndexSuffixMatchesStringsSplit$ -fuzztime=10s -parallel=2
+      - name: Fuzz persisted vector record decoding
+        run: go test ./vectordb -run=^$ -fuzz=^FuzzDecodeSearchRecord$ -fuzztime=10s -parallel=2
 
   container-build:
     runs-on: ubuntu-latest

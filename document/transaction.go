@@ -39,7 +39,7 @@ func ApplyAcrossCollections(transactionID string, writes []CollectionOperation) 
 	seen := make(map[string]struct{}, len(writes))
 	for _, write := range writes {
 		collection, operation := write.Collection, write.Operation
-		if collection == nil || collection.store == nil || !identifierPattern.MatchString(collection.name) {
+		if collection == nil || collection.store == nil || !validIdentifier(collection.name) {
 			return storage.Receipt{}, ErrInvalidCollection
 		}
 		if store == nil {
@@ -47,7 +47,7 @@ func ApplyAcrossCollections(transactionID string, writes []CollectionOperation) 
 		} else if store != collection.store {
 			return storage.Receipt{}, ErrInvalidCollection
 		}
-		if !identifierPattern.MatchString(operation.ID) ||
+		if !validIdentifier(operation.ID) ||
 			(operation.Delete && (len(operation.Data) != 0 || operation.ExpiresAt != nil)) ||
 			(!operation.Delete && (len(operation.Data) == 0 || len(operation.Data) > 1<<20)) {
 			return storage.Receipt{}, ErrInvalidCollection

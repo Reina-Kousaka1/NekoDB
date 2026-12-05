@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/Reina-Kousaka1/NekoDB/internal/securefile"
 )
 
 // Compact replaces the active WAL with a verified encrypted checkpoint of the
@@ -141,7 +143,7 @@ func (s *Store) compactWithKeysAndPublisher(sourceMasterKey, destinationMasterKe
 	dir, activePath, sourceKeyID := filepath.Dir(s.path), s.path, s.keyID
 	s.mu.RUnlock()
 
-	placeholder, err := os.CreateTemp(dir, ".nekodb-active-checkpoint-*")
+	placeholder, err := securefile.CreatePrivateTemp(dir, ".nekodb-active-checkpoint-")
 	if err != nil {
 		return CheckpointInfo{}, BackupInfo{}, fmt.Errorf("reserve active checkpoint path: %w", err)
 	}

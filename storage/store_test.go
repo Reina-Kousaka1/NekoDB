@@ -2,6 +2,9 @@ package storage
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -17,6 +20,15 @@ import (
 )
 
 func testKey() []byte { return bytes.Repeat([]byte{0x5a}, 32) }
+
+func mustMarshalTest(t *testing.T, value any) []byte {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal("marshal synthetic WAL payload:", err)
+	}
+	return encoded
+}
 
 func FuzzOpenStoreRecovery(f *testing.F) {
 	f.Add([]byte{})
@@ -97,6 +109,141 @@ func TestEncryptedBatchPersistsAndReplays(t *testing.T) {
 	gotReceipt, ok, err := reopened.Receipt(receipt.ID)
 	if err != nil || !ok || gotReceipt.Sequence != receipt.Sequence || gotReceipt.Digest != receipt.Digest {
 		t.Fatalf("replayed receipt=%+v ok=%v err=%v", gotReceipt, ok, err)
+	}
+}
+
+func TestReadTxValueEqualsTracksValueWithoutCopying(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "value-equals.wal"), testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.Commit("value-equals-seed", []Mutation{{Key: "index/owner", Value: []byte("document-1")}}); err != nil {
+		t.Fatal("seed value:", err)
+	}
+	if err := store.View(func(tx ReadTx) error {
+		if equal, exists := tx.ValueEquals("index/owner", []byte("document-1")); !exists || !equal {
+			t.Fatalf("matching value equal=%v exists=%v", equal, exists)
+		}
+		if equal, exists := tx.ValueEquals("index/owner", []byte("document-2")); !exists || equal {
+			t.Fatalf("different value equal=%v exists=%v", equal, exists)
+		}
+		if equal, exists := tx.ValueEquals("index/missing", []byte("document-1")); exists || equal {
+			t.Fatalf("missing value equal=%v exists=%v", equal, exists)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal("compare values in view:", err)
+	}
+	_, err = store.Transact("value-equals-transaction", fmt.Sprintf("%064x", 14), func(tx ReadTx) ([]Mutation, error) {
+		if equal, exists := tx.ValueEquals("index/owner", []byte("document-1")); !exists || !equal {
+			return nil, fmt.Errorf("transactional value equal=%v exists=%v", equal, exists)
+		}
+		return []Mutation{{Key: "comparison/verified", Value: []byte("yes")}}, nil
+	})
+	if err != nil {
+		t.Fatal("compare value in transaction:", err)
+	}
+}
+
+func TestReadTxValueEqualsRetriesWhenObservedValueChanges(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "value-equals-conflict.wal"), testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.Commit("value-equals-conflict-seed", []Mutation{{Key: "state", Value: []byte("before")}}); err != nil {
+		t.Fatal("seed state:", err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	var attempts atomic.Int32
+	type result struct {
+		receipt Receipt
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		receipt, err := store.Transact("value-equals-conflict-transaction", fmt.Sprintf("%064x", 15), func(tx ReadTx) ([]Mutation, error) {
+			attempt := attempts.Add(1)
+			before, exists := tx.ValueEquals("state", []byte("before"))
+			if !exists {
+				return nil, errors.New("observed state is missing")
+			}
+			if attempt == 1 {
+				close(started)
+				<-release
+			}
+			value := "after"
+			if before {
+				value = "before"
+			}
+			return []Mutation{{Key: "result", Value: []byte(value)}}, nil
+		})
+		done <- result{receipt: receipt, err: err}
+	}()
+	<-started
+	if _, err := store.Commit("value-equals-conflict-update", []Mutation{{Key: "state", Value: []byte("after")}}); err != nil {
+		close(release)
+		t.Fatal("update observed state:", err)
+	}
+	close(release)
+	got := <-done
+	if got.err != nil || got.receipt.Sequence != 3 || attempts.Load() != 2 {
+		t.Fatalf("transaction receipt=%+v err=%v attempts=%d", got.receipt, got.err, attempts.Load())
+	}
+	value, exists, err := store.Get("result")
+	if err != nil || !exists || string(value) != "after" {
+		t.Fatalf("transaction result=%q exists=%v err=%v", value, exists, err)
+	}
+}
+
+func TestCommitSyncFailurePoisonsStoreAndReopenResolvesByIdempotency(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sync-failure.wal")
+	store, err := Open(path, testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutations := []Mutation{
+		{Key: "wallet/guild-1/user-1", Value: []byte("125")},
+		{Key: "ledger/entry-1", Value: []byte("credited")},
+	}
+	store.syncFileForTest = func() error { return errors.New("injected WAL sync failure") }
+	if _, err := store.Commit("sync-uncertain-transaction", mutations); !errors.Is(err, ErrOutcomeUnknown) {
+		t.Fatalf("commit sync error=%v, want ErrOutcomeUnknown", err)
+	}
+	if value, exists, err := store.Get("wallet/guild-1/user-1"); err != nil || exists || len(value) != 0 {
+		t.Fatalf("failed commit was applied in memory: value=%q exists=%v err=%v", value, exists, err)
+	}
+	if _, err := store.Commit("sync-uncertain-transaction", mutations); !errors.Is(err, ErrOutcomeUnknown) {
+		t.Fatalf("poisoned store retry error=%v, want ErrOutcomeUnknown", err)
+	}
+	store.syncFileForTest = nil
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := Open(path, testKey())
+	if err != nil {
+		t.Fatalf("reopen after unknown commit: %v", err)
+	}
+	defer reopened.Close()
+	for key, want := range map[string]string{
+		"wallet/guild-1/user-1": "125",
+		"ledger/entry-1":        "credited",
+	} {
+		value, exists, err := reopened.Get(key)
+		if err != nil || !exists || string(value) != want {
+			t.Fatalf("recovered %s=%q exists=%v err=%v, want %q", key, value, exists, err, want)
+		}
+	}
+	replayed, err := reopened.Commit("sync-uncertain-transaction", mutations)
+	if err != nil || !replayed.Duplicate || replayed.Sequence != 1 {
+		t.Fatalf("replay after unknown commit=%+v err=%v", replayed, err)
+	}
+	if _, err := reopened.Commit("sync-uncertain-transaction", []Mutation{
+		{Key: "wallet/guild-1/user-1", Value: []byte("126")},
+	}); !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatalf("changed payload replay error=%v, want ErrIdempotencyConflict", err)
 	}
 }
 
@@ -287,6 +434,66 @@ func TestWrongKeyTamperAndTruncationFailClosed(t *testing.T) {
 	})
 }
 
+func TestRecoveryRejectsAuthenticatedWALJSONExtensions(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		payload func(t *testing.T, tx diskTransaction) []byte
+	}{
+		{
+			name: "unknown transaction field",
+			payload: func(t *testing.T, tx diskTransaction) []byte {
+				t.Helper()
+				return mustMarshalTest(t, struct {
+					diskTransaction
+					Unexpected string `json:"unexpected"`
+				}{diskTransaction: tx, Unexpected: "not part of the WAL contract"})
+			},
+		},
+		{
+			name: "trailing JSON value",
+			payload: func(t *testing.T, tx diskTransaction) []byte {
+				t.Helper()
+				encoded := mustMarshalTest(t, tx)
+				return append(encoded, []byte(` {"unexpected":true}`)...)
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "strict-json.wal")
+			store, err := Open(path, testKey())
+			if err != nil {
+				t.Fatal(err)
+			}
+			mutations := []Mutation{{Key: "strict-json/key", Value: []byte("synthetic")}}
+			digest, err := digestMutations(mutations)
+			if err != nil {
+				t.Fatal(err)
+			}
+			transaction := diskTransaction{ID: "strict-json-transaction", Digest: digest,
+				RequestDigest: strings.Repeat("a", sha256.Size*2), Mutations: mutations}
+			plaintext := test.payload(t, transaction)
+			nonce := bytes.Repeat([]byte{0x5a}, nonceSize)
+			sequence := uint64(1)
+			ciphertext := store.aead.Seal(nil, nonce, plaintext, store.associatedData(sequence))
+			frameLength := sequenceSize + nonceSize + len(ciphertext)
+			frame := make([]byte, framePrefixSize+frameLength)
+			binary.BigEndian.PutUint32(frame[:framePrefixSize], uint32(frameLength))
+			binary.BigEndian.PutUint64(frame[framePrefixSize:framePrefixSize+sequenceSize], sequence)
+			copy(frame[framePrefixSize+sequenceSize:framePrefixSize+sequenceSize+nonceSize], nonce)
+			copy(frame[framePrefixSize+sequenceSize+nonceSize:], ciphertext)
+			if _, err := store.file.WriteAt(frame, store.baseBytes); err != nil {
+				t.Fatal("write authenticated synthetic WAL frame:", err)
+			}
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Open(path, testKey()); !errors.Is(err, ErrCorrupt) {
+				t.Fatalf("reopen error=%v, want ErrCorrupt", err)
+			}
+		})
+	}
+}
+
 func TestLimitsAndKeyLength(t *testing.T) {
 	if _, err := Open(filepath.Join(t.TempDir(), "bad.wal"), []byte("short")); !errors.Is(err, ErrInvalidKey) {
 		t.Fatalf("key length error=%v", err)
@@ -345,7 +552,40 @@ func TestBoundedPrefixScanAndOperationalStats(t *testing.T) {
 	}); err != nil || seen["guild/1"] != "one" || seen["guild/2"] != "two" {
 		t.Fatalf("scan each values=%v err=%v", seen, err)
 	}
+	seenAll := make(map[string]string)
+	if err := s.View(func(tx ReadTx) error {
+		count, scanErr := tx.ScanAllEach("guild/", MaxLiveKeys, func(key string, value []byte) error {
+			seenAll[key] = string(value)
+			return nil
+		})
+		if scanErr != nil || count != 2 {
+			return fmt.Errorf("scan all each count=%d err=%w", count, scanErr)
+		}
+		return nil
+	}); err != nil || seenAll["guild/1"] != "one" || seenAll["guild/2"] != "two" {
+		t.Fatalf("scan all each values=%v err=%v", seenAll, err)
+	}
+	allKeys := 0
+	if err := s.View(func(tx ReadTx) error {
+		count, scanErr := tx.ScanAllEach("", MaxLiveKeys, func(string, []byte) error {
+			allKeys++
+			return nil
+		})
+		if scanErr != nil || count != 3 {
+			return fmt.Errorf("unprefixed scan all each count=%d err=%w", count, scanErr)
+		}
+		return nil
+	}); err != nil || allKeys != 3 {
+		t.Fatalf("unprefixed scan all each callbacks=%d err=%v", allKeys, err)
+	}
 	callbacks := 0
+	if err := s.View(func(tx ReadTx) error {
+		_, scanErr := tx.ScanAllEach("guild/", 1, func(string, []byte) error { callbacks++; return nil })
+		return scanErr
+	}); !errors.Is(err, ErrLimit) || callbacks != 0 {
+		t.Fatalf("over-limit scan all each err=%v callbacks=%d", err, callbacks)
+	}
+	callbacks = 0
 	if err := s.View(func(tx ReadTx) error {
 		_, scanErr := tx.ScanEach("guild/", 1, func(string, []byte) error { callbacks++; return nil })
 		return scanErr
@@ -360,6 +600,15 @@ func TestBoundedPrefixScanAndOperationalStats(t *testing.T) {
 	}
 	if _, _, _, err := s.Scan("", "", maxScanPage+1); !errors.Is(err, ErrLimit) {
 		t.Fatalf("oversized scan page error=%v", err)
+	}
+	if _, err := s.Transact("scan-all-each-in-transaction", fmt.Sprintf("%064x", 123), func(tx ReadTx) ([]Mutation, error) {
+		count, scanErr := tx.ScanAllEach("guild/", MaxLiveKeys, func(string, []byte) error { return nil })
+		if scanErr != nil || count != 2 {
+			return nil, fmt.Errorf("transaction scan all each count=%d err=%w", count, scanErr)
+		}
+		return []Mutation{{Key: "scan-marker", Value: []byte("visited")}}, nil
+	}); err != nil {
+		t.Fatalf("transaction scan all each error=%v", err)
 	}
 }
 
@@ -546,7 +795,7 @@ func TestTransactDetectsReadWriteAndScanPhantomConflicts(t *testing.T) {
 		go func() {
 			var once sync.Once
 			_, err := s.Transact("scan-transaction", fmt.Sprintf("%064x", 9), func(tx ReadTx) ([]Mutation, error) {
-				entries, _, _, err := tx.Scan("member/", "", 10)
+				count, err := tx.ScanAllEach("member/", MaxLiveKeys, func(string, []byte) error { return nil })
 				if err != nil {
 					return nil, err
 				}
@@ -554,7 +803,7 @@ func TestTransactDetectsReadWriteAndScanPhantomConflicts(t *testing.T) {
 					close(ready)
 					<-release
 				})
-				return []Mutation{{Key: "summary/count", Value: []byte(strconv.Itoa(len(entries)))}}, nil
+				return []Mutation{{Key: "summary/count", Value: []byte(strconv.Itoa(count))}}, nil
 			})
 			result <- err
 		}()
@@ -572,6 +821,65 @@ func TestTransactDetectsReadWriteAndScanPhantomConflicts(t *testing.T) {
 			t.Fatalf("scan phantom summary=%q ok=%v err=%v", count, ok, err)
 		}
 	})
+}
+
+func TestTransactFullScanRetriesCommitBetweenValuePages(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "full-scan-page-conflict.wal"), testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	const initialMembers = maxScanPage + 1
+	for start, batch := 0, 0; start < initialMembers; batch++ {
+		end := min(start+maxMutations, initialMembers)
+		mutations := make([]Mutation, 0, end-start)
+		for i := start; i < end; i++ {
+			mutations = append(mutations, Mutation{Key: fmt.Sprintf("member/%04d", i), Value: []byte("present")})
+		}
+		if _, err := store.Commit(fmt.Sprintf("full-scan-seed-%d", batch), mutations); err != nil {
+			t.Fatalf("seed members %d-%d: %v", start, end, err)
+		}
+		start = end
+	}
+
+	started, release := make(chan struct{}), make(chan struct{})
+	var attempts atomic.Int32
+	var countGate atomic.Int32
+	type result struct{ err error }
+	done := make(chan result, 1)
+	go func() {
+		_, err := store.Transact("full-scan-page-conflict", fmt.Sprintf("%064x", 16), func(tx ReadTx) ([]Mutation, error) {
+			attempt := attempts.Add(1)
+			count, scanErr := tx.ScanAllEach("member/", MaxLiveKeys, func(string, []byte) error {
+				if attempt == 1 && countGate.Add(1) == 1 {
+					close(started)
+					<-release
+				}
+				return nil
+			})
+			if scanErr != nil {
+				return nil, scanErr
+			}
+			return []Mutation{{Key: "summary/member-count", Value: []byte(strconv.Itoa(count))}}, nil
+		})
+		done <- result{err: err}
+	}()
+	<-started
+	if _, err := store.Commit("full-scan-insert-phantom", []Mutation{{Key: "member/new", Value: []byte("present")}}); err != nil {
+		close(release)
+		t.Fatal("insert concurrent member:", err)
+	}
+	close(release)
+	if got := <-done; got.err != nil {
+		t.Fatalf("full-scan transaction error=%v", got.err)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("transaction attempts=%d, want retry after the first scanned page", got)
+	}
+	value, exists, err := store.Get("summary/member-count")
+	if err != nil || !exists || string(value) != strconv.Itoa(initialMembers+1) {
+		t.Fatalf("committed member count=%q exists=%v err=%v", value, exists, err)
+	}
 }
 
 func TestTransactReadsOneMVCCSnapshotAcrossGetAndScan(t *testing.T) {
@@ -1031,6 +1339,26 @@ func TestTransactBoundsTrackedReadsAndScans(t *testing.T) {
 	})
 }
 
+func TestFullScanPagesShareTheTransactionScanBudget(t *testing.T) {
+	tracker := &readTracker{}
+	if err := tracker.observeFullScan(maxTrackedScans - 1); err != nil {
+		t.Fatalf("record full scan pages: %v", err)
+	}
+	tracker.observeScan()
+	if err := tracker.failure(); err != nil {
+		t.Fatalf("scan budget rejected exactly %d pages: %v", maxTrackedScans, err)
+	}
+	tracker.observeScan()
+	if err := tracker.failure(); !errors.Is(err, ErrLimit) {
+		t.Fatalf("scan budget overflow error=%v, want ErrLimit", err)
+	}
+
+	overflow := &readTracker{}
+	if err := overflow.observeFullScan(maxTrackedScans + 1); !errors.Is(err, ErrLimit) {
+		t.Fatalf("oversized full-scan page budget error=%v, want ErrLimit", err)
+	}
+}
+
 func TestCrossProcessStoreLock(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "locked.wal")
 	owner, err := Open(path, testKey())
@@ -1046,6 +1374,34 @@ func TestCrossProcessStoreLock(t *testing.T) {
 	}
 	if output := runLockHelper(t, path); !strings.Contains(output, "RESULT=ACQUIRED") {
 		t.Fatalf("second process could not open store after owner closed: %q", output)
+	}
+}
+
+func TestHardlinkAliasCannotOpenConcurrentStoreWriter(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "primary.wal")
+	alias := filepath.Join(directory, "alias.wal")
+	owner, err := Open(path, testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(path, alias); err != nil {
+		_ = owner.Close()
+		t.Fatalf("create same-volume hard-link alias: %v", err)
+	}
+	if _, err := Open(alias, testKey()); !errors.Is(err, ErrStoreLocked) {
+		_ = owner.Close()
+		t.Fatalf("open through hard-link alias error=%v, want ErrStoreLocked", err)
+	}
+	if err := owner.Close(); err != nil {
+		t.Fatal(err)
+	}
+	viaAlias, err := Open(alias, testKey())
+	if err != nil {
+		t.Fatalf("open alias after releasing original writer: %v", err)
+	}
+	if err := viaAlias.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -5,6 +5,15 @@ encrypted `storage.Store` WAL. It persists collection schema and maintains
 secondary indexes inside the same `Store.Transact` commit as each document
 insert, update, or delete.
 
+This is currently an in-process Go library API. Protocol v1 and the official
+network client do not expose document collection CRUD, schema registration, or
+schema migration operations; their `get`/`put`/`delete` operations address the
+separate namespace-scoped key/value API. Do not treat the document schema
+checks below as network authorization or as a remotely available contract.
+A future network interface must define its namespace and guild scope,
+operation grants, bounded payloads, and transaction/idempotency behavior before
+these document operations are exposed.
+
 ```go
 users, err := document.Open(store, "users", []document.Index{
 	{Field: "discord_id", Unique: true},
@@ -24,7 +33,9 @@ scores, err := users.FindRange("score",
 
 ## Current contract
 
-- Collection, field, document, and transaction identifiers are bounded.
+- Collection, field, and document identifiers contain 1–64 ASCII bytes. The
+  first byte is an ASCII letter or digit; later bytes may also be `.`, `_`, or
+  `-`. Transaction identifiers are separately bounded by the storage API.
 - Documents are JSON objects up to 1 MiB. Duplicate object keys are rejected,
   including nested objects.
 - Indexes apply to top-level strings, numbers, or booleans. `null`, arrays, and
@@ -92,6 +103,53 @@ scores, err := users.FindRange("score",
 - Collection schema is persisted on first open and must match on subsequent
   opens. This rebuild command repairs entries for the declared schema; it is
   not a schema migration tool.
+- `Open` uses the legacy index-only schema contract. It rejects a collection
+  whose persisted schema contains field constraints, so an older caller cannot
+  silently replace or bypass a newer schema. `OpenWithConstraints` adds up to
+  64 top-level required/type constraints (`string`, `number`, `boolean`,
+  `object`, `array`, or `null`) in the same encrypted Store; it adds no database
+  file format or WAL version. Concurrent initial opens with the same constrained
+  schema converge on that schema; conflicting declarations fail closed. A
+  concurrent legacy `Open` and constrained open may have only one contract win,
+  and the caller that loses must reopen using the persisted schema contract.
+  Optional inclusive `minimum` and `maximum`
+  constraints apply to `number` fields and introduce schema version 3. Bounded
+  numbers must be signed 64-bit JSON integers: fractional and out-of-range
+  values fail closed without float rounding. A `number` constraint without
+  bounds continues to accept any syntactically valid JSON number, including
+  values outside the precision or exponent range of `float64`. The canonical
+  persisted schema is limited to 16 KiB on both registration and open, in
+  addition to the 32-index and 64-constraint count bounds.
+  Existing documents and their index-value compatibility
+  are validated before first schema publication; conflicting unique values
+  fail closed. All writes through a collection handle recheck the persisted
+  schema inside the same transaction that writes documents and indexes.
+- `Collection.MigrateSchema(transactionID, constraints)` is the explicit
+  schema revision path. It validates every current document and publishes the
+  new schema record in one serializable Store transaction. If an existing
+  document violates a required field, type, or numeric bound, the migration
+  aborts without changing the schema. Numeric-bound declarations require
+  schema version 3; migration advances directly to a compatible schema version.
+  Old handles fail closed on subsequent writes. Migration
+  may receive an empty constraint list to remove all field rules while keeping
+  a versioned schema record; the resulting collection can be reopened through
+  `Open` or `OpenWithConstraints(..., nil)`. Migration
+  scans are subject to the Store's bounded transaction read/scan limits: up to
+  250,000 matching keys (250 pages of 1,000 records, within the 256-page
+  tracking bound) can be visited in one transaction attempt. The actual
+  document count must be lower because schema, index, receipt, and other keys
+  share the Store's 250,000-live-key limit. A transaction whose aggregate scans
+  exceed 256 pages fails closed; supporting broader multi-stage migrations
+  requires a separately designed online migration. The supplied
+  transaction ID is durable and idempotent; reuse with a different schema is
+  rejected with `storage.ErrIdempotencyConflict`.
+- Schema validation is enforced only at this document package boundary.
+  Direct writes through `storage.Store` to reserved document keys bypass
+  document-level constraints and remain unsupported. The read-only offline
+  `verify-store` command validates schemas and constraints through the current
+  document implementation. Keep the prior verified backup before
+  rolling software back: a legacy `Open` intentionally refuses constrained
+  schema records rather than downgrading them.
 - `Apply` atomically mutates several documents in one collection, up to the
   WAL's 256-mutation transaction limit. It validates unique values against the
   final batch state, so unique-value swaps are possible within one commit.

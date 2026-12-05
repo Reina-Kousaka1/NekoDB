@@ -106,7 +106,7 @@ type Server struct {
 	buckets     map[string]bucket
 	lifeMu      sync.Mutex
 	listener    net.Listener
-	active      map[net.Conn]struct{}
+	active      map[net.Conn]clientIdentity
 	serveDone   chan struct{}
 	stopping    bool
 	startedAt   time.Time
@@ -117,6 +117,10 @@ type tlsState struct {
 	certificate tls.Certificate
 	clientCAs   *x509.CertPool
 	revoked     map[string]struct{}
+}
+
+type clientIdentity struct {
+	certificates []*x509.Certificate
 }
 
 type bucket struct {
@@ -160,7 +164,7 @@ func New(cfg Config, store *storage.Store) (*Server, error) {
 	}
 	server := &Server{store: store, commands: commandEngine, config: cfg, principals: principals,
 		semaphore: make(chan struct{}, cfg.MaxConnections), buckets: make(map[string]bucket),
-		active: make(map[net.Conn]struct{}), startedAt: time.Now()}
+		active: make(map[net.Conn]clientIdentity), startedAt: time.Now()}
 	server.tlsState.Store(initialTLSState)
 	server.tlsConfig = &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
 		ClientAuth: tls.RequireAndVerifyClientCert, NextProtos: []string{"nekodb/1"}}
@@ -221,8 +225,9 @@ func validatePrincipals(input map[string]Principal) (map[string]Principal, error
 }
 
 // ReloadTLS validates a complete replacement TLS identity and trust policy
-// before publishing it to new handshakes. Existing TLS connections are not
-// interrupted. An invalid replacement leaves the current identity active.
+// before publishing it to new handshakes. Active connections whose certificates
+// are revoked or no longer trusted by the replacement client CA are closed
+// after publication. An invalid replacement leaves the current identity active.
 func (s *Server) ReloadTLS(serverCertFile, serverKeyFile, clientCAFile string, revokedClientSerials []string) error {
 	if s == nil {
 		return errors.New("NekoDB server is required")
@@ -234,6 +239,16 @@ func (s *Server) ReloadTLS(serverCertFile, serverKeyFile, clientCAFile string, r
 		return err
 	}
 	s.tlsState.Store(state)
+	s.lifeMu.Lock()
+	for conn, identity := range s.active {
+		if len(identity.certificates) == 0 {
+			continue
+		}
+		if !clientIdentityTrusted(state, identity.certificates) {
+			_ = conn.Close()
+		}
+	}
+	s.lifeMu.Unlock()
 	return nil
 }
 
@@ -423,7 +438,7 @@ func (s *Server) Serve(listener net.Listener) error {
 				_ = conn.Close()
 				continue
 			}
-			s.active[conn] = struct{}{}
+			s.active[conn] = clientIdentity{}
 			s.lifeMu.Unlock()
 			workers.Add(1)
 			go func() {
@@ -485,7 +500,11 @@ func (s *Server) serveConnection(conn net.Conn) {
 	if !state.HandshakeComplete || len(state.VerifiedChains) == 0 || len(state.PeerCertificates) == 0 {
 		return
 	}
-	appID := applicationID(state.PeerCertificates[0])
+	leaf := state.PeerCertificates[0]
+	if !s.registerActiveIdentity(conn, state.PeerCertificates) {
+		return
+	}
+	appID := applicationID(leaf)
 	if _, ok := s.principal(appID); !ok {
 		return
 	}
@@ -509,6 +528,48 @@ func (s *Server) serveConnection(conn net.Conn) {
 			return
 		}
 	}
+}
+
+// registerActiveIdentity closes the gap where a handshake that used an older
+// TLS generation completes concurrently with ReloadTLS publishing a revocation.
+func (s *Server) registerActiveIdentity(conn net.Conn, certificates []*x509.Certificate) bool {
+	s.lifeMu.Lock()
+	defer s.lifeMu.Unlock()
+	if s.stopping {
+		return false
+	}
+	if _, active := s.active[conn]; !active {
+		return false
+	}
+	state := s.tlsState.Load()
+	if state == nil {
+		return false
+	}
+	if !clientIdentityTrusted(state, certificates) {
+		return false
+	}
+	s.active[conn] = clientIdentity{certificates: append([]*x509.Certificate(nil), certificates...)}
+	return true
+}
+
+func clientIdentityTrusted(state *tlsState, certificates []*x509.Certificate) bool {
+	if state == nil || state.clientCAs == nil || len(certificates) == 0 || certificates[0] == nil ||
+		certificates[0].SerialNumber == nil {
+		return false
+	}
+	serial := strings.ToLower(certificates[0].SerialNumber.Text(16))
+	if _, revoked := state.revoked[serial]; revoked {
+		return false
+	}
+	intermediates := x509.NewCertPool()
+	for _, certificate := range certificates[1:] {
+		if certificate != nil {
+			intermediates.AddCert(certificate)
+		}
+	}
+	_, err := certificates[0].Verify(x509.VerifyOptions{Roots: state.clientCAs, Intermediates: intermediates,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
+	return err == nil
 }
 
 func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Response {

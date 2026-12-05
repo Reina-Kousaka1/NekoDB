@@ -106,6 +106,38 @@ func BenchmarkStoreOpenReplay(b *testing.B) {
 	}
 }
 
+// BenchmarkStoreOpenReadOnlyReplay measures authenticated WAL recovery through
+// a fixed read-only handle. Unlike OpenReplay, closing this handle does not
+// perform the writable store's final sync, so the benchmark separates replay
+// cost from the extra close-time flush.
+func BenchmarkStoreOpenReadOnlyReplay(b *testing.B) {
+	storeDir, store := openBenchmarkStore(b, b.TempDir())
+	mutations := make([]Mutation, 0, 256)
+	for i := 0; i < 1_024; i++ {
+		mutations = append(mutations, Mutation{Key: fmt.Sprintf("benchmark/replay/%04d", i), Value: []byte("synthetic replay value")})
+		if len(mutations) == cap(mutations) || i == 1_023 {
+			if _, err := store.Commit(fmt.Sprintf("replay-seed-%d", i), mutations); err != nil {
+				b.Fatal(err)
+			}
+			mutations = mutations[:0]
+		}
+	}
+	if err := store.Close(); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		opened, err := OpenReadOnly(filepath.Join(storeDir, "nekodb.wal"), testKey())
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := opened.Close(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func openBenchmarkStore(b *testing.B, root string) (string, *Store) {
 	b.Helper()
 	storeDir, err := os.MkdirTemp(root, "nekodb-bench-")

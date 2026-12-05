@@ -631,10 +631,13 @@ certificate/key pair, client CA bundle, and replacement serial list. The method
 validates the complete replacement before atomically publishing it; an invalid
 pair, CA bundle, or serial list leaves the prior policy active. New TLS
 handshakes use one immutable configuration generation, so they cannot observe
-a mixed certificate/CA/revocation state. Existing TLS connections are not
-interrupted, and revocation is enforced at handshake time; operators must
-gracefully retire old connections if immediate revocation of an already
-established session is required.
+a mixed certificate/CA/revocation state. Publishing a serial revocation also
+closes active connections authenticated with that serial. Active client chains
+are revalidated against the replacement CA bundle, so retiring a CA closes
+sessions authenticated only by that CA. A handshake racing with replacement is
+checked against the new trust and revocation state before its first request.
+An in-flight operation may have an unknown outcome when the connection closes;
+clients must resolve it with the original idempotency key.
 Certificate, private-key, and CA files are opened as bounded regular files
 without following final-component symlinks or Windows reparse points. Their
 respective PEM limits are 64 KiB, 64 KiB, and 1 MiB.
@@ -666,9 +669,7 @@ previous policy snapshot may finish under that snapshot. Revocation serials can 
 `NEKODB_REVOKED_CLIENT_SERIALS_FILE` (absolute path to a bounded, newline-
 separated file); configuring both is rejected. Replace certificate and policy
 files atomically before signaling. On Windows, restart the daemon to apply
-policy and TLS file changes. Existing connections are not interrupted, so
-certificate revocation takes effect on new handshakes; retire established
-connections separately if needed. This is not an automated certificate
+policy and TLS file changes. This is not an automated certificate
 issuance, zero-downtime, or production-readiness claim. The client must
 independently call its `ReloadTLS` method to trust a changed server CA or use a
 replacement client identity.

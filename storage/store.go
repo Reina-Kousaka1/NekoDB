@@ -23,6 +23,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Reina-Kousaka1/NekoDB/internal/securefile"
 )
 
 const (
@@ -51,14 +53,19 @@ const (
 	maxLiveKeys             = 250_000
 	maxScanPage             = 1_000
 	maxTrackedReadKeys      = 8_192
-	maxTrackedScans         = 64
-	maxTransactionRetries   = 64
-	maxStoreCreateRaces     = 32
-	maxActiveTransactions   = 64
-	maxActiveTombstones     = maxLiveKeys
-	maxMVCCHistoryEntries   = 65_536
-	maxMVCCHistoryBytes     = 16 << 20
+	// 256 pages cover MaxLiveKeys at the 1,000-entry scan size, with a small
+	// fixed margin while keeping transaction validation memory bounded.
+	maxTrackedScans       = 256
+	maxTransactionRetries = 64
+	maxStoreCreateRaces   = 32
+	maxActiveTransactions = 64
+	maxActiveTombstones   = maxLiveKeys
+	maxMVCCHistoryEntries = 65_536
+	maxMVCCHistoryBytes   = 16 << 20
 )
+
+// MaxLiveKeys is the maximum number of live key/value records retained by a Store.
+const MaxLiveKeys = maxLiveKeys
 
 var (
 	ErrInvalidKey                         = errors.New("NekoDB requires a 32-byte master key")
@@ -150,15 +157,6 @@ type readObservation struct {
 	version uint64
 }
 
-type scanObservation struct {
-	prefix string
-	after  string
-	limit  int
-	digest [sha256.Size]byte
-	next   string
-	more   bool
-}
-
 type historicalValue struct {
 	sequence uint64
 	value    []byte
@@ -169,7 +167,7 @@ type readTracker struct {
 	mu            sync.Mutex
 	startSequence uint64
 	reads         map[string]readObservation
-	scans         []scanObservation
+	scanPages     int
 	err           error
 }
 
@@ -221,8 +219,43 @@ func (tx ReadTx) Get(key string) ([]byte, bool) {
 	return value, ok
 }
 
-// Scan returns a sorted, bounded page observed by the transaction. Transact
-// validates the complete set of scanned pages against one state before commit.
+// ValueEquals reports whether key exists and its value equals expected without
+// allocating a copy of the stored value. The comparison is observed by a
+// transaction tracker just like Get, so a later conflicting write invalidates
+// the transaction. expected is borrowed only for the duration of this call.
+func (tx ReadTx) ValueEquals(key string, expected []byte) (equal bool, exists bool) {
+	var value []byte
+	var version uint64
+	if tx.store != nil {
+		tx.store.mu.RLock()
+		if tx.tracker != nil && tx.tracker.failure() != nil {
+			tx.store.mu.RUnlock()
+			return false, false
+		}
+		var err error
+		if tx.tracker != nil {
+			value, exists, version, err = tx.store.readAtLocked(key, tx.tracker)
+			if err != nil {
+				tx.tracker.fail(err)
+				value, exists = nil, false
+			}
+			tx.tracker.observe(key, value, exists, version)
+		} else {
+			value, exists = tx.store.values[key]
+		}
+		equal = exists && bytes.Equal(value, expected)
+		tx.store.mu.RUnlock()
+		return equal, exists
+	}
+	value, exists = tx.values[key]
+	if tx.tracker != nil {
+		tx.tracker.observe(key, value, exists, 0)
+	}
+	return exists && bytes.Equal(value, expected), exists
+}
+
+// Scan returns a sorted, bounded page observed by the transaction. A scan
+// causes the transaction to conflict if any store commit occurs before commit.
 // Pass the last returned key as after to continue paging.
 func (tx ReadTx) Scan(prefix, after string, limit int) ([]Entry, string, bool, error) {
 	if limit < 1 || limit > maxScanPage || len(prefix) > maxKeyBytes || len(after) > maxKeyBytes {
@@ -245,7 +278,7 @@ func (tx ReadTx) Scan(prefix, after string, limit int) ([]Entry, string, bool, e
 				tx.tracker.fail(err)
 				return nil, "", false, err
 			}
-			tx.tracker.observeScan(prefix, after, limit, entries, next, more)
+			tx.tracker.observeScan()
 			return entries, next, more, nil
 		} else {
 			values = tx.store.values
@@ -253,7 +286,7 @@ func (tx ReadTx) Scan(prefix, after string, limit int) ([]Entry, string, bool, e
 	}
 	entries, next, more := scanValues(values, prefix, after, limit)
 	if tx.tracker != nil {
-		tx.tracker.observeScan(prefix, after, limit, entries, next, more)
+		tx.tracker.observeScan()
 	}
 	return entries, next, more, nil
 }
@@ -300,6 +333,134 @@ func (tx ReadTx) ScanEach(prefix string, limit int, visit func(key string, value
 	return count, nil
 }
 
+// ScanAllEach visits every value under prefix up to an explicit caller-supplied
+// bound no greater than MaxLiveKeys. Store.View uses an allocation-light map
+// walk. Transaction-backed scans snapshot matching keys in one pass and copy
+// values in bounded pages; any concurrent store commit invalidates the attempt.
+// The callback runs synchronously and must not retain or mutate values, block
+// on external work, or re-enter Store. Iteration order is unspecified.
+func (tx ReadTx) ScanAllEach(prefix string, maxEntries int, visit func(key string, value []byte) error) (int, error) {
+	if visit == nil || len(prefix) > maxKeyBytes || maxEntries < 1 || maxEntries > MaxLiveKeys {
+		if tx.tracker != nil {
+			tx.tracker.fail(ErrLimit)
+		}
+		return 0, ErrLimit
+	}
+	if tx.tracker != nil {
+		return tx.scanAllTracked(prefix, maxEntries, visit)
+	}
+	if tx.values == nil {
+		return 0, ErrLimit
+	}
+	if prefix == "" {
+		if len(tx.values) > maxEntries {
+			return 0, ErrLimit
+		}
+		count := 0
+		for key, value := range tx.values {
+			if err := visit(key, value); err != nil {
+				return 0, err
+			}
+			count++
+		}
+		return count, nil
+	}
+	count := 0
+	for key := range tx.values {
+		if strings.HasPrefix(key, prefix) {
+			count++
+			if count > maxEntries {
+				return 0, ErrLimit
+			}
+		}
+	}
+	for key, value := range tx.values {
+		if strings.HasPrefix(key, prefix) {
+			if err := visit(key, value); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return count, nil
+}
+
+func (tx ReadTx) scanAllTracked(prefix string, maxEntries int, visit func(key string, value []byte) error) (int, error) {
+	store, tracker := tx.store, tx.tracker
+	store.mu.RLock()
+	if err := tracker.failure(); err != nil {
+		store.mu.RUnlock()
+		return 0, err
+	}
+	if store.closed {
+		tracker.fail(ErrClosed)
+		store.mu.RUnlock()
+		return 0, ErrClosed
+	}
+	if store.sequence != tracker.startSequence {
+		tracker.fail(ErrTransactionConflict)
+		store.mu.RUnlock()
+		return 0, ErrTransactionConflict
+	}
+	keys := make([]string, 0)
+	for key := range store.values {
+		if !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		if len(keys) == maxEntries {
+			tracker.fail(ErrLimit)
+			store.mu.RUnlock()
+			return 0, ErrLimit
+		}
+		keys = append(keys, key)
+	}
+	pages := max(1, (len(keys)+maxScanPage-1)/maxScanPage)
+	if err := tracker.observeFullScan(pages); err != nil {
+		store.mu.RUnlock()
+		return 0, err
+	}
+	store.mu.RUnlock()
+
+	visited := 0
+	for start := 0; start < len(keys); start += maxScanPage {
+		end := min(start+maxScanPage, len(keys))
+		store.mu.RLock()
+		if tracker.failure() != nil {
+			err := tracker.failure()
+			store.mu.RUnlock()
+			return visited, err
+		}
+		if store.closed {
+			tracker.fail(ErrClosed)
+			store.mu.RUnlock()
+			return visited, ErrClosed
+		}
+		if store.sequence != tracker.startSequence {
+			tracker.fail(ErrTransactionConflict)
+			store.mu.RUnlock()
+			return visited, ErrTransactionConflict
+		}
+		entries := make([]Entry, 0, end-start)
+		for _, key := range keys[start:end] {
+			value, exists := store.values[key]
+			if !exists {
+				tracker.fail(ErrTransactionConflict)
+				store.mu.RUnlock()
+				return visited, ErrTransactionConflict
+			}
+			entries = append(entries, Entry{Key: key, Value: append([]byte(nil), value...)})
+		}
+		store.mu.RUnlock()
+		for _, entry := range entries {
+			if err := visit(entry.Key, entry.Value); err != nil {
+				tracker.fail(err)
+				return visited, err
+			}
+			visited++
+		}
+	}
+	return visited, nil
+}
+
 func (tracker *readTracker) observe(key string, value []byte, exists bool, version uint64) {
 	tracker.mu.Lock()
 	defer tracker.mu.Unlock()
@@ -323,19 +484,31 @@ func (tracker *readTracker) observe(key string, value []byte, exists bool, versi
 	tracker.reads[key] = readObservation{exists: exists, digest: sha256.Sum256(value), version: version}
 }
 
-func (tracker *readTracker) observeScan(prefix, after string, limit int, entries []Entry, next string, more bool) {
+func (tracker *readTracker) observeScan() {
 	tracker.mu.Lock()
 	defer tracker.mu.Unlock()
 	if tracker.err != nil {
 		return
 	}
-	if len(tracker.scans) >= maxTrackedScans {
+	if tracker.scanPages >= maxTrackedScans {
 		tracker.err = ErrLimit
 		return
 	}
-	tracker.scans = append(tracker.scans, scanObservation{
-		prefix: prefix, after: after, limit: limit, digest: digestEntries(entries), next: next, more: more,
-	})
+	tracker.scanPages++
+}
+
+func (tracker *readTracker) observeFullScan(pages int) error {
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+	if tracker.err != nil {
+		return tracker.err
+	}
+	if pages < 1 || pages > maxTrackedScans-tracker.scanPages {
+		tracker.err = ErrLimit
+		return ErrLimit
+	}
+	tracker.scanPages += pages
+	return nil
 }
 
 func (tracker *readTracker) validate(values map[string][]byte, versions, tombstones map[string]uint64, sequence uint64) error {
@@ -344,19 +517,13 @@ func (tracker *readTracker) validate(values map[string][]byte, versions, tombsto
 	if tracker.err != nil {
 		return tracker.err
 	}
-	if len(tracker.scans) > 0 && sequence != tracker.startSequence {
+	if tracker.scanPages > 0 && sequence != tracker.startSequence {
 		return ErrTransactionConflict
 	}
 	for key, expected := range tracker.reads {
 		value, exists := values[key]
 		version := observedKeyVersion(key, exists, tracker.startSequence, versions, tombstones)
 		if exists != expected.exists || sha256.Sum256(value) != expected.digest || version != expected.version {
-			return ErrTransactionConflict
-		}
-	}
-	for _, expected := range tracker.scans {
-		entries, next, more := scanValues(values, expected.prefix, expected.after, expected.limit)
-		if digestEntries(entries) != expected.digest || next != expected.next || more != expected.more {
 			return ErrTransactionConflict
 		}
 	}
@@ -400,22 +567,6 @@ func scanValues(values map[string][]byte, prefix, after string, limit int) ([]En
 	return entries, next, more
 }
 
-func digestEntries(entries []Entry) [sha256.Size]byte {
-	h := sha256.New()
-	var length [8]byte
-	for _, entry := range entries {
-		binary.BigEndian.PutUint64(length[:], uint64(len(entry.Key)))
-		_, _ = h.Write(length[:])
-		_, _ = h.Write([]byte(entry.Key))
-		binary.BigEndian.PutUint64(length[:], uint64(len(entry.Value)))
-		_, _ = h.Write(length[:])
-		_, _ = h.Write(entry.Value)
-	}
-	var digest [sha256.Size]byte
-	copy(digest[:], h.Sum(nil))
-	return digest
-}
-
 // Store serializes durable in-process WAL appends and holds exclusive OS-level
 // locks on both the WAL and its stable sidecar for its lifetime.
 type Store struct {
@@ -423,6 +574,7 @@ type Store struct {
 	file                                *os.File
 	lockFile                            *os.File
 	appendFrameForTest                  func([]byte) error
+	syncFileForTest                     func() error
 	path                                string
 	dbID                                [16]byte
 	keyID                               string
@@ -687,7 +839,7 @@ func openStore(path string, masterKey []byte, keyring *Keyring) (*Store, error) 
 			return nil, err
 		}
 
-		file, err = os.CreateTemp(filepath.Dir(abs), ".nekodb-init-*")
+		file, err = securefile.CreatePrivateTemp(filepath.Dir(abs), ".nekodb-init-")
 		if err != nil {
 			return nil, fmt.Errorf("create temporary store: %w", err)
 		}
@@ -695,10 +847,6 @@ func openStore(path string, masterKey []byte, keyring *Keyring) (*Store, error) 
 		cleanupTemp := func() {
 			_ = file.Close()
 			_ = os.Remove(tempPath)
-		}
-		if err := file.Chmod(0o600); err != nil {
-			cleanupTemp()
-			return nil, fmt.Errorf("secure temporary store: %w", err)
 		}
 		if err := secureStoreFile(file); err != nil {
 			cleanupTemp()
@@ -927,6 +1075,10 @@ func (s *Store) recover(masterKey []byte) error {
 	if err != nil || s.baseBytes < int64(len(s.header)) || s.baseBytes > stat.Size() {
 		return ErrCorrupt
 	}
+	frame := make([]byte, 0)
+	plaintext := make([]byte, 0)
+	aad := make([]byte, len(s.header)+sequenceSize)
+	copy(aad, s.header)
 	for {
 		var prefix [framePrefixSize]byte
 		_, err := io.ReadFull(s.file, prefix[:])
@@ -941,7 +1093,11 @@ func (s *Store) recover(masterKey []byte) error {
 		if frameLen < minLen || frameLen > maxRecordBytes {
 			return ErrCorrupt
 		}
-		frame := make([]byte, int(frameLen))
+		if int(frameLen) > cap(frame) {
+			frame = make([]byte, int(frameLen))
+		} else {
+			frame = frame[:int(frameLen)]
+		}
 		if _, err := io.ReadFull(s.file, frame); err != nil {
 			return ErrCorrupt
 		}
@@ -951,8 +1107,8 @@ func (s *Store) recover(masterKey []byte) error {
 		}
 		nonce := frame[sequenceSize : sequenceSize+nonceSize]
 		ciphertext := frame[sequenceSize+nonceSize:]
-		aad := s.associatedData(seq)
-		plaintext, err := s.aead.Open(nil, nonce, ciphertext, aad)
+		binary.BigEndian.PutUint64(aad[len(s.header):], seq)
+		plaintext, err = s.aead.Open(plaintext[:0], nonce, ciphertext, aad)
 		if err != nil {
 			return ErrCorrupt
 		}
@@ -1303,7 +1459,13 @@ func (s *Store) commitLocked(id string, owned []Mutation, digest, requestDigest 
 		s.poisoned = true
 		return Receipt{}, ErrOutcomeUnknown
 	}
-	if err := s.file.Sync(); err != nil {
+	var syncErr error
+	if s.syncFileForTest != nil {
+		syncErr = s.syncFileForTest()
+	} else {
+		syncErr = s.file.Sync()
+	}
+	if syncErr != nil {
 		s.poisoned = true
 		return Receipt{}, ErrOutcomeUnknown
 	}

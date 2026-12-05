@@ -27,17 +27,13 @@ func WritePrivateNew(path string, data []byte) error {
 	if err != nil || !info.IsDir() {
 		return ErrInvalidFile
 	}
-	temp, err := os.CreateTemp(dir, ".nekodb-private-*")
+	temp, err := CreatePrivateTemp(dir, ".nekodb-private-")
 	if err != nil {
 		return ErrInvalidFile
 	}
 	tempPath := temp.Name()
 	defer os.Remove(tempPath)
-	if err := temp.Chmod(0o600); err != nil {
-		_ = temp.Close()
-		return ErrInvalidFile
-	}
-	if err := restrictPrivateFileACL(tempPath); err != nil {
+	if err := checkPrivateFilePermissions(temp); err != nil {
 		_ = temp.Close()
 		return ErrInvalidFile
 	}

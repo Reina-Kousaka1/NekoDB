@@ -463,6 +463,7 @@ func (e *Engine) SearchContext(ctx context.Context, guildID, collectionName stri
 	if metric == CosineSimilarity {
 		queryNorm = vectorNorm(query)
 	}
+	var recordDecoder searchRecordDecoder
 	err := e.store.View(func(tx storage.ReadTx) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -483,7 +484,7 @@ func (e *Engine) SearchContext(ctx context.Context, guildID, collectionName stri
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			record, recordErr := decodeSearchRecord(prefix, key, encoded, meta.Dimensions)
+			record, recordErr := recordDecoder.decode(prefix, key, encoded, meta.Dimensions)
 			if recordErr != nil {
 				return recordErr
 			}
@@ -888,27 +889,55 @@ func digestParts(parts ...string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+func matchesSinglePartDigest(part, candidate string) bool {
+	if len(part) > maxVectorIDBytes || len(candidate) != sha256.Size*2 {
+		return false
+	}
+	var framed [8 + maxVectorIDBytes]byte
+	binary.BigEndian.PutUint64(framed[:8], uint64(len(part)))
+	copy(framed[8:], part)
+	digest := sha256.Sum256(framed[:8+len(part)])
+	var encoded [sha256.Size * 2]byte
+	hex.Encode(encoded[:], digest[:])
+	for index, value := range encoded {
+		if candidate[index] != value {
+			return false
+		}
+	}
+	return true
+}
+
 func decodeSearchRecord(prefix, key string, encoded []byte, dimensions int) (persistedRecord, error) {
+	var decoder searchRecordDecoder
+	return decoder.decode(prefix, key, encoded, dimensions)
+}
+
+// searchRecordDecoder reuses the bounded vector buffer while one exact-search
+// scan consumes records synchronously. Callers must not retain the returned
+// record after decoding the next one.
+type searchRecordDecoder struct {
+	record persistedRecord
+}
+
+func (d *searchRecordDecoder) decode(prefix, key string, encoded []byte, dimensions int) (persistedRecord, error) {
 	if !strings.HasPrefix(key, prefix) || len(key)-len(prefix) != sha256.Size*2 {
 		return persistedRecord{}, ErrCorrupt
 	}
 	keyDigest := key[len(prefix):]
-	if _, err := hex.DecodeString(keyDigest); err != nil {
+	values := d.record.Values[:0]
+	d.record = persistedRecord{Values: values}
+	if json.Unmarshal(encoded, &d.record) != nil || d.record.Version != formatVersion || !validID(d.record.ID) ||
+		!matchesSinglePartDigest(d.record.ID, keyDigest) || len(d.record.Values) != dimensions || d.record.UpdatedAt.IsZero() {
 		return persistedRecord{}, ErrCorrupt
 	}
-	var persisted persistedRecord
-	if json.Unmarshal(encoded, &persisted) != nil || persisted.Version != formatVersion || !validID(persisted.ID) ||
-		digestParts(persisted.ID) != keyDigest || len(persisted.Values) != dimensions || persisted.UpdatedAt.IsZero() {
+	norm, err := validateVectorNorm(d.record.Values)
+	if err != nil || d.record.Checksum != vectorChecksum(d.record.ID, d.record.Values) || validateMetadata(d.record.Metadata) != nil ||
+		(d.record.MetadataChecksum != "" && d.record.MetadataChecksum != metadataChecksum(d.record.Metadata)) ||
+		(d.record.MetadataChecksum == "" && len(d.record.Metadata) != 0) {
 		return persistedRecord{}, ErrCorrupt
 	}
-	norm, err := validateVectorNorm(persisted.Values)
-	if err != nil || persisted.Checksum != vectorChecksum(persisted.ID, persisted.Values) || validateMetadata(persisted.Metadata) != nil ||
-		(persisted.MetadataChecksum != "" && persisted.MetadataChecksum != metadataChecksum(persisted.Metadata)) ||
-		(persisted.MetadataChecksum == "" && len(persisted.Metadata) != 0) {
-		return persistedRecord{}, ErrCorrupt
-	}
-	persisted.Norm = norm
-	return persisted, nil
+	d.record.Norm = norm
+	return d.record, nil
 }
 
 func mapStorageError(err error) error {

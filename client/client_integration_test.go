@@ -3,10 +3,13 @@ package client
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"math"
 	"net"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -33,6 +36,114 @@ func (l *clientCountingListener) Accept() (net.Conn, error) {
 		l.accepted.Add(1)
 	}
 	return conn, err
+}
+
+func TestOfficialClientTimeoutClosesMTLSConnectionAndReconnects(t *testing.T) {
+	root := t.TempDir()
+	caCert := filepath.Join(root, "ca.crt")
+	caKey := filepath.Join(root, "ca.key")
+	serverCert := filepath.Join(root, "server.crt")
+	serverKey := filepath.Join(root, "server.key")
+	clientCert := filepath.Join(root, "client.crt")
+	clientKey := filepath.Join(root, "client.key")
+	now := time.Now().UTC()
+	if _, err := pki.GenerateAuthority(caCert, caKey, now); err != nil {
+		t.Fatal("generate synthetic CA:", err)
+	}
+	if _, err := pki.IssueServer(caCert, caKey, "nekodb.test", serverCert, serverKey, 2*time.Hour, now); err != nil {
+		t.Fatal("issue synthetic server identity:", err)
+	}
+	if _, err := pki.IssueClient(caCert, caKey, "timeout-test", clientCert, clientKey, 2*time.Hour, now); err != nil {
+		t.Fatal("issue synthetic client identity:", err)
+	}
+	certificate, err := tls.LoadX509KeyPair(serverCert, serverKey)
+	if err != nil {
+		t.Fatal("load synthetic server identity:", err)
+	}
+	caPEM, err := os.ReadFile(caCert)
+	if err != nil {
+		t.Fatal("read synthetic CA certificate:", err)
+	}
+	clientRoots := x509.NewCertPool()
+	if !clientRoots.AppendCertsFromPEM(caPEM) {
+		t.Fatal("load synthetic client CA certificate")
+	}
+	clear(caPEM)
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal("listen on loopback:", err)
+	}
+	defer listener.Close()
+	counted := &clientCountingListener{Listener: listener}
+	tlsListener := tls.NewListener(counted, &tls.Config{
+		MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
+		Certificates: []tls.Certificate{certificate}, ClientCAs: clientRoots,
+		ClientAuth: tls.RequireAndVerifyClientCert, NextProtos: []string{"nekodb/1"},
+	})
+	firstRequestRead := make(chan struct{})
+	serverDone := make(chan error, 1)
+	go func() {
+		for attempt := 0; attempt < 2; attempt++ {
+			conn, err := tlsListener.Accept()
+			if err != nil {
+				serverDone <- fmt.Errorf("accept TLS request %d: %w", attempt+1, err)
+				return
+			}
+			request, err := v1.ReadRequest(conn)
+			if err != nil {
+				_ = conn.Close()
+				serverDone <- fmt.Errorf("read TLS request %d: %w", attempt+1, err)
+				return
+			}
+			if attempt == 0 {
+				close(firstRequestRead)
+				var probe [1]byte
+				_, _ = conn.Read(probe[:])
+				_ = conn.Close()
+				continue
+			}
+			response := v1.Response{Version: v1.Version, RequestID: request.RequestID, OK: true}
+			if err := v1.WriteResponse(conn, response); err != nil {
+				_ = conn.Close()
+				serverDone <- fmt.Errorf("write response after reconnect: %w", err)
+				return
+			}
+			_ = conn.Close()
+		}
+		serverDone <- nil
+	}()
+
+	client, err := New(Config{Address: listener.Addr().String(), ServerName: "nekodb.test", CAFile: caCert,
+		ClientCert: clientCert, ClientKey: clientKey, Timeout: 300 * time.Millisecond, MaxIdleConnections: 2})
+	if err != nil {
+		t.Fatal("create official NekoDB client:", err)
+	}
+	defer client.Close()
+	firstRequest := v1.Request{Version: v1.Version, RequestID: "timeout-first", Operation: "health"}
+	if _, err := client.Do(context.Background(), firstRequest); err == nil {
+		t.Fatal("request to a non-responding server unexpectedly succeeded")
+	}
+	select {
+	case <-firstRequestRead:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not receive the first authenticated request")
+	}
+	client.mu.Lock()
+	idleAfterTimeout := len(client.idle)
+	client.mu.Unlock()
+	if idleAfterTimeout != 0 {
+		t.Fatalf("timed-out TLS connection returned to pool: idle=%d", idleAfterTimeout)
+	}
+	if _, err := client.Do(context.Background(), v1.Request{Version: v1.Version, RequestID: "timeout-reconnect", Operation: "health"}); err != nil {
+		t.Fatalf("request after timeout did not reconnect: %v", err)
+	}
+	if accepted := counted.accepted.Load(); accepted != 2 {
+		t.Fatalf("timeout and reconnect used %d TCP connections, want 2", accepted)
+	}
+	if err := <-serverDone; err != nil {
+		t.Fatal("synthetic mTLS server:", err)
+	}
 }
 
 func TestOfficialClientMTLSCommandIdempotencyPoolingAndIdentityReload(t *testing.T) {
@@ -180,6 +291,31 @@ func TestOfficialClientMTLSCommandIdempotencyPoolingAndIdentityReload(t *testing
 	metrics, err := client.RuntimeMetrics(ctx, "metrics-1")
 	if err != nil || metrics.MaxConnections != serverConfig.MaxConnections || metrics.Goroutines < 1 {
 		t.Fatalf("authenticated aggregate metrics=%+v err=%v", metrics, err)
+	}
+	client.mu.Lock()
+	idleConnections := len(client.idle)
+	if idleConnections != 1 {
+		client.mu.Unlock()
+		t.Fatalf("client has %d idle connections before stale-pool test, want 1", idleConnections)
+	}
+	staleConnection := client.idle[0].conn
+	client.mu.Unlock()
+	if err := staleConnection.Close(); err != nil {
+		t.Fatal("close synthetic pooled connection:", err)
+	}
+	connectionsBeforeStaleRequest := counted.accepted.Load()
+	if _, err := client.Do(ctx, v1.Request{Version: v1.Version, RequestID: "stale-pool-first", Operation: "stats"}); err == nil {
+		t.Fatal("request on a closed pooled connection unexpectedly succeeded")
+	}
+	if accepted := counted.accepted.Load(); accepted != connectionsBeforeStaleRequest {
+		t.Fatalf("failed request was automatically replayed on a new connection: accepted=%d before=%d",
+			accepted, connectionsBeforeStaleRequest)
+	}
+	if _, err := client.StorageStats(ctx, "stale-pool-next-request"); err != nil {
+		t.Fatalf("the request after a stale pooled connection did not reconnect: %v", err)
+	}
+	if accepted := counted.accepted.Load(); accepted != connectionsBeforeStaleRequest+1 {
+		t.Fatalf("next request opened %d fresh TLS connections, want one", accepted-connectionsBeforeStaleRequest)
 	}
 
 	const vectorGuild = "111111111111111111"
@@ -338,8 +474,9 @@ func TestOfficialClientMTLSCommandIdempotencyPoolingAndIdentityReload(t *testing
 		"synthetic admin test", "adjust-app-denied", "adjust-app-denied"); err == nil {
 		t.Fatal("application principal performed an admin-only wallet adjustment")
 	}
-	if accepted := counted.accepted.Load(); accepted != 2 {
-		t.Fatalf("pooled application and admin requests opened %d TLS connections, want one per identity", accepted)
+	if accepted := counted.accepted.Load(); accepted != 3 {
+		t.Fatalf("pooled application and admin requests opened %d TLS connections, want one initial TLS connection per identity plus one reconnect",
+			accepted)
 	}
 	if duplicate, err := admin.RegisterCommand(ctx, "nekotori", "nekotori", v1.CommandDefinition{
 		Name: "daily", Version: 1, Kind: command.KindDaily, Enabled: true,
