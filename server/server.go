@@ -93,25 +93,28 @@ func DefaultConfig() Config {
 }
 
 type Server struct {
-	store       *storage.Store
-	commands    *command.Engine
-	tlsConfig   *tls.Config
-	tlsState    atomic.Pointer[tlsState]
-	tlsReload   sync.Mutex
-	config      Config
-	principalMu sync.RWMutex
-	principals  map[string]Principal
-	semaphore   chan struct{}
-	rateMu      sync.Mutex
-	buckets     map[string]bucket
-	lifeMu      sync.Mutex
-	listener    net.Listener
-	active      map[net.Conn]clientIdentity
-	serveDone   chan struct{}
-	stopping    bool
-	startedAt   time.Time
-	metrics     runtimeCounters
+	store         *storage.Store
+	commands      *command.Engine
+	tlsConfig     *tls.Config
+	tlsState      atomic.Pointer[tlsState]
+	tlsReload     sync.Mutex
+	config        Config
+	principalMu   sync.RWMutex
+	principals    map[string]Principal
+	semaphore     chan struct{}
+	rateMu        sync.Mutex
+	buckets       map[string]bucket
+	lifeMu        sync.Mutex
+	listener      net.Listener
+	active        map[net.Conn]clientIdentity
+	serveDone     chan struct{}
+	stopping      bool
+	startedAt     time.Time
+	metrics       runtimeCounters
+	errorReporter atomic.Pointer[errorReporterFunc]
 }
+
+type errorReporterFunc func(string)
 
 type tlsState struct {
 	certificate tls.Certificate
@@ -578,7 +581,33 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 	defer cancel()
 	response := s.handleRequest(ctx, appID, principal, req)
 	s.recordRequest(req.Operation, response.OK, time.Since(started))
+	if !response.OK {
+		if reporter := s.errorReporter.Load(); reporter != nil {
+			code := response.Code
+			if !errorCodePattern.MatchString(code) {
+				code = "REQUEST_FAILED"
+			}
+			(*reporter)(code)
+		}
+	}
 	return response
+}
+
+var errorCodePattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+
+// SetErrorReporter installs a non-blocking metadata callback for failed
+// protocol operations. It receives only a validated stable code; request
+// values, response messages, and credentials are never forwarded.
+func (s *Server) SetErrorReporter(report func(string)) {
+	if s == nil {
+		return
+	}
+	if report == nil {
+		s.errorReporter.Store(nil)
+		return
+	}
+	callback := errorReporterFunc(report)
+	s.errorReporter.Store(&callback)
 }
 
 func (s *Server) handleRequest(ctx context.Context, appID string, principal Principal, req v1.Request) v1.Response {

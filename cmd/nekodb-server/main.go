@@ -17,6 +17,7 @@ import (
 
 	"github.com/Reina-Kousaka1/NekoDB/internal/keyconfig"
 	"github.com/Reina-Kousaka1/NekoDB/internal/securefile"
+	"github.com/Reina-Kousaka1/NekoDB/pawprints"
 	"github.com/Reina-Kousaka1/NekoDB/server"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
@@ -84,6 +85,11 @@ func runContextWithTLSReload(logger *slog.Logger, ctx context.Context, reloadSig
 		}
 	}
 	defer store.Close()
+	logs := pawprints.NewWriter(filepath.Join(filepath.Dir(dataPath), "pawprints.db"), pawprints.DefaultConfig())
+	defer logs.Close()
+	if !logs.Available() {
+		logger.Warn("Pawprints sidecar unavailable; primary database continues without error persistence")
+	}
 	backupContext, stopBackups := context.WithCancel(ctx)
 	backupDone := make(chan struct{})
 	if backupConfig.directory == "" {
@@ -104,6 +110,12 @@ func runContextWithTLSReload(logger *slog.Logger, ctx context.Context, reloadSig
 	if err != nil {
 		return err
 	}
+	service.SetErrorReporter(func(code string) {
+		event, eventErr := pawprints.NewEvent(pawprints.SeverityError, code, "database", "protocol")
+		if eventErr == nil {
+			logs.TryReport(event)
+		}
+	})
 	listener, err := net.Listen("tcp", cfg.Address)
 	if err != nil {
 		return errors.New("unable to bind NekoDB listener")
