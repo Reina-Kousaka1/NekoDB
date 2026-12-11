@@ -111,7 +111,7 @@ created_secret_volume=1
 docker run --rm --restart=no --user 0:0 \
   --mount "type=volume,source=${secret_volume},target=/secrets" \
   --mount "type=bind,source=${temp_dir},target=/source,readonly" \
-  --entrypoint /bin/sh golang:1.27.4-bookworm -ec '
+  --entrypoint /bin/sh golang:1.27.5-bookworm -ec '
     for name in master server.key health.key app.key; do
       source_name=$name
       if [ "$name" = master ]; then source_name=master.key; fi
@@ -166,7 +166,7 @@ wait_healthy() {
 wait_healthy
 initial_backup=$(docker run --rm --restart=no \
   --mount "type=volume,source=${backup_volume},target=/backups,readonly" \
-  --entrypoint /bin/sh golang:1.27.4-bookworm -ec '
+  --entrypoint /bin/sh golang:1.27.5-bookworm -ec '
     for _ in $(seq 1 30); do
       artifact=$(find /backups -maxdepth 1 -type f \
         -name "nekodb-gen-00000000000000000000-*.nekobak" -print -quit)
@@ -196,7 +196,7 @@ run_round_trip() {
     --env NEKODB_SMOKE_CLIENT_CERT_FILE=/run/smoke/app.crt \
     --env NEKODB_SMOKE_CLIENT_KEY_FILE=/run/smoke/app.key \
     --env NEKODB_SMOKE_EXPECT_DUPLICATE="$expected_duplicate" \
-    golang:1.27.4-bookworm \
+    golang:1.27.5-bookworm \
     go test ./integration/containersmoke -run '^TestContainerRoundTrip$' -count=1
 }
 run_round_trip false
