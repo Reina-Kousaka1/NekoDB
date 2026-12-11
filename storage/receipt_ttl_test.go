@@ -113,12 +113,13 @@ func TestExpiringReceiptBoundsAndDigestConflict(t *testing.T) {
 	}
 }
 
-func TestPermanentTransactionReceiptsRemainPermanent(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "permanent.wal")
+func TestPermanentAndExpiringReceiptsAcrossRestartAndCompaction(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "receipt-lifecycle.wal")
 	store, err := Open(path, testKey())
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = store.Close() })
 	if _, err := store.Compact(testKey()); err != nil {
 		t.Fatal(err)
 	}
@@ -127,27 +128,43 @@ func TestPermanentTransactionReceiptsRemainPermanent(t *testing.T) {
 	build := func(ReadTx) ([]Mutation, error) {
 		return []Mutation{{Key: "wallet", Value: []byte("100")}}, nil
 	}
-	if _, err := store.Transact("economy-claim", digest, build); err != nil {
+	permanent, err := store.Transact("economy-claim", digest, build)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.TransactWithReceiptTTL("audit-event", digest, time.Second, func(ReadTx) ([]Mutation, error) {
+		return []Mutation{{Key: "audit/value", Value: []byte("recorded")}}, nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(1100 * time.Millisecond)
-	replayed, err := store.Transact("economy-claim", digest, func(ReadTx) ([]Mutation, error) {
-		t.Fatal("permanent retry callback ran again")
-		return nil, nil
-	})
-	if err != nil || !replayed.Duplicate {
-		t.Fatalf("permanent receipt replay=%+v err=%v", replayed, err)
-	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	store, err = Open(path, testKey())
-	if err != nil {
-		t.Fatalf("reopen permanent receipt store: %v", err)
-	}
-	defer store.Close()
-	if _, found, err := store.Receipt("economy-claim"); err != nil || !found {
-		t.Fatalf("permanent receipt found=%v err=%v", found, err)
+	for _, compact := range []bool{false, true} {
+		if compact {
+			if _, err := store.Compact(testKey()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		reopened, err := Open(path, testKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		store = reopened
+		replayed, err := store.Transact("economy-claim", digest, func(ReadTx) ([]Mutation, error) {
+			t.Fatal("permanent retry callback ran again")
+			return nil, nil
+		})
+		if err != nil || !replayed.Duplicate || replayed.Sequence != permanent.Sequence {
+			t.Fatalf("permanent receipt replay=%+v err=%v (compacted=%t)", replayed, err, compact)
+		}
+		if _, found, err := store.Receipt("audit-event"); err != nil || found {
+			t.Fatalf("expired receipt found=%v err=%v (compacted=%t)", found, err, compact)
+		}
+		if value, found, err := store.Get("audit/value"); err != nil || !found || string(value) != "recorded" {
+			t.Fatalf("committed value changed after receipt expiry: %q, %v, %v", value, found, err)
+		}
 	}
 }
 

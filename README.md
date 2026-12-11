@@ -249,7 +249,9 @@ window. Full-WAL backups remain available for
 operators who need the original frame history. The current format fails closed when recovery encounters
 corruption. Its configured lifecycle has been
 exercised locally with synthetic certificates, a temporary store, and no
-external service. This is not a production-ready database.
+external service. This is not a production-ready database. See the
+[production readiness gates](docs/production-readiness.md) for the storage
+startup policy, isolated restore drill, and remaining review requirements.
 
 ## Container build
 

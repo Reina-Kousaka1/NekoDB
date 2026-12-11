@@ -12,7 +12,10 @@ and `command` subcommands. It reads the raw 32-byte key from
 material is never accepted as an argument or printed. `backup` must be run
 while no daemon owns the source WAL, because the exclusive storage lock is
 intentional. It refuses a missing/non-regular source and never replaces an
-existing backup. `restore` publishes only to a new destination.
+existing backup. `restore` publishes only to a new destination. A fresh
+restore does not publish a `.lock` file. `verify-store` requires that file
+and does not create it; to run that check after restoring, first open and
+close the isolated copy through the normal writable store API.
 
 `verify` and `restore` open the artifact through a no-follow regular-file
 reader. Unix builds use `O_NOFOLLOW`; Windows builds open the reparse point

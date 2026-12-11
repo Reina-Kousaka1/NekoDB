@@ -68,6 +68,15 @@ uses the embedded key ID only to select one configured key, then authenticates
 the complete artifact and publishes through the normal no-replace restore
 path. Legacy artifacts require `NEKODB_LEGACY_KEY_ID`. Key-ID bytes in an
 artifact are untrusted until the backup authentication succeeds.
+
+A fresh restore does not publish the store's `.lock` file. Calling
+`keyring-check` immediately reports the missing lock without modifying the
+store or creating anything. This means the offline check did not run, not
+that the backup or restored file was corrupt. For an additional offline
+check, open and close the isolated restored copy normally first; the
+normal writable open initializes its lock file. Then stop all users of
+that copy and run `keyring-check`. Do not create, remove, or replace a
+store's lock file manually while it may be in use.
 `nekodb-admin keyring-rekey --source <stopped-store> --output <new-store-path>
 --new-key-file <absolute-key-file> --new-key-id <id>` selects the source key
 from the authenticated store header and requires the replacement ID to already
@@ -112,3 +121,25 @@ An independently protected trust anchor is still required for that threat.
 The in-memory keyring copies key bytes; callers remain responsible for clearing
 any key buffers they receive from `KeyForID` and for protecting the process
 memory and key files.
+
+## Offline key retirement
+
+1. Stop writers and inventory every store generation, backup, snapshot and
+   replica that may require the old key ID. Record retention requirements,
+   the rollback deadline, and the owners of the media and keys.
+2. Keep the original and a verified off-host rollback backup. Create the
+   replacement generation with a separately provisioned key. Do not remove
+   old material to force a cutover.
+3. Before switching, open an isolated copy using a keyring containing only
+   the replacement key. Verify its authenticated key ID, sequence, indexes
+   and application state, including retries of permanent receipts. Capture
+   a new backup and perform a restore test with the replacement key.
+4. After a successful cutover, keep the old key in restricted offline
+   custody only as long as a retained artifact or rollback plan needs it.
+   After the recorded deadline, confirm that no retained artifact still
+   depends on it. Get operator sign-off, then retire the old key and copies
+   under the documented retention and media-disposal procedure.
+5. Record what was retired, what remains, who approved it, and which
+   replacement backup was verified. Do not put key bytes in the record.
+   Deleting a file is not proof of secure erasure on SSDs, snapshots,
+   copy-on-write storage or backups. Do not automate key removal.

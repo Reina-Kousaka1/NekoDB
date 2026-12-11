@@ -4,6 +4,7 @@ package storage
 
 import (
 	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hkdf"
@@ -83,6 +84,9 @@ var (
 	ErrInvalidReceiptTTL                  = errors.New("NekoDB receipt retention must be between one second and 365 days")
 	ErrReceiptRetentionRequiresCheckpoint = errors.New("NekoDB receipt retention requires a checkpoint-v3 store; compact the store first")
 )
+
+// ErrStoreLockMissing means an offline read-only open could not find the existing lock file.
+var ErrStoreLockMissing = errors.New("NekoDB store lock file is missing")
 
 var fileMagic = [8]byte{'N', 'E', 'K', 'O', 'W', 'A', 'L', '1'}
 
@@ -331,6 +335,42 @@ func (tx ReadTx) ScanEach(prefix string, limit int, visit func(key string, value
 		}
 	}
 	return count, nil
+}
+
+// ValueSnapshot pins a key and its immutable value from one store view.
+type ValueSnapshot struct {
+	Key   string
+	value []byte
+}
+
+// CopyValue copies the snapshot value into caller-owned scratch space.
+func (v ValueSnapshot) CopyValue(dst []byte) []byte {
+	return append(dst[:0], v.value...)
+}
+
+// SnapshotPrefix captures matching values from a Store.View without copying
+// their backing buffers. Store publication replaces buffers rather than
+// mutating them. Callers must bound snapshot lifetime and concurrency; the
+// captured values may be copied after the callback releases the read lock.
+// Optimistic transaction reads must continue using the tracked scan APIs.
+func (tx ReadTx) SnapshotPrefix(ctx context.Context, prefix string, limit int) ([]ValueSnapshot, error) {
+	if ctx == nil || tx.store != nil || tx.tracker != nil || tx.values == nil ||
+		limit < 1 || limit > maxScanPage || len(prefix) > maxKeyBytes {
+		return nil, ErrLimit
+	}
+	var values []ValueSnapshot
+	for key, value := range tx.values {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if strings.HasPrefix(key, prefix) {
+			if len(values) == limit {
+				return nil, ErrLimit
+			}
+			values = append(values, ValueSnapshot{Key: key, value: value})
+		}
+	}
+	return values, ctx.Err()
 }
 
 // ScanAllEach visits every value under prefix up to an explicit caller-supplied
@@ -918,6 +958,9 @@ func openStoreReadOnly(path string, masterKey []byte, keyring *Keyring) (*Store,
 	}
 	lockFile, err := openReadOnlyRegularFile(abs + ".lock")
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("%w: %w", ErrStoreLockMissing, err)
+		}
 		return nil, fmt.Errorf("open existing store lock: %w", err)
 	}
 	if err := lockStoreFile(lockFile); err != nil {

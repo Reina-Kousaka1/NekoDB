@@ -29,6 +29,7 @@ import (
 )
 
 func TestConfiguredDaemonLifecycleUsesAuthenticatedProtocol(t *testing.T) {
+	t.Setenv(allowUnknownStorageEnv, "true") // The test runner may use tmpfs or overlayfs.
 	dir := t.TempDir()
 	caCert, caKey, caPath := writeTestCA(t, dir)
 	serverCert, serverKey := writeTestLeaf(t, dir, "server", caCert, caKey, func(cert *x509.Certificate) {
