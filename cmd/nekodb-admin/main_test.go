@@ -496,6 +496,29 @@ func TestKeyringRestoreSelectsEmbeddedKeyAndPreservesIdempotency(t *testing.T) {
 	if !strings.Contains(output.String(), "key_id=old-1") || strings.Contains(output.String(), string(oldKey)) {
 		t.Fatalf("restore output does not identify selected key safely: %q", output.String())
 	}
+	before, err := os.ReadFile(restoredPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertMissingLock := func(command string) {
+		t.Helper()
+		var verifyOutput bytes.Buffer
+		err := run([]string{command, "--store", restoredPath}, &verifyOutput)
+		if err == nil || !strings.Contains(err.Error(), "store lock file (.lock) is missing") || verifyOutput.Len() != 0 {
+			t.Fatalf("%s output=%q error=%v, want explicit missing-lock error", command, verifyOutput.String(), err)
+		}
+		if _, err := os.Lstat(restoredPath + ".lock"); !os.IsNotExist(err) {
+			t.Fatalf("%s did not leave the lock absent: %v", command, err)
+		}
+		after, err := os.ReadFile(restoredPath)
+		if err != nil || !bytes.Equal(before, after) {
+			t.Fatalf("%s changed the restored store: %v", command, err)
+		}
+	}
+	assertMissingLock("keyring-check")
+	t.Setenv("NEKODB_MASTER_KEY_FILE", filepath.Join(keyDirectory, "old-1.key"))
+	assertMissingLock("verify-store")
+	t.Setenv("NEKODB_MASTER_KEY_FILE", "")
 	ring, err := storage.NewKeyring("active-2", map[string][]byte{"old-1": oldKey, "active-2": activeKey}, "")
 	if err != nil {
 		t.Fatal("create restore verification keyring:", err)
@@ -516,6 +539,17 @@ func TestKeyringRestoreSelectsEmbeddedKeyAndPreservesIdempotency(t *testing.T) {
 	})
 	if err != nil || !replay.Duplicate || replay.Sequence != 1 {
 		t.Fatalf("restored idempotency receipt=%+v err=%v", replay, err)
+	}
+	if err := restored.Close(); err != nil {
+		t.Fatal(err)
+	}
+	output.Reset()
+	if err := run([]string{"keyring-check", "--store", restoredPath}, &output); err != nil || !strings.Contains(output.String(), "key_id=old-1 sequence=1") {
+		t.Fatalf("keyring-check after normal open: output=%q err=%v", output.String(), err)
+	}
+	after, err := os.ReadFile(restoredPath)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("normal reopen, duplicate retry and check changed the store: %v", err)
 	}
 }
 

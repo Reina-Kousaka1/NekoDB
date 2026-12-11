@@ -51,3 +51,7 @@ compaction. WAL-v1 and checkpoint-v2 frames keep their prior receipt semantics.
 Older NekoDB binaries cannot open checkpoint-v3 files; stop older writers
 before using the new format and do not roll back to an older binary after
 compaction.
+
+The storage suite exercises permanent and expiring receipts together: after
+the TTL passes, reopening and compacting preserve the original permanent
+receipt and committed audit value, but omit the expired audit receipt.

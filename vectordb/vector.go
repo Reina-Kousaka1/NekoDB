@@ -463,7 +463,8 @@ func (e *Engine) SearchContext(ctx context.Context, guildID, collectionName stri
 	if metric == CosineSimilarity {
 		queryNorm = vectorNorm(query)
 	}
-	var recordDecoder searchRecordDecoder
+	prefix := vectorPrefix(e.scope, guildID, collectionName)
+	var snapshot []storage.ValueSnapshot
 	err := e.store.View(func(tx storage.ReadTx) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -472,60 +473,65 @@ func (e *Engine) SearchContext(ctx context.Context, guildID, collectionName stri
 		if !exists {
 			return ErrNotFound
 		}
-		meta, decodeErr := unmarshalCollection(metaBytes)
-		if decodeErr != nil {
-			return decodeErr
+		meta, err := unmarshalCollection(metaBytes)
+		if err != nil {
+			return err
 		}
 		if meta.Dimensions != len(query) {
 			return ErrDimensionMismatch
 		}
-		prefix := vectorPrefix(e.scope, guildID, collectionName)
-		count, scanErr := tx.ScanEach(prefix, maxScanPage, func(key string, encoded []byte) error {
-			if err := ctx.Err(); err != nil {
+		snapshot, err = tx.SnapshotPrefix(ctx, prefix, maxScanPage)
+		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return err
 			}
-			record, recordErr := recordDecoder.decode(prefix, key, encoded, meta.Dimensions)
-			if recordErr != nil {
-				return recordErr
-			}
-			if (options.UpdatedAfter != nil && !record.UpdatedAt.After(*options.UpdatedAfter)) ||
-				(options.UpdatedBefore != nil && !record.UpdatedAt.Before(*options.UpdatedBefore)) {
-				return nil
-			}
-			if !metadataMatches(record.Metadata, options.Metadata) {
-				return nil
-			}
-			score, scoreErr := scoreVectorWithNorm(metric, query, record.Values, queryNorm, record.Norm)
-			if scoreErr != nil {
-				return scoreErr
-			}
-			if options.MinScore != nil && score < *options.MinScore || options.MaxDistance != nil && score > *options.MaxDistance {
-				return nil
-			}
-			candidate := Result{ID: record.ID, Score: score}
-			if len(results) < topK {
-				results = append(results, candidate)
-				worstHeapUp(results, len(results)-1, metric)
-			} else if resultLess(candidate, results[0], metric) {
-				results[0] = candidate
-				worstHeapDown(results, 0, metric)
-			}
-			return nil
-		})
-		if scanErr != nil {
-			if errors.Is(scanErr, context.Canceled) || errors.Is(scanErr, context.DeadlineExceeded) {
-				return scanErr
-			}
 			return ErrCorrupt
 		}
-		if count != meta.Count {
+		if len(snapshot) != meta.Count {
 			return ErrCorrupt
 		}
-		sort.Slice(results, func(i, j int) bool { return resultLess(results[i], results[j], metric) })
 		return nil
 	})
 	if err != nil {
 		return nil, mapStorageError(err)
+	}
+	// The collection and its metadata are from one view. Decode and score
+	// outside the store lock so durable writes can proceed during searches.
+	var recordDecoder searchRecordDecoder
+	var encoded []byte
+	for _, entry := range snapshot {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		encoded = entry.CopyValue(encoded)
+		record, err := recordDecoder.decode(prefix, entry.Key, encoded, len(query))
+		if err != nil {
+			return nil, err
+		}
+		if (options.UpdatedAfter != nil && !record.UpdatedAt.After(*options.UpdatedAfter)) ||
+			(options.UpdatedBefore != nil && !record.UpdatedAt.Before(*options.UpdatedBefore)) ||
+			!metadataMatches(record.Metadata, options.Metadata) {
+			continue
+		}
+		score, err := scoreVectorWithNorm(metric, query, record.Values, queryNorm, record.Norm)
+		if err != nil {
+			return nil, err
+		}
+		if options.MinScore != nil && score < *options.MinScore || options.MaxDistance != nil && score > *options.MaxDistance {
+			continue
+		}
+		candidate := Result{ID: record.ID, Score: score}
+		if len(results) < topK {
+			results = append(results, candidate)
+			worstHeapUp(results, len(results)-1, metric)
+		} else if resultLess(candidate, results[0], metric) {
+			results[0] = candidate
+			worstHeapDown(results, 0, metric)
+		}
+	}
+	sort.Slice(results, func(i, j int) bool { return resultLess(results[i], results[j], metric) })
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	querySucceeded = true
 	return results, nil

@@ -62,6 +62,9 @@ func runContextWithTLSReload(logger *slog.Logger, ctx context.Context, reloadSig
 	if err != nil {
 		return err
 	}
+	if err := checkStorageMount(dataPath, logger); err != nil {
+		return err
+	}
 	store, err := keyMaterial.open(dataPath)
 	if err != nil {
 		return errors.New("unable to open NekoDB storage")

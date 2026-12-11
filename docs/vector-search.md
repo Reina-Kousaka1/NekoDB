@@ -91,9 +91,12 @@ reject those operations, so clients and servers must be upgraded together.
 
 The first implementation intentionally supports exact scan only. At the
 configured 1,000-record collection limit, search performs work proportional to
-records times dimensions and holds a consistent read view for the scan. The
-read path consumes stored bytes synchronously without making a second copy, and
-validates each record in one JSON decode. Use
+records times dimensions. Under a consistent read view it captures the
+collection metadata and references to its immutable record buffers. It then
+copies one record at a time into reusable scratch space and validates, scores,
+and ranks outside the storage lock. A search sees one version of the collection
+even while writers update it; old buffers can remain live until in-flight
+searches finish. Use
 benchmarks on the target hardware before increasing limits or adding an
 approximate index.
 

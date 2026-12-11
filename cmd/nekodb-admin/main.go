@@ -667,6 +667,8 @@ func offlineVerificationError(err error) error {
 	switch {
 	case errors.As(err, &tail):
 		return fmt.Errorf("%w; final record not verified, no data changed; keep the store stopped and preserve the original", err)
+	case errors.Is(err, storage.ErrStoreLockMissing):
+		return errors.New("store lock file (.lock) is missing; offline verification did not run and created nothing; for a fresh restore, open and close the isolated copy normally before retrying")
 	case errors.Is(err, storage.ErrStoreLocked):
 		return errors.New("store is locked; stop the server or other store user before running offline verification")
 	case errors.Is(err, storage.ErrInvalidKey):
