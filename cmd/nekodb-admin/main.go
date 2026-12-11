@@ -114,7 +114,7 @@ func run(args []string, out io.Writer) error {
 		}
 		store, err := storage.OpenReadOnly(*storePath, key)
 		if err != nil {
-			return errors.New("store recovery or authenticated integrity verification failed")
+			return offlineVerificationError(err)
 		}
 		indexes, verifyErr := document.VerifyAllIndexes(store)
 		stats, statsErr := store.Stats()
@@ -662,6 +662,20 @@ func run(args []string, out io.Writer) error {
 	}
 }
 
+func offlineVerificationError(err error) error {
+	var tail *storage.IncompleteWALTailError
+	switch {
+	case errors.As(err, &tail):
+		return fmt.Errorf("%w; final record not verified, no data changed; keep the store stopped and preserve the original", err)
+	case errors.Is(err, storage.ErrStoreLocked):
+		return errors.New("store is locked; stop the server or other store user before running offline verification")
+	case errors.Is(err, storage.ErrInvalidKey):
+		return errors.New("store authentication failed; check the configured key and store header")
+	default:
+		return errors.New("store recovery or authenticated integrity verification failed; no data changed")
+	}
+}
+
 func runKeyringCheck(args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("keyring-check", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -683,7 +697,7 @@ func runKeyringCheck(args []string, out io.Writer) error {
 	}
 	store, err := storage.OpenReadOnlyWithKeyring(*storePath, ring)
 	if err != nil {
-		return errors.New("store could not be opened with the configured keyring")
+		return offlineVerificationError(err)
 	}
 	indexes, verifyErr := document.VerifyAllIndexes(store)
 	stats, statsErr := store.Stats()

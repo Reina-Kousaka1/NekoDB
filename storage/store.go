@@ -1015,6 +1015,27 @@ func (s *Store) initializeWithKeyID(masterKey []byte) error {
 	return nil
 }
 
+// IncompleteWALTailError reports a short final WAL record during read-only
+// replay. The header, checkpoint (if any), and preceding frames verified;
+// the final record could not be authenticated. This does not establish why
+// the bytes are missing or authorize dropping them.
+type IncompleteWALTailError struct {
+	LastVerifiedSequence uint64
+}
+
+func (e *IncompleteWALTailError) Error() string {
+	return fmt.Sprintf("incomplete WAL tail after verified sequence %d", e.LastVerifiedSequence)
+}
+
+func (e *IncompleteWALTailError) Unwrap() error { return ErrCorrupt }
+
+func (s *Store) walReadError(err error) error {
+	if s.readOnly && (errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)) {
+		return &IncompleteWALTailError{LastVerifiedSequence: s.sequence}
+	}
+	return ErrCorrupt
+}
+
 func (s *Store) recover(masterKey []byte) error {
 	if _, err := s.file.Seek(0, io.SeekStart); err != nil {
 		return fmt.Errorf("seek store: %w", err)
@@ -1086,7 +1107,7 @@ func (s *Store) recover(masterKey []byte) error {
 			break
 		}
 		if err != nil {
-			return ErrCorrupt // partial frame prefix is never silently truncated
+			return s.walReadError(err)
 		}
 		frameLen := binary.BigEndian.Uint32(prefix[:])
 		minLen := sequenceSize + nonceSize + uint32(s.aead.Overhead())
@@ -1099,7 +1120,7 @@ func (s *Store) recover(masterKey []byte) error {
 			frame = frame[:int(frameLen)]
 		}
 		if _, err := io.ReadFull(s.file, frame); err != nil {
-			return ErrCorrupt
+			return s.walReadError(err)
 		}
 		seq := binary.BigEndian.Uint64(frame[:sequenceSize])
 		if seq == 0 || seq != s.sequence+1 {

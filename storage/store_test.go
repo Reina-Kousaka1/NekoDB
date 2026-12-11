@@ -1489,6 +1489,11 @@ func TestProcessCrashDuringWALAppendFailsClosed(t *testing.T) {
 	if _, err := Open(path, testKey()); !errors.Is(err, ErrCorrupt) {
 		t.Fatalf("reopen after partial WAL append error=%v, want ErrCorrupt", err)
 	}
+	_, err = OpenReadOnly(path, testKey())
+	var tail *IncompleteWALTailError
+	if !errors.As(err, &tail) || !errors.Is(err, ErrCorrupt) || tail.LastVerifiedSequence != 1 {
+		t.Fatalf("read-only diagnosis after process exit: %v", err)
+	}
 	after, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
