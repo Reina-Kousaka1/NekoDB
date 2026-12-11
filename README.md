@@ -231,9 +231,6 @@ reads remain bounded and scoped by application identity, namespace, and guild.
 Counters also expose a protocol-v1 conditional compare-and-swap write for
 multi-client state transitions; stale expectations do not consume idempotency
 keys.
-Counters also expose a protocol-v1 conditional compare-and-swap write for
-multi-client state transitions; stale expectations do not consume idempotency
-keys.
 
 Not implemented yet: automated key rotation,
 Discord moderation actions, Discord-side moderation permission checks,
@@ -247,19 +244,37 @@ receipts but do not retain superseded raw WAL frames. Explicitly expiring
 receipts are available only for operations safe to repeat after their configured
 window. Full-WAL backups remain available for
 operators who need the original frame history. The current format fails closed when recovery encounters
-corruption. Its configured lifecycle has been
-exercised locally with synthetic certificates, a temporary store, and no
-external service. This is not a production-ready database. See the
-[production readiness gates](docs/production-readiness.md) for the storage
-startup policy, isolated restore drill, and remaining review requirements.
+corruption.
+
+### What has been verified
+
+- **Startup on Linux:** The server started on ext4. On tmpfs it refused to
+  start before creating the WAL unless the operator explicitly allowed unknown
+  storage. The preflight check applied the same rule to OverlayFS. Recognition
+  of NFS and SMB/CIFS was covered by tests, not by mounting live shares.
+- **Restore with test data:** The [two-runner CI drill](https://github.com/tsukinahoshino/NekoDB/actions/runs/48885252606)
+  restored a backup without access to the original store. It preserved all four
+  permanent idempotency receipts, balances, and ledger history. A wrong or
+  missing key was rejected without publishing a restored database.
+- **Offline key retirement:** In a separate cloud test using disposable keys,
+  the replacement backup restored after the old key was removed. The old
+  backup was rejected, and the replacement preserved all four test receipts,
+  balances, and ledger history. This does not establish secure media erasure.
+
+**Not production-ready. Do not use real user data.** Restore on the intended
+backup medium and recovery host and independent review of the WAL, recovery,
+and key management are still required. Real NFS/SMB mount tests are also
+outstanding; network shares are not supported for live storage. See the
+[production readiness gates](docs/production-readiness.md) and
+[offline key retirement runbook](docs/keyring.md#offline-key-retirement).
 
 ## Container build
 
 `Dockerfile` builds the daemon and a least-privilege mTLS readiness probe for
-Linux AMD64 and ARM64. The runtime uses a non-root distroless image. The image
-is buildable in CI, but Docker Desktop is not installed/available in the local
-development environment used for this change, so no local image build or
-container run has been verified. Compose orchestration for the paired local
+Linux AMD64 and ARM64. The runtime uses a non-root distroless image. CI built
+the container and passed a smoke test covering start, readiness, restart, and
+reopening a persistent test store. The smoke test does not verify the intended
+deployment environment. Compose orchestration for the paired local
 Neko-Tori/NekoDB stack lives in Neko-Tori's `compose.yaml`.
 
 ## Local checks
