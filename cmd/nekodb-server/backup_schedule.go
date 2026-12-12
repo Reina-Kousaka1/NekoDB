@@ -189,17 +189,26 @@ func createScheduledBackup(store *storage.Store, cfg backupScheduleConfig, logge
 				return nil
 			}
 			compactedStats, statsErr := store.Stats()
-			if statsErr != nil || compactedStats.Sequence != checkpoint.Sequence || compactedStats.WALBytes != 0 {
-				if logger != nil {
-					logger.Error("scheduled active WAL compaction verification failed", "backup_id", result.Created.BackupID)
-				}
-				return nil
-			}
 			if logger != nil {
-				logger.Info("active WAL compacted after verified backup", "sequence", checkpoint.Sequence,
-					"wal_bytes_before", stats.WALBytes, "wal_bytes_after", compactedStats.WALBytes)
+				logScheduledCompaction(logger, result.Created.BackupID, checkpoint, stats.WALBytes, compactedStats, statsErr)
 			}
 		}
 		return nil
 	}
+}
+
+func logScheduledCompaction(logger *slog.Logger, backupID string, checkpoint storage.CheckpointInfo,
+	walBytesBefore int64, observed storage.Stats, statsErr error) {
+	// Compact has already verified and reopened the replacement. Stats is
+	// sampled after Compact releases the store lock: new commits can advance
+	// the sequence and append WAL bytes before this observation.
+	if statsErr != nil || observed.Sequence < checkpoint.Sequence ||
+		(observed.Sequence == checkpoint.Sequence && observed.WALBytes != 0) {
+		logger.Error("scheduled active WAL compaction verification failed", "backup_id", backupID,
+			"sequence", checkpoint.Sequence, "observed_sequence", observed.Sequence)
+		return
+	}
+	logger.Info("active WAL compacted after verified backup", "backup_id", backupID,
+		"sequence", checkpoint.Sequence, "observed_sequence", observed.Sequence,
+		"wal_bytes_before", walBytesBefore, "wal_bytes_after", observed.WALBytes)
 }

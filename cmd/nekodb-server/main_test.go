@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -16,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -478,6 +480,45 @@ func TestLoadBackupScheduleIsOptInAndBounded(t *testing.T) {
 	t.Setenv("NEKODB_WAL_COMPACT_THRESHOLD_BYTES", "1")
 	if _, err := loadBackupSchedule(dataPath, keyPath); err == nil {
 		t.Fatal("WAL compaction threshold below 1 MiB was accepted")
+	}
+}
+
+func TestScheduledCompactionAllowsWritesBeforeStatsObservation(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	store, err := storage.Open(filepath.Join(t.TempDir(), "active.wal"), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if _, err := store.Commit("first", []storage.Mutation{{Key: "value", Value: []byte("before")}}); err != nil {
+		t.Fatal(err)
+	}
+	checkpoint, err := store.Compact(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Commit("second", []storage.Mutation{{Key: "value", Value: []byte("after")}}); err != nil {
+		t.Fatal(err)
+	}
+	observed, err := store.Stats()
+	if err != nil || observed.Sequence != checkpoint.Sequence+1 || observed.WALBytes == 0 {
+		t.Fatalf("expected new WAL data after compaction: stats=%+v err=%v", observed, err)
+	}
+
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	logScheduledCompaction(logger, "test-backup", checkpoint, 123, observed, nil)
+	if !strings.Contains(logs.String(), `"level":"INFO"`) ||
+		!strings.Contains(logs.String(), `"sequence":1,"observed_sequence":2`) {
+		t.Fatalf("new write should not cause a false verification failure: %s", logs.String())
+	}
+
+	logs.Reset()
+	logScheduledCompaction(logger, "test-backup", checkpoint, 123, storage.Stats{
+		Sequence: checkpoint.Sequence, WALBytes: 1,
+	}, nil)
+	if !strings.Contains(logs.String(), `"level":"ERROR"`) {
+		t.Fatalf("unexpected WAL bytes at the checkpoint sequence should be reported: %s", logs.String())
 	}
 }
 
